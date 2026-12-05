@@ -10374,7 +10374,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atrevido"
+            "value": "Negrita"
           }
         },
         "fr": {
@@ -10386,7 +10386,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bold"
+            "value": "Grassetto"
           }
         },
         "vi": {
@@ -59377,7 +59377,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "White"
+            "value": "Bianco"
           }
         },
         "vi": {

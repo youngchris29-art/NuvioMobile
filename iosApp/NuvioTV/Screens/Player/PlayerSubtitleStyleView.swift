@@ -25,6 +25,42 @@ enum PlayerSubtitleStyleRules {
         case reset
     }
 
+    /// The row a focusable control belongs to; nil for the header's Back target, which is never
+    /// disabled.
+    static func row(for focus: Focus) -> Row? {
+        switch focus {
+        case .back: return nil
+        case .sizeMinus, .sizePlus: return .size
+        case .backgroundMinus, .backgroundPlus: return .background
+        case .color: return .textColor
+        case .bold: return .bold
+        case .outline: return .outline
+        case .reset: return .reset
+        }
+    }
+
+    /// Whether the control `focus` is enabled: its row's flag (`enabled(_:_:)`), Back always. Every
+    /// control in the view takes its `.disabled` from here, so the tests below cover what is drawn.
+    static func controlEnabled(_ focus: Focus, _ capability: SubtitleStyleCapability) -> Bool {
+        guard let row = row(for: focus) else { return true }
+        return enabled(row, capability)
+    }
+
+    /// The delayed default focus (0.35 s after the view opens) applies only while the view is still
+    /// open and the user has not moved: focus unset, or still where the focus engine first put it
+    /// (sim: the engine's own pick is the header's Back target, which is why the delayed default
+    /// exists). A user who already moved (Size to Background) keeps the control they are on.
+    static func delayedDefaultApplies(viewStillOpen: Bool, userMoved: Bool) -> Bool {
+        viewStillOpen && !userMoved
+    }
+
+    /// Whether a focus change is the user's move rather than the engine's first landing: there was a
+    /// landing, the focus is on a control, and it is a different one. Pure; the view latches it.
+    static func isUserMove(landing: Focus?, now: Focus?) -> Bool {
+        guard let landing, let now else { return false }
+        return now != landing
+    }
+
     /// Whether `row` is enabled for `capability` (the shared rule decides; this only reads it).
     static func enabled(_ row: Row, _ capability: SubtitleStyleCapability) -> Bool {
         switch row {
@@ -100,6 +136,12 @@ enum PlayerSubtitleStyleRules {
 struct PlayerSubtitleStyleView: View {
     @ObservedObject var model: PlayerTopPanelModel
     @FocusState private var focus: PlayerSubtitleStyleRules.Focus?
+    /// The delayed default focus; cancelled when the view closes.
+    @State private var defaultFocusTask: Task<Void, Never>?
+    /// The first control the focus landed on after the view opened (the engine's pick), and whether
+    /// the focus has since moved to another one (latched).
+    @State private var focusLanding: PlayerSubtitleStyleRules.Focus?
+    @State private var focusMoved = false
     #if DEBUG
     @Environment(\.subtitleStyleProbe) private var probe
     #endif
@@ -128,20 +170,39 @@ struct PlayerSubtitleStyleView: View {
         .fixedSize(horizontal: false, vertical: true)
         #if DEBUG
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { probe?.styleView = $0 }
-        .onDisappear {
-            probe?.styleView = nil
-            probe?.lastRowMaxY = nil
-        }
         #endif
         .defaultFocus($focus, PlayerSubtitleStyleRules.defaultFocus(capability))
         .onAppear {
             // The row that opened this view leaves the tree in the same pass; park the focus on the
-            // default control once SwiftUI has drawn it (the Sync Line list's pattern).
+            // default control once SwiftUI has drawn it (the Sync Line list's pattern), unless the
+            // user has already moved inside the view.
             let target = PlayerSubtitleStyleRules.defaultFocus(capability)
-            Task { @MainActor in
+            focusLanding = focus
+            focusMoved = false
+            defaultFocusTask?.cancel()
+            defaultFocusTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 350_000_000)
-                if focus == nil || focus != target { focus = target }
+                guard !Task.isCancelled,
+                      PlayerSubtitleStyleRules.delayedDefaultApplies(
+                          viewStillOpen: model.subtitlesSubview?.kind == .style, userMoved: focusMoved)
+                else { return }
+                focus = target
             }
+        }
+        .onChange(of: focus) { _, now in
+            if focusLanding == nil {
+                focusLanding = now
+            } else if PlayerSubtitleStyleRules.isUserMove(landing: focusLanding, now: now) {
+                focusMoved = true
+            }
+        }
+        .onDisappear {
+            defaultFocusTask?.cancel()
+            defaultFocusTask = nil
+            #if DEBUG
+            probe?.styleView = nil
+            probe?.lastRowMaxY = nil
+            #endif
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("player.panel.style")
@@ -156,7 +217,7 @@ struct PlayerSubtitleStyleView: View {
                     Text(String(localized: "‹ Subtitles")).font(Theme.Font.meta).lineLimit(1).fixedSize()
                 }
                 .focused($focus, equals: .back)
-                .playerOverlayDefaultFocus(!capability.sizeEnabled)
+                .playerOverlayDefaultFocus(PlayerSubtitleStyleRules.defaultFocus(capability) == .back)
                 .accessibilityIdentifier("player.panel.style.back")
                 PlayerPanelSectionCaption(text: String(localized: "Style"))
                     .padding(.bottom, 0)
@@ -186,7 +247,7 @@ struct PlayerSubtitleStyleView: View {
         let value = SubtitleStyleLabels.size(sp: style.fontSizeSp)
         let title = String(localized: "Size")
         return labelled(title) {
-            stepper(title: title, value: value, enabled: capability.sizeEnabled,
+            stepper(title: title, value: value, capability: capability,
                     minus: .sizeMinus, plus: .sizePlus, id: "size",
                     onMinus: { model.styleEdit(SubtitleStyleEdit.SizeStep(delta: -1)) },
                     onPlus: { model.styleEdit(SubtitleStyleEdit.SizeStep(delta: 1)) })
@@ -197,7 +258,7 @@ struct PlayerSubtitleStyleView: View {
         let value = SubtitleStyleLabels.background(argb: style.backgroundColor)
         let title = String(localized: "Background")
         return labelled(title) {
-            stepper(title: title, value: value, enabled: capability.backgroundEnabled,
+            stepper(title: title, value: value, capability: capability,
                     minus: .backgroundMinus, plus: .backgroundPlus, id: "background",
                     onMinus: { model.styleEdit(SubtitleStyleEdit.OpacityStep(delta: -1)) },
                     onPlus: { model.styleEdit(SubtitleStyleEdit.OpacityStep(delta: 1)) })
@@ -213,11 +274,10 @@ struct PlayerSubtitleStyleView: View {
                         SubtitleColorSwatch(swatch: swatch, isSelected: selected)
                     }
                     .buttonStyle(.borderless)
-                    .disabled(!capability.textColorEnabled)
+                    .disabled(!PlayerSubtitleStyleRules.controlEnabled(.color(index), capability))
                     .focused($focus, equals: .color(index))
                     .accessibilityLabel(Text(swatch.name))
                     .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityValue(Text(verbatim: selected ? "selected" : ""))
                     .accessibilityIdentifier("player.panel.style.color.\(index)")
                 }
             }
@@ -227,16 +287,17 @@ struct PlayerSubtitleStyleView: View {
     private func toggleRow(_ capability: SubtitleStyleCapability, style: SubtitleStyleState) -> some View {
         labelled(String(localized: "Bold")) {
             HStack(spacing: Theme.Spacing.lg) {
-                toggle(on: style.bold, enabled: capability.boldEnabled, focusValue: .bold,
+                toggle(on: style.bold, capability: capability, focusValue: .bold,
                        title: String(localized: "Bold"), id: "bold") {
                     model.styleEdit(SubtitleStyleEdit.SetBold(enabled: !style.bold))
                 }
                 Text(String(localized: "Outline"))
                     .font(Theme.Font.body)
-                    .foregroundStyle(capability.outlineEnabled ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
+                    .foregroundStyle(PlayerSubtitleStyleRules.enabled(.outline, capability)
+                                     ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
                     .lineLimit(1)
                     .accessibilityHidden(true)
-                toggle(on: style.outlineEnabled, enabled: capability.outlineEnabled, focusValue: .outline,
+                toggle(on: style.outlineEnabled, capability: capability, focusValue: .outline,
                        title: String(localized: "Outline"), id: "outline") {
                     model.styleEdit(SubtitleStyleEdit.SetOutline(enabled: !style.outlineEnabled))
                 }
@@ -250,7 +311,7 @@ struct PlayerSubtitleStyleView: View {
             Button { model.styleEdit(SubtitleStyleEdit.ResetFive()) } label: {
                 Text(String(localized: "Reset to Default")).font(Theme.Font.meta).lineLimit(1).fixedSize()
             }
-            .disabled(!capability.resetEnabled)
+            .disabled(!PlayerSubtitleStyleRules.controlEnabled(.reset, capability))
             .focused($focus, equals: .reset)
             .accessibilityIdentifier("player.panel.style.reset")
         }
@@ -273,39 +334,41 @@ struct PlayerSubtitleStyleView: View {
 
     /// [−] value [+], the Subtitle Delay chip pattern. Default tvOS button style (the white focus
     /// platter), so the focused chip is visible on the solid popover surface.
-    private func stepper(title: String, value: String, enabled: Bool,
+    private func stepper(title: String, value: String, capability: SubtitleStyleCapability,
                          minus: PlayerSubtitleStyleRules.Focus, plus: PlayerSubtitleStyleRules.Focus, id: String,
                          onMinus: @escaping () -> Void, onPlus: @escaping () -> Void) -> some View {
-        HStack(spacing: Theme.Spacing.xs) {
+        let minusEnabled = PlayerSubtitleStyleRules.controlEnabled(minus, capability)
+        let plusEnabled = PlayerSubtitleStyleRules.controlEnabled(plus, capability)
+        return HStack(spacing: Theme.Spacing.xs) {
             Button(action: onMinus) { Text(verbatim: "\u{2212}").font(Theme.Font.meta).lineLimit(1).frame(minWidth: 30) }
-                .disabled(!enabled)
+                .disabled(!minusEnabled)
                 .focused($focus, equals: minus)
                 .accessibilityLabel(Text(String(localized: "Decrease \(title)")))
                 .accessibilityValue(Text(value))
                 .accessibilityIdentifier("player.panel.style.\(id).minus")
             Text(value)
                 .font(Theme.Font.body.monospacedDigit())
-                .foregroundStyle(enabled ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
+                .foregroundStyle(minusEnabled || plusEnabled ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
                 .lineLimit(1)
                 .fixedSize()
                 .frame(minWidth: 220)
                 .accessibilityIdentifier("player.panel.style.\(id).value")
             Button(action: onPlus) { Text(verbatim: "+").font(Theme.Font.meta).lineLimit(1).frame(minWidth: 30) }
-                .disabled(!enabled)
+                .disabled(!plusEnabled)
                 .focused($focus, equals: plus)
-                .playerOverlayDefaultFocus(plus == .sizePlus && enabled)
+                .playerOverlayDefaultFocus(PlayerSubtitleStyleRules.defaultFocus(capability) == plus)
                 .accessibilityLabel(Text(String(localized: "Increase \(title)")))
                 .accessibilityValue(Text(value))
                 .accessibilityIdentifier("player.panel.style.\(id).plus")
         }
     }
 
-    private func toggle(on: Bool, enabled: Bool, focusValue: PlayerSubtitleStyleRules.Focus, title: String, id: String,
-                        action: @escaping () -> Void) -> some View {
+    private func toggle(on: Bool, capability: SubtitleStyleCapability, focusValue: PlayerSubtitleStyleRules.Focus,
+                        title: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(PlayerSubtitleStyleRules.onOff(on)).font(Theme.Font.meta).lineLimit(1).frame(minWidth: 90)
         }
-        .disabled(!enabled)
+        .disabled(!PlayerSubtitleStyleRules.controlEnabled(focusValue, capability))
         .focused($focus, equals: focusValue)
         .accessibilityLabel(Text(title))
         .accessibilityValue(Text(PlayerSubtitleStyleRules.onOff(on)))

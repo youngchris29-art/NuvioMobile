@@ -90,6 +90,91 @@ final class PlayerSubtitleStyleViewTests: XCTestCase {
         }
     }
 
+    // MARK: - Controls (what the view's `.disabled` reads)
+
+    /// Every focusable control the view draws: Back, the two steppers, one per swatch, the two
+    /// toggles and Reset.
+    private var allControls: [Rules.Focus] {
+        [.back, .sizeMinus, .sizePlus, .backgroundMinus, .backgroundPlus]
+            + SubtitleTextColorSwatch.all.indices.map { Rules.Focus.color($0) }
+            + [.bold, .outline, .reset]
+    }
+
+    func testEveryControlBelongsToItsRow() {
+        let expected: [Rules.Focus: Rules.Row?] = [
+            .back: nil, .sizeMinus: .size, .sizePlus: .size, .backgroundMinus: .background,
+            .backgroundPlus: .background, .bold: .bold, .outline: .outline, .reset: .reset,
+        ]
+        for control in allControls {
+            if case .color = control {
+                XCTAssertEqual(Rules.row(for: control), .textColor, "\(control)")
+            } else {
+                XCTAssertEqual(Rules.row(for: control), expected[control] ?? nil, "\(control)")
+            }
+        }
+        // Every row has at least one control.
+        for row in Rules.Row.allCases {
+            XCTAssertTrue(allControls.contains { Rules.row(for: $0) == row }, "\(row) has no control")
+        }
+    }
+
+    /// Exhaustive over every player, kind and the W5 flag: each control is enabled exactly when its
+    /// row's capability flag is on; Back always.
+    func testControlEnabledFollowsTheCapabilityForEveryControl() {
+        for player in players {
+            for kind in kinds {
+                for assSize in [false, true] {
+                    let cap = capability(player, kind, assSize: assSize)
+                    for control in allControls {
+                        let expected = Rules.row(for: control).map { Rules.enabled($0, cap) } ?? true
+                        XCTAssertEqual(Rules.controlEnabled(control, cap), expected,
+                                       "\(player) \(kind) ass=\(assSize) \(control)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// A picture track: every control but Back is disabled, and the status line names the format.
+    func testPictureTrackDisablesEveryControlButBack() {
+        for player in [SubtitlePlayer.mpv, .aether] {
+            let cap = capability(player, .image)
+            for control in allControls {
+                XCTAssertEqual(Rules.controlEnabled(control, cap), control == .back, "\(player) \(control)")
+            }
+            XCTAssertEqual(Rules.status(cap, codec: "hdmv_pgs_subtitle"), picture("PGS"))
+            XCTAssertEqual(Rules.defaultFocus(cap), .back)
+        }
+    }
+
+    // MARK: - Delayed default focus
+
+    /// Exhaustive: the delayed default applies only while the view is open and the user has not moved.
+    func testDelayedDefaultFocusAppliesOnlyBeforeTheUserMoves() {
+        for open in [false, true] {
+            for moved in [false, true] {
+                XCTAssertEqual(Rules.delayedDefaultApplies(viewStillOpen: open, userMoved: moved), open && !moved,
+                               "open=\(open) moved=\(moved)")
+            }
+        }
+    }
+
+    /// Exhaustive over every pair of controls (and nil): a move is a change from a landing to a
+    /// different control. The engine's first landing (no landing yet), losing focus (nil) and staying
+    /// on the landing are not moves. The sim case: the engine lands on Back, the default moves on.
+    func testUserMoveIsAChangeFromTheLandingToAnotherControl() {
+        let values: [Rules.Focus?] = [nil] + allControls.map { Optional($0) }
+        for landing in values {
+            for now in values {
+                let expected = landing != nil && now != nil && now != landing
+                XCTAssertEqual(Rules.isUserMove(landing: landing, now: now), expected,
+                               "landing=\(String(describing: landing)) now=\(String(describing: now))")
+            }
+        }
+        XCTAssertFalse(Rules.isUserMove(landing: .back, now: .back), "still on the engine's pick")
+        XCTAssertTrue(Rules.isUserMove(landing: .sizePlus, now: .backgroundPlus), "Size to Background")
+    }
+
     // MARK: - Status line per engine and kind
 
     private let showsNow = "Changes show now and are saved to this profile."
