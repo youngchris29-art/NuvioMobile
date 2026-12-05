@@ -86,11 +86,12 @@ final class FocusLandingSession: ObservableObject {
     }
 
     /// One more step in the SAME landing (the Sync Line list's jump to the anchored cue once the cues
-    /// load): it runs only while the screen is shown and the user has not moved or picked since
-    /// `start`, and it replaces any step still waiting. Nothing happens after `end()`, a user move or
-    /// a pick, or when no landing was started.
+    /// load): it runs only while the screen is shown, the user has not moved or picked since `start`,
+    /// and the landing has already acted at least once. Nothing happens after `end()`, a user move or
+    /// a pick, when no landing was started, or while its first step is still waiting (that step
+    /// decides its target when it acts, so it already sees what prompted the extension).
     func extend(_ body: @escaping @MainActor (FocusLandingSession) async -> Void) {
-        guard shown, !userActed, observer != nil else { return }
+        guard shown, !userActed, observer != nil, stepsDone > 0 else { return }
         task?.cancel()
         generation += 1
         extraSteps += 1

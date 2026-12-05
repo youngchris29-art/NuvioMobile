@@ -148,7 +148,7 @@ final class FocusLandingTests: XCTestCase {
             let session = FocusLandingSession(budget: 1)
             if stop != "never started" {
                 let one = expectation(description: "first \(stop)")
-                session.start { _ in one.fulfill() }
+                session.start { s in _ = s.mayAct(); one.fulfill() }
                 await fulfillment(of: [one], timeout: 2)
             }
             switch stop {
@@ -168,7 +168,7 @@ final class FocusLandingTests: XCTestCase {
     func testUserMoveCancelsTheExtendedStep() async {
         let session = FocusLandingSession(budget: 1)
         let one = expectation(description: "first")
-        session.start { _ in one.fulfill() }
+        session.start { s in _ = s.mayAct(); one.fulfill() }
         await fulfillment(of: [one], timeout: 2)
         var acted: Bool?
         let two = expectation(description: "extended")
@@ -186,7 +186,7 @@ final class FocusLandingTests: XCTestCase {
     func testStartResetsTheExtraSteps() async {
         let session = FocusLandingSession(budget: 1)
         let one = expectation(description: "first")
-        session.start { _ in one.fulfill() }
+        session.start { s in _ = s.mayAct(); one.fulfill() }
         await fulfillment(of: [one], timeout: 2)
         let two = expectation(description: "extended")
         session.extend { _ in two.fulfill() }
@@ -211,7 +211,7 @@ final class FocusLandingTests: XCTestCase {
                 switch (old, new) {
                 case (.style?, nil): expected = .styleRow
                 case (.syncLine?, nil): expected = .syncLineButton
-                case (nil, .syncLine?), (.style?, .syncLine?): expected = .syncLineCancel
+                case (nil, .syncLine?), (.style?, .syncLine?): expected = .syncLineList
                 default: expected = nil
                 }
                 XCTAssertEqual(SubtitlesTabLanding.target(from: old, to: new), expected,
@@ -219,5 +219,88 @@ final class FocusLandingTests: XCTestCase {
             }
         }
         XCTAssertEqual(SubtitlesTabLanding.delaySec, 0.35)
+    }
+
+    // MARK: - Sync Line landing order (review r4 P2-1)
+
+    func testSyncLineFocusForEveryState() {
+        for loaded in [false, true] {
+            for failed in [false, true] {
+                for anchor in [nil, 0, 7] as [Int?] {
+                    let expected: SubtitlesTabLanding.SyncLineFocus =
+                        (loaded && !failed && anchor != nil) ? .cue(anchor!) : .cancel
+                    XCTAssertEqual(SubtitlesTabLanding.syncLineFocus(cuesLoaded: loaded, failed: failed, anchor: anchor),
+                                   expected, "loaded=\(loaded) failed=\(failed) anchor=\(String(describing: anchor))")
+                }
+            }
+        }
+    }
+
+    /// The tab's Sync Line protocol on a bare session; both steps read the state when they act.
+    @MainActor private final class SyncLineHarness {
+        let session = FocusLandingSession(budget: 1)
+        var loaded = false
+        var landed: [SubtitlesTabLanding.SyncLineFocus] = []
+        private var focusNow: SubtitlesTabLanding.SyncLineFocus {
+            SubtitlesTabLanding.syncLineFocus(cuesLoaded: loaded, failed: false, anchor: loaded ? 3 : nil)
+        }
+        func listOpened(wait: TimeInterval = 0.05) {
+            session.start { [self] s in
+                guard await s.wait(wait), s.mayAct() else { return }
+                landed.append(focusNow)
+            }
+        }
+        func cuesLoaded() {
+            loaded = true
+            session.extend { [self] s in
+                guard await s.wait(0.05), s.mayAct() else { return }
+                landed.append(focusNow)
+            }
+        }
+    }
+
+    private func settle() async { try? await Task.sleep(nanoseconds: 300_000_000) }
+
+    /// The cues load before the list's landing has started (the Sync Line press stopped the old one,
+    /// SwiftUI's onChange has not run yet): the first step lands on the cue in one step.
+    func testCuesLoadedBeforeTheLandingStartsLandOnTheCue() async {
+        let h = SyncLineHarness()
+        h.listOpened(); await settle()    // an earlier landing on the tab, already acted
+        h.landed = []
+        h.session.userPicked()            // the Sync Line button's press
+        h.cuesLoaded(); await settle()    // nothing yet: the session was stopped
+        XCTAssertEqual(h.landed, [], "a stopped session must not take a step")
+        h.listOpened(); await settle()    // onChange starts the list's landing
+        XCTAssertEqual(h.landed, [.cue(3)])
+        h.session.end()
+    }
+
+    /// The cues load after the first step acted: Cancel, then the cue.
+    func testCuesLoadedAfterTheFirstStepMoveToTheCue() async {
+        let h = SyncLineHarness()
+        h.listOpened(); await settle()
+        XCTAssertEqual(h.landed, [.cancel])
+        h.cuesLoaded(); await settle()
+        XCTAssertEqual(h.landed, [.cancel, .cue(3)])
+        h.session.end()
+    }
+
+    /// The cues load while the first step still waits: no second step, the first lands on the cue.
+    func testCuesLoadedWhileTheFirstStepWaitsLandOnceOnTheCue() async {
+        let h = SyncLineHarness()
+        h.listOpened(wait: 0.15)
+        h.cuesLoaded()
+        await settle()
+        XCTAssertEqual(h.landed, [.cue(3)])
+        h.session.end()
+    }
+
+    /// The user moved between the first step and the load: no second step.
+    func testUserMoveBeforeTheLoadBlocksTheSecondStep() async {
+        let h = SyncLineHarness()
+        h.listOpened(); await settle()
+        h.session.noteFocusUpdate(heading: .down)
+        h.cuesLoaded(); await settle()
+        XCTAssertEqual(h.landed, [.cancel])
     }
 }

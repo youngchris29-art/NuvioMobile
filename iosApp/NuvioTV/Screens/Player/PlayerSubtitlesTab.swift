@@ -3,18 +3,28 @@ import SwiftUI
 
 /// Where the Subtitles tab parks the focus when its sub-view changes (review r3 P2-1), pure: back from
 /// the Style view on the Subtitle Style row, back from Sync Line on the Sync Line button, into Sync
-/// Line on its Cancel. nil: nothing to land (the Style view lands its own default), and the tab's
-/// pending landing ends.
+/// Line on its list (`syncLineFocus`). nil: nothing to land (the Style view lands its own default),
+/// and the tab's pending landing ends.
 enum SubtitlesTabLanding: Equatable {
-    case styleRow, syncLineButton, syncLineCancel
+    case styleRow, syncLineButton, syncLineList
 
     static func target(from old: SubtitlesSubviewKind?, to new: SubtitlesSubviewKind?) -> SubtitlesTabLanding? {
         switch (old, new) {
         case (.style?, nil): return .styleRow
         case (.syncLine?, nil): return .syncLineButton
-        case (_, .syncLine?) where old != .syncLine: return .syncLineCancel
+        case (_, .syncLine?) where old != .syncLine: return .syncLineList
         default: return nil
         }
+    }
+
+    enum SyncLineFocus: Equatable { case cancel, cue(Int) }
+
+    /// Review r4 P2-1: where a Sync Line landing step puts the focus, read from the session's state
+    /// WHEN the step acts (never from which callback ran first): the anchored cue once the cues are
+    /// in and one is anchored, else Cancel.
+    static func syncLineFocus(cuesLoaded: Bool, failed: Bool, anchor: Int?) -> SyncLineFocus {
+        guard cuesLoaded, !failed, let anchor else { return .cancel }
+        return .cue(anchor)
     }
 
     /// How long after the change the focus is written: the list (or Cancel) must be drawn first.
@@ -64,21 +74,37 @@ struct PlayerSubtitlesTab: View {
         .onDisappear { landing.end() }
     }
 
-    private func focus(for target: SubtitlesTabLanding) -> TabFocus {
+    /// The focus for `target`, decided when the step acts (the Sync Line list's from its state then).
+    private func focusNow(_ target: SubtitlesTabLanding) -> TabFocus {
         switch target {
         case .styleRow: return .styleRow
         case .syncLineButton: return .row
-        case .syncLineCancel: return .cancel
+        case .syncLineList:
+            guard case .syncLine(let open) = model.subtitlesSubview else { return .cancel }
+            switch SubtitlesTabLanding.syncLineFocus(cuesLoaded: open.cues != nil, failed: open.failed,
+                                                     anchor: Self.syncLineAnchor(open)) {
+            case .cancel: return .cancel
+            case .cue(let index): return .cue(index)
+            }
         }
     }
 
     /// Starts the tab's landing on `target` (any earlier one ends).
     private func land(on target: SubtitlesTabLanding) {
-        let focusTarget = focus(for: target)
         landing.start { session in
             guard await session.wait(SubtitlesTabLanding.delaySec), session.mayAct() else { return }
-            syncFocus = focusTarget
+            syncFocus = focusNow(target)
         }
+    }
+
+    /// The windowed index of the cue nearest the captured position, or nil (no cues, none anchored).
+    private static func syncLineAnchor(_ session: SyncLineSession) -> Int? {
+        guard let cues = session.cues else { return nil }
+        let windowed = SubtitleSyncLine.shared.window(cues: cues, capturedPositionMs: session.capturedMs,
+                                                      currentDelayMs: Int32(session.delayAtCaptureMs))
+        return SubtitleSyncLine.shared.anchorIndex(windowed: windowed, capturedPositionMs: session.capturedMs,
+                                                   currentDelayMs: Int32(session.delayAtCaptureMs))
+            .map { Int(truncating: $0) }
     }
 
     /// A press on one of the tab's own controls: the pending landing must not move the focus away
@@ -255,16 +281,12 @@ struct PlayerSubtitlesTab: View {
             guard case .syncLine(let open) = model.subtitlesSubview, open.id == sessionID else { return }
             if let loaded {
                 model.updateSyncLine(id: sessionID) { $0.cues = loaded }
-                let windowed = SubtitleSyncLine.shared.window(cues: loaded, capturedPositionMs: captured,
-                                                              currentDelayMs: Int32(delayAtCapture))
-                let anchor = SubtitleSyncLine.shared.anchorIndex(windowed: windowed, capturedPositionMs: captured,
-                                                                 currentDelayMs: Int32(delayAtCapture))
-                print("[SyncLine] captured=\(captured)ms delay=\(delayAtCapture)ms cues=\(loaded.count) window=\(windowed.count) anchor=\(anchor.map { "\($0)" } ?? "-")")
-                landOnSyncLineStep(anchor.map { .cue(Int(truncating: $0)) } ?? .cancel)
+                let anchor = Self.syncLineAnchor(SyncLineSession(capturedMs: captured, delayAtCaptureMs: delayAtCapture, cues: loaded))
+                print("[SyncLine] captured=\(captured)ms delay=\(delayAtCapture)ms cues=\(loaded.count) anchor=\(anchor.map { "\($0)" } ?? "-")")
             } else {
                 model.updateSyncLine(id: sessionID) { $0.failed = true }
-                landOnSyncLineStep(.cancel)
             }
+            landOnSyncLineStep()
         }
     }
 
@@ -280,15 +302,16 @@ struct PlayerSubtitlesTab: View {
         return await SyncLineDeadline.value(within: deadlineSeconds) { await loader() }
     }
 
-    /// The Sync Line list's second step, once the cues are in (or failed): the anchored cue or
-    /// Cancel, in the SAME landing as the first, so it stands down if the user moved or picked since
-    /// the list opened, or the list closed.
-    private func landOnSyncLineStep(_ target: TabFocus) {
+    /// The cues are in (or failed). If the list's first step has already acted (Cancel), one more step
+    /// in the SAME landing moves to where the state now says; if it has not acted yet, or the landing
+    /// has not started, `extend` does nothing and that first step reads the loaded state itself.
+    /// Stands down if the user moved or picked since the list opened, or the list closed.
+    private func landOnSyncLineStep() {
         landing.extend { session in
             guard await session.wait(SubtitlesTabLanding.delaySec),
                   model.subtitlesSubview?.kind == .syncLine, session.mayAct()
             else { return }
-            syncFocus = target
+            syncFocus = focusNow(.syncLineList)
         }
     }
 
