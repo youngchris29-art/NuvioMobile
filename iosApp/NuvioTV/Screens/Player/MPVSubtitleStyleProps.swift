@@ -160,3 +160,42 @@ nonisolated struct MPVSubtitleStyleProps: Equatable, Sendable {
         Int64(max(0, min(100, 100 - bottomOffset / 10)))
     }
 }
+
+/// Spec S5 3.3 and 7: the selected subtitle kind, read from a PUBLISHED track snapshot (the rows the
+/// track walk assigned to `MPVPlaybackState.subtitleTracks`; Aether's rows have the same shape). Pure.
+///
+/// - `.off`: the Off row (id -1) is selected, or the snapshot has rows and none of them is selected.
+/// - `.unknown`: no snapshot yet (empty list), a selected id the snapshot does not hold, or a selected
+///   row whose codec is still empty. Applied as `.text` (`SubtitleStyleCapabilityRule` and, from W5,
+///   `MPVSubtitleStyleProps`), which is today's behaviour for every track.
+/// - otherwise the selected row's codec through `SubtitleStyleCapabilityRule.kindForCodec`: `ass`/`ssa`
+///   → `.ass`; PGS, VobSub and DVB → `.image`; any other name → `.text`.
+///
+/// Wave W3 part A: the kind only. W5 adds the bounded empty-codec retry and the `sid` observation that
+/// re-runs this comparison; nothing here schedules a walk.
+enum MPVSubtitleKind {
+    /// The kind for the snapshot's own selection flags. The Off row wins over any other flagged row (a
+    /// secondary subtitle can carry mpv's `selected` flag while the primary `sid` is `no`); otherwise
+    /// the first flagged track row.
+    static func selected(in tracks: [PlayerTrack]) -> SubtitleTrackKind {
+        guard !tracks.isEmpty else { return .unknown }
+        if tracks.contains(where: { $0.id == offRowID && $0.isSelected }) { return .off }
+        guard let row = tracks.first(where: { $0.id != offRowID && $0.isSelected }) else { return .off }
+        return kind(of: row)
+    }
+
+    /// The kind for an engine-reported selected id (W5 reads `sid`): nil or the Off id → `.off`; an id
+    /// the snapshot does not hold (the walk has not caught up) → `.unknown`.
+    static func kind(selectedID: Int?, in tracks: [PlayerTrack]) -> SubtitleTrackKind {
+        guard let selectedID, selectedID != offRowID else { return .off }
+        guard let row = tracks.first(where: { $0.id == selectedID }) else { return .unknown }
+        return kind(of: row)
+    }
+
+    /// The Off row's id in both engines' subtitle lists.
+    static let offRowID = -1
+
+    private static func kind(of row: PlayerTrack) -> SubtitleTrackKind {
+        SubtitleStyleCapabilityRule.shared.kindForCodec(codec: row.codec)
+    }
+}
