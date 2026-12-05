@@ -130,6 +130,34 @@ final class OverlaySubviewRuleTests: XCTestCase {
         XCTAssertFalse(OverlaySubviewRule.chromeFaded(nil))
     }
 
+    /// Decision AK (G2): the popover is 24 pt shorter exactly while the chrome (and the disc row) is
+    /// faded, from the same derived value; every effective sub-view and nil.
+    func testPopoverTrimFollowsTheChromeFade() {
+        let all: [OverlaySubviewRule.Effective?] = [.style, .syncLine, .actor, nil]
+        for e in all {
+            XCTAssertEqual(OverlaySubviewRule.popoverBottomTrim(e), OverlaySubviewRule.chromeFaded(e) ? 24 : 0, "\(String(describing: e))")
+        }
+        XCTAssertEqual(OverlaySubviewRule.popoverBottomTrim(effective(popover: .subtitles, sub: .style)), 24)
+        XCTAssertEqual(OverlaySubviewRule.popoverBottomTrim(effective(popover: .subtitles, sub: .syncLine)), 0, "Sync Line keeps the full popover")
+        XCTAssertEqual(OverlaySubviewRule.popoverBottomTrim(effective(popover: .audio, sub: .style)), 0, "another popover")
+    }
+
+    /// The trimmed popover keeps its top, x and width; only the bottom moves up (Subtitles disc, 1080p).
+    func testTrimmedPopoverKeepsItsTop() {
+        let layout = TransportBarLayout(canvas: CGSize(width: 1920, height: 1080), pillCount: 6)
+        let size = CGSize(width: 1180, height: 560)
+        for index in 0..<6 {
+            let full = layout.popoverFrame(discIndex: index, size: size)
+            let trimmed = layout.popoverFrame(discIndex: index, size: size, bottomTrim: 24)
+            XCTAssertEqual(trimmed.minY, full.minY)
+            XCTAssertEqual(trimmed.minX, full.minX)
+            XCTAssertEqual(trimmed.width, full.width)
+            XCTAssertEqual(trimmed.maxY, full.maxY - 24)
+            XCTAssertEqual(layout.popoverFrame(discIndex: index, size: size, bottomTrim: 0), full)
+            XCTAssertEqual(layout.popoverFrame(discIndex: index, size: size, bottomTrim: -5), full, "a negative trim is none")
+        }
+    }
+
     func testAetherSampleFlagFollowsStyleAndIsFalseForAPictureTrack() {
         let style = effective(popover: .subtitles, sub: .style)
         for kind in [SubtitleTrackKind.off, .text, .ass, .unknown] {

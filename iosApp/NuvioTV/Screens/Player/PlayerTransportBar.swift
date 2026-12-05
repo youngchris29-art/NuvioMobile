@@ -93,6 +93,14 @@ struct TransportBarLayout: Equatable {
         return CGRect(x: x, y: pillRowFrame.minY - Self.popoverGap - h, width: w, height: h)
     }
 
+    /// The popover's frame with its bottom `trim` points higher and its top unchanged
+    /// (`OverlaySubviewRule.popoverBottomTrim`, decision AK).
+    func popoverFrame(discIndex: Int, size: CGSize, bottomTrim trim: CGFloat) -> CGRect {
+        let full = popoverFrame(discIndex: discIndex, size: size)
+        let h = max(full.height - max(trim, 0), 0)
+        return CGRect(x: full.minX, y: full.minY, width: full.width, height: h)
+    }
+
     /// The content shelf: full track width, its bottom `shelfGap` above the lockup.
     var shelfFrame: CGRect {
         CGRect(x: trackMinX, y: lockupFrame.minY - Self.shelfGap - Self.shelfHeight,
@@ -333,8 +341,9 @@ struct PlayerTransportBar: View {
         // card), so the lockup does not flash between them.
         let compact = model.chromeCompact
         // Spec S5 3.1 (S5-J): while the Style view is effective the lockup, track, times and text
-        // pills fade so the real subtitle line under the popover is seen; the disc row and the
-        // popover stay. Any close makes the condition false and the chrome returns.
+        // pills fade so the real subtitle line under the popover is seen; decision AK (G2) fades
+        // the disc row with them, from the same value. The popover stays. Any close makes the
+        // condition false and the chrome returns.
         let effective = effectiveSubview
         let faded = OverlaySubviewRule.chromeFaded(effective)
         let fadeAnimation: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.2)
@@ -357,6 +366,11 @@ struct PlayerTransportBar: View {
                 .position(x: layout.pillRowFrame.midX, y: layout.pillRowFrame.midY)
                 .opacity(compact ? 0 : 1)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: compact)
+                .opacity(faded ? 0 : 1)
+                .animation(fadeAnimation, value: faded)
+                #if DEBUG
+                .onChange(of: faded, initial: true) { _, hidden in styleProbe?.discRowHidden = hidden }
+                #endif
 
             Group {
                 track(layout, active: compact)

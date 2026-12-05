@@ -32,7 +32,15 @@ enum OverlaySubviewRule {
     }
 
     /// The bar's chrome fades while the Style view is effective (derived, never stored; spec S5 3.1).
+    /// Decision AK (2026-12-05, G2): the disc row fades with it, from this same value.
     static func chromeFaded(_ effective: Effective?) -> Bool { effective == .style }
+
+    /// Decision AK (G2): how much shorter the open popover is drawn, its top kept, so a two-line
+    /// subtitle at 222 % clears its bottom edge: 24 pt while the Style view is effective, else 0.
+    static let styleViewPopoverTrim: CGFloat = 24
+    static func popoverBottomTrim(_ effective: Effective?) -> CGFloat {
+        chromeFaded(effective) ? styleViewPopoverTrim : 0
+    }
 }
 
 /// What Menu does on the mpv player, highest precedence first (P1 spec, Insights levels added

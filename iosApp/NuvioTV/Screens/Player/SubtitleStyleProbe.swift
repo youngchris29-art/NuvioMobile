@@ -23,8 +23,10 @@ import SwiftUI
     /// The Style view's last row (Reset to Default), its bottom edge.
     @Published var lastRowMaxY: CGFloat?
     @Published var popover: CGRect?
-    /// The disc row: the one bar element still drawn while the chrome is faded.
+    /// The disc row's frame, and whether the bar drew it faded out (decision AK: it fades with the
+    /// rest of the chrome while the Style view is open).
     @Published var discRow: CGRect?
+    @Published var discRowHidden = false
     /// Aether: the overlay's resolved font size in points and its bottom text block.
     @Published var aetherFont: CGFloat?
     @Published var aetherText: CGRect?
@@ -49,6 +51,7 @@ struct SubtitleStyleProbeLabel: View {
         Text(verbatim: "sub=\(probe.subview) eff=\(probe.effective) fade=\(probe.faded ? 1 : 0) sp=\(probe.sizeSp) "
              + "bga=\(probe.backgroundAlpha) view=\(SubtitleStyleProbe.rect(probe.styleView)) last=\(last) "
              + "pop=\(SubtitleStyleProbe.rect(probe.popover)) discs=\(SubtitleStyleProbe.rect(probe.discRow)) "
+             + "discsHidden=\(probe.discRowHidden ? 1 : 0) "
              + "font=\(font) text=\(SubtitleStyleProbe.rect(probe.aetherText)) req=\(probe.sampleRequested ? 1 : 0) "
              + "sample=\(probe.sampleDrawn ? 1 : 0) cues=\(probe.cues)")
             .font(.system(size: 8))

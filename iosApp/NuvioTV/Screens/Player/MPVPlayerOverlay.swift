@@ -29,7 +29,7 @@ extension PillKind {
 struct MPVPlayerOverlay: View {
     @ObservedObject var model: TransportBarModel
     let state: MPVPlaybackState
-    let panelModel: PlayerTopPanelModel
+    @ObservedObject var panelModel: PlayerTopPanelModel
     let engine: NextEpisodeEngine
     let canSwitchStreams: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -41,13 +41,23 @@ struct MPVPlayerOverlay: View {
     /// is where the focus lands when it opens.
     @Namespace private var overlayFocus
 
+    /// The sub-view Menu backs out of (`OverlaySubviewRule.effective`), the same derivation the bar's
+    /// chrome fade reads.
+    private var effectiveSubview: OverlaySubviewRule.Effective? {
+        OverlaySubviewRule.effective(openPopover: model.openPopover, openInfoPill: model.openInfoPill,
+                                     actorViewOpen: panelModel.actorView != nil,
+                                     subtitlesSubview: panelModel.subtitlesSubview?.kind)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let layout = TransportBarLayout(canvas: geo.size, pillCount: model.pills.count)
             ZStack(alignment: .topLeading) {
                 if let pill = model.openPopover, let index = model.pills.firstIndex(of: pill),
                    let size = pill.popoverSize {
-                    let frame = layout.popoverFrame(discIndex: index, size: size)
+                    // Decision AK (G2): 24 pt shorter, top kept, while the Style view is effective.
+                    let frame = layout.popoverFrame(discIndex: index, size: size,
+                                                    bottomTrim: OverlaySubviewRule.popoverBottomTrim(effectiveSubview))
                     popoverContent(pill)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .id(pill)
