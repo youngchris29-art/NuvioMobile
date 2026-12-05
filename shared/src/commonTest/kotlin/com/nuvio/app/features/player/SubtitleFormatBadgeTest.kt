@@ -82,4 +82,42 @@ class SubtitleFormatBadgeTest {
             ass,
         )
     }
+
+    @Test
+    fun addonBadgeReadsTheExtensionFromThePathOnly() {
+        val ass = SubtitleFormatBadge.ASS
+        val cases = listOf(
+            "http://subs.ass?token=x" to null,
+            "http://subs.ass" to null,
+            "http://subs.ass/" to null,
+            "https://h/a/b.ass" to ass,
+            "https://h/a/b.ASS?x=1#f" to ass,
+            "https://h/a/b.ssa" to ass,
+            "https://h/a/b.ass/" to null,
+            "https://h/a.ass/b.srt" to null,
+            "https://h:8080/b.ass" to ass,
+            "https://user:p@h/b.ass" to ass,
+            "https://h/b.srt?file=x.ass" to null,
+            "https://h/b.srt#x.ass" to null,
+            "file.ass" to ass,
+            "dir/file.ass?x" to ass,
+            "" to null,
+            "https://h" to null,
+        )
+        for ((url, expected) in cases) {
+            assertEquals(expected, subtitleFormatBadgeForAddonUrl(url), url)
+        }
+        assertNull(subtitleFormatBadgeForAddonUrl(null))
+    }
+
+    @Test
+    fun urlPathIsolatesThePath() {
+        assertEquals("/a/b.ass", subtitleUrlPath("https://h/a/b.ass?x=1#f"))
+        assertEquals("", subtitleUrlPath("http://subs.ass?token=x"))
+        assertEquals("", subtitleUrlPath("https://h"))
+        assertEquals("/", subtitleUrlPath("http://subs.ass/"))
+        assertEquals("/b.ass", subtitleUrlPath("https://user:p@h:8080/b.ass"))
+        assertEquals("dir/file.ass", subtitleUrlPath("dir/file.ass?x"))
+        assertEquals("", subtitleUrlPath(""))
+    }
 }
