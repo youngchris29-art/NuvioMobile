@@ -1,0 +1,264 @@
+import XCTest
+
+/// Spec S5 4.1 and 8.2 (wave W2): Settings › Subtitles & Audio › Size is a pushed list of 29 sizes
+/// (67 % to 222 % of Medium), and the pushed page opens focused on the CHECKED value, not on the
+/// first row. The leg reads the row's value, opens the list and checks the focused row reads the
+/// same; then picks the neighbouring size, checks the row follows, reopens the list and checks focus
+/// is on the new value; then picks the original size back, so the fixture ends as it started.
+///
+/// The fixture profile is the signed-out local guest "Chris"; nothing here signs in. Every Select is
+/// pressed only once focus is verified on the intended element. House rule: this file owns its helpers.
+final class SubtitleStyleSettingsUITests: XCTestCase {
+    private let remote = XCUIRemote.shared
+    private static let rowTitle = "Size"
+    private static let rowID = "subtitles_row_size"
+    /// The largest size: "+" (Down in the list) has nowhere to go from it.
+    private static let largestLabel = "222%"
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+    }
+
+    func testSizeListOpensOnTheCheckedValue() throws {
+        let app = launch()
+        try openSubtitlesPane(app)
+        let walk = walkToExplainerRow(app, title: Self.rowTitle)
+        shot(app, "ss1_size_row")
+        XCTAssertTrue(walk.reached, "never reached the Size row walking the Subtitles & Audio pane — rows seen: \(walk.rows)")
+        let before = rowValue(app)
+        XCTAssertFalse(before.isEmpty, "the Size row shows no value — \(rowDump(app))")
+        XCTAssertTrue(before.hasSuffix("%") || before.contains("% · "), "the Size row must read a percentage, got '\(before)'")
+
+        // 1. The pushed list opens on the checked value.
+        try selectIfFocused(app, "size_row") { explainerTitle(app) == Self.rowTitle }
+        XCTAssertTrue(waitForFocusedLabel(app, timeout: 3) { $0 == before },
+                      "the Size list must open focused on the checked '\(before)', focused: \(focusedLabels(app))")
+        shot(app, "ss2_list_opened_on_checked")
+
+        // 2. Pick the neighbouring size; the row follows.
+        let away: XCUIRemote.Button = before == Self.largestLabel ? .up : .down
+        let back: XCUIRemote.Button = away == .down ? .up : .down
+        remote.press(away)
+        pause(0.6)
+        let next = focusedLabels(app).first { $0 != before && $0.contains("%") } ?? ""
+        XCTAssertFalse(next.isEmpty, "one press in the list must focus another size, focused: \(focusedLabels(app))")
+        try selectIfFocused(app, "size_neighbour") { focusedLabels(app).contains(next) }
+        pause(1.5)
+        XCTAssertTrue(waitForRowValue(app, timeout: 3) { $0 == next }, "after picking '\(next)' the row reads '\(rowValue(app))'")
+        shot(app, "ss3_neighbour_picked")
+
+        // 3. Reopened, the list is focused on the new value.
+        XCTAssertTrue(waitFor(timeout: 3) { explainerTitle(app) == Self.rowTitle },
+                      "focus did not come back to the Size row after the pick, explainer: '\(explainerTitle(app))'")
+        try selectIfFocused(app, "size_row_again") { explainerTitle(app) == Self.rowTitle }
+        XCTAssertTrue(waitForFocusedLabel(app, timeout: 3) { $0 == next },
+                      "the reopened Size list must open focused on '\(next)', focused: \(focusedLabels(app))")
+        shot(app, "ss4_list_reopened_on_new_value")
+
+        // 4. Put the original size back.
+        remote.press(back)
+        pause(0.6)
+        try selectIfFocused(app, "size_original") { focusedLabels(app).contains(before) }
+        pause(1.5)
+        XCTAssertTrue(waitForRowValue(app, timeout: 3) { $0 == before },
+                      "restoring '\(before)' failed, the row reads '\(rowValue(app))'")
+        shot(app, "ss5_restored")
+    }
+
+    // MARK: - Launch and navigation
+
+    private func launch() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += ["-home_layout", "classic"]
+        app.launch()
+        let chris = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Chris")).firstMatch
+        XCTAssertTrue(chris.waitForExistence(timeout: 90), "the profile picker never appeared")
+        DetailEntryRoute.selectChrisTile(self, app, timeout: 5)
+        pause(8)
+        return app
+    }
+
+    /// Settings tab, root list, then the Subtitles & Audio category, each Select only on verified focus.
+    private func openSubtitlesPane(_ app: XCUIApplication) throws {
+        let tabNames = ["Home", "Search", "Discover", "Library", "Add-ons", "Settings", "Profile"]
+        for _ in 0..<40 {
+            if tabNames.contains(where: { app.buttons[$0].exists && app.buttons[$0].hasFocus }) { break }
+            remote.press(.up)
+            pause(0.35)
+        }
+        let settings = app.buttons["Settings"]
+        if !moveFocus(.right, until: settings, max: 6) { _ = moveFocus(.left, until: settings, max: 8) }
+        try selectIfFocused(app, "settings_tab") { settings.exists && settings.hasFocus }
+        pause(2)
+        remote.press(.down)
+        pause(1)
+        // A persisted path may have left a pane open: Menu back only while no root list shows.
+        for _ in 0..<3 where !rootPresent(app) {
+            remote.press(.menu)
+            pause(1.2)
+        }
+        XCTAssertTrue(rootPresent(app), "the Settings root list never appeared")
+        var onCategory = focusedRootIsSubtitles(app)
+        for _ in 0..<12 where !onCategory { remote.press(.down); pause(0.6); onCategory = focusedRootIsSubtitles(app) }
+        for _ in 0..<14 where !onCategory { remote.press(.up); pause(0.6); onCategory = focusedRootIsSubtitles(app) }
+        try selectIfFocused(app, "settings_category_subtitlesAudio") { focusedRootIsSubtitles(app) }
+        pause(1.5)
+        XCTAssertTrue(app.descendants(matching: .any)["settings_pane_subtitlesAudio"].waitForExistence(timeout: 4),
+                      "the Subtitles & Audio pane did not push")
+    }
+
+    private func rootPresent(_ app: XCUIApplication) -> Bool {
+        app.descendants(matching: .any)["settings_root_list"].exists
+            || app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH 'settings_category_'")).firstMatch.exists
+    }
+
+    /// The focused root row is Subtitles & Audio: by identifier inside the focused subtree, or by label.
+    private func focusedRootIsSubtitles(_ app: XCUIApplication) -> Bool {
+        guard let root = try? app.snapshot() else { return false }
+        var focused: [XCUIElementSnapshot] = []
+        func walk(_ node: XCUIElementSnapshot) {
+            if node.hasFocus { focused.append(node) }
+            node.children.forEach(walk)
+        }
+        walk(root)
+        func hasID(_ node: XCUIElementSnapshot) -> Bool {
+            node.identifier == "settings_category_subtitlesAudio" || node.children.contains(where: hasID)
+        }
+        return focused.contains { hasID($0) || $0.label.hasPrefix("Subtitles & Audio") }
+    }
+
+    // MARK: - The explainer walk
+
+    private func explainerTitle(_ app: XCUIApplication) -> String {
+        let title = app.staticTexts["settings_explainer_title"]
+        return title.exists ? title.label : ""
+    }
+
+    /// From the pane's current row, presses Down until the explainer names `title`, recording each
+    /// row's explainer title.
+    private func walkToExplainerRow(_ app: XCUIApplication, title: String, maxPresses: Int = 20)
+        -> (reached: Bool, rows: [String]) {
+        func read() -> String {
+            pause(0.4)
+            return explainerTitle(app)
+        }
+        var current = read()
+        var rows = [current]
+        var presses = 0
+        while current != title && presses < maxPresses {
+            remote.press(.down)
+            presses += 1
+            pause(0.5)
+            current = read()
+            if rows.last != current { rows.append(current) }
+        }
+        return (current == title, rows)
+    }
+
+    // MARK: - The row
+
+    /// The Size row's trailing value, from one snapshot: the node tagged `subtitles_row_size` (or the
+    /// focused node whose label starts with the title), then its accessibility value, its label after
+    /// the title, or the first text in its subtree that is not the title.
+    private func rowValue(_ app: XCUIApplication) -> String {
+        guard let root = try? app.snapshot() else { return "" }
+        func find(_ node: XCUIElementSnapshot) -> XCUIElementSnapshot? {
+            if node.identifier == Self.rowID { return node }
+            for child in node.children { if let hit = find(child) { return hit } }
+            return nil
+        }
+        func findFocused(_ node: XCUIElementSnapshot) -> XCUIElementSnapshot? {
+            if node.hasFocus, node.label.hasPrefix(Self.rowTitle) { return node }
+            for child in node.children { if let hit = findFocused(child) { return hit } }
+            return nil
+        }
+        guard let row = find(root) ?? findFocused(root) else { return "" }
+        if let value = row.value as? String, !value.isEmpty { return value }
+        let label = row.label
+        for prefix in [Self.rowTitle + ", ", Self.rowTitle] where label.hasPrefix(prefix) && label.count > prefix.count {
+            return String(label.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        }
+        func texts(_ node: XCUIElementSnapshot) -> [String] {
+            var out: [String] = []
+            if node.elementType == .staticText, !node.label.isEmpty, node.label != Self.rowTitle { out.append(node.label) }
+            for child in node.children { out += texts(child) }
+            return out
+        }
+        return texts(row).first ?? ""
+    }
+
+    /// For failure messages: every focused node and the tagged row, with identifier, label and value.
+    private func rowDump(_ app: XCUIApplication) -> String {
+        guard let root = try? app.snapshot() else { return "<no snapshot>" }
+        var out: [String] = []
+        func walk(_ node: XCUIElementSnapshot) {
+            if node.hasFocus || node.identifier == Self.rowID || node.label.hasPrefix(Self.rowTitle) {
+                out.append("[\(node.elementType.rawValue) id=\(node.identifier) label=\(node.label) value=\(String(describing: node.value)) focus=\(node.hasFocus)]")
+            }
+            node.children.forEach(walk)
+        }
+        walk(root)
+        return out.joined(separator: " ")
+    }
+
+    private func waitForRowValue(_ app: XCUIApplication, timeout: TimeInterval, _ ok: (String) -> Bool) -> Bool {
+        waitFor(timeout: timeout) { ok(rowValue(app)) }
+    }
+
+    private func waitForFocusedLabel(_ app: XCUIApplication, timeout: TimeInterval, _ ok: (String) -> Bool) -> Bool {
+        waitFor(timeout: timeout) { focusedLabels(app).contains(where: ok) }
+    }
+
+    private func waitFor(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if condition() { return true }
+            pause(0.3)
+        }
+        return condition()
+    }
+
+    // MARK: - Focus and remote
+
+    private func focusedLabels(_ app: XCUIApplication) -> [String] {
+        guard let root = try? app.snapshot() else { return [] }
+        var out: [String] = []
+        func walk(_ node: XCUIElementSnapshot) {
+            if node.hasFocus, !node.label.isEmpty { out.append(node.label) }
+            node.children.forEach(walk)
+        }
+        walk(root)
+        return out
+    }
+
+    private func selectIfFocused(_ app: XCUIApplication, _ what: String, when isTarget: () -> Bool) throws {
+        guard isTarget() else {
+            shot(app, "unverified_\(what)")
+            let focused = focusedLabels(app)
+            if focused.isEmpty { throw XCTSkip("\(what): no element reports focus on this runtime — not pressing Select blind") }
+            XCTFail("\(what): focus is not on the intended element (focused: \(focused)) — not pressing Select")
+            return
+        }
+        remote.press(.select)
+    }
+
+    private func moveFocus(_ direction: XCUIRemote.Button, until element: XCUIElement, max: Int) -> Bool {
+        for _ in 0..<max {
+            if element.exists && element.hasFocus { return true }
+            remote.press(direction)
+            pause(0.7)
+        }
+        return element.exists && element.hasFocus
+    }
+
+    private func pause(_ seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
+
+    private func shot(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

@@ -12,13 +12,14 @@ struct SubtitlesAudioSettingsPane: View {
     }
 
     var body: some View {
-        SettingsSection(String(localized: "Subtitles")) {
+        SettingsSection(String(localized: "Subtitles"),
+                        footer: String(localized: "Changes apply right away, also while a video plays.")) {
             if let style = model.subtitleStyle {
                 SubtitleAppearanceControls(
                     style: style,
                     onTextColor: { model.setSubtitleTextColor($0) },
                     onSize: { model.setSubtitleFontSize($0) },
-                    onBackground: { model.setSubtitleBackground($0) },
+                    onBackgroundMark: { model.setSubtitleBackgroundMark($0) },
                     onBold: { model.setSubtitleBold($0) },
                     onOutline: { model.setSubtitleOutline($0) },
                     onStripSdh: { model.setSubtitleStripSdh($0) }
@@ -79,14 +80,22 @@ struct SubtitlesAudioSettingsPane: View {
     }
 }
 
-/// Subtitle appearance controls: a live preview plus text color, size, background, bold and outline.
-/// Colors are `SubtitleColor` argb longs (0xAARRGGBB). The player reads these on the next file load.
-/// Text Color stays a custom swatch row: the kit has no colour-swatch primitive.
+/// Subtitle appearance controls: a preview at true proportion plus text color, size, background,
+/// bold and outline. Colors are `SubtitleColor` argb longs (0xAARRGGBB). Every player follows a change
+/// live (spec S5): mpv and Aether through their settings watchers, the Apple player through its style
+/// watcher. Text Color stays a custom swatch row: the kit has no colour-swatch primitive.
+///
+/// Size and Background are pushed lists (`SettingsListPickerRow`), not menus: a tvOS Menu opens on
+/// its first entry, while the pushed page opens on the checked value, which matters with 29 sizes.
+/// The values and their order come from the shared rules (`SubtitleSizeScale`,
+/// `SubtitleBackgroundOpacity`) through `SubtitleStyleLabels`.
 private struct SubtitleAppearanceControls: View {
     let style: SubtitleStyleState
     let onTextColor: (Int64) -> Void
+    /// A size in sp, 12…40.
     let onSize: (Int32) -> Void
-    let onBackground: (Int64) -> Void
+    /// A background opacity mark, 0 (Off) … 10 (100 %).
+    let onBackgroundMark: (Int32) -> Void
     let onBold: (Bool) -> Void
     let onOutline: (Bool) -> Void
     let onStripSdh: (Bool) -> Void
@@ -94,13 +103,10 @@ private struct SubtitleAppearanceControls: View {
     private let textColors: [(name: String, argb: Int64)] = [
         ("White", 0xFFFFFFFF), ("Yellow", 0xFFFFFF00), ("Cyan", 0xFF00FFFF), ("Green", 0xFF00FF00)
     ]
-    private let sizes: [(name: String, sp: Int32)] = [
-        (String(localized: "Small"), 14), (String(localized: "Medium"), 18),
-        (String(localized: "Large"), 24), (String(localized: "X-Large"), 30)
-    ]
-    private let backgrounds: [(name: String, argb: Int64)] = [
-        (String(localized: "Off"), 0x00000000), (String(localized: "Semi"), 0x80000000), (String(localized: "Solid"), 0xFF000000)
-    ]
+
+    /// Spec S5 4.1: a 16:9 frame at a third of the 1080-line screen, so the sample line is drawn at
+    /// the size the Aether overlay draws it on the TV, scaled by 360/1080.
+    static let previewSize = CGSize(width: 640, height: 360)
 
     var body: some View {
         preview
@@ -118,21 +124,29 @@ private struct SubtitleAppearanceControls: View {
             }
         }
 
-        SettingsPickerRow(
+        SettingsListPickerRow(
             title: String(localized: "Size"),
-            selection: Binding(get: { style.fontSizeSp }, set: { onSize($0) }),
-            options: sizes.map(\.sp),
+            selection: Binding(
+                get: { SubtitleStyleLabels.sizeSelection(sp: style.fontSizeSp) },
+                set: { option in if let sp = Int32(option) { onSize(sp) } }
+            ),
+            options: SubtitleStyleLabels.sizeOptions,
             descriptionID: .subtitlesSize,
-            label: { sp in sizes.first { $0.sp == sp }?.name ?? "\(sp)" }
+            label: SubtitleStyleLabels.sizeOptionLabel
         )
+        .accessibilityIdentifier("subtitles_row_size")
 
-        SettingsPickerRow(
+        SettingsListPickerRow(
             title: String(localized: "Background"),
-            selection: Binding(get: { style.backgroundColor }, set: { onBackground($0) }),
-            options: backgrounds.map(\.argb),
+            selection: Binding(
+                get: { SubtitleStyleLabels.backgroundSelection(argb: style.backgroundColor) },
+                set: { option in if let mark = SubtitleStyleLabels.backgroundMark(option: option) { onBackgroundMark(mark) } }
+            ),
+            options: SubtitleStyleLabels.backgroundOptions(argb: style.backgroundColor),
             descriptionID: .subtitlesBackground,
-            label: { argb in backgrounds.first { $0.argb == argb }?.name ?? "\(argb)" }
+            label: SubtitleStyleLabels.backgroundOptionLabel
         )
+        .accessibilityIdentifier("subtitles_row_background")
 
         SettingsToggleRow(
             title: String(localized: "Bold"),
@@ -154,18 +168,25 @@ private struct SubtitleAppearanceControls: View {
         )
     }
 
+    /// The sample line over a neutral dark still, drawn by the Aether overlay's own line view with the
+    /// style resolved for a 360-point-tall area: font, outline width and bottom padding at true
+    /// proportion (27.5 pt at Medium, 61 pt at 222 %), with the real background, outline and bold.
     private var preview: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: Theme.Radius.card).fill(Color.black)
-            Text("The quick brown fox")
-                .font(style.bold ? Theme.Font.sectionTitle : Theme.Font.body)
-                .foregroundStyle(color(style.textColor))
+        let resolved = AetherSubtitleStyle.resolve(AetherSubtitleStyle.input(from: style),
+                                                   height: Self.previewSize.height)
+        return ZStack(alignment: .bottom) {
+            LinearGradient(
+                colors: [Color(white: 0.30), Color(white: 0.16), Color(white: 0.08)],
+                startPoint: .top, endPoint: .bottom
+            )
+            AetherSubtitleLine(text: String(localized: "The quick brown fox"), style: resolved)
                 .padding(.horizontal, Theme.Spacing.md)
-                .padding(.vertical, Theme.Spacing.xs)
-                .background(color(style.backgroundColor))
+                .padding(.bottom, resolved.bottomPadding)
         }
-        .frame(height: 130)
-        .frame(maxWidth: 700)
+        .frame(width: Self.previewSize.width, height: Self.previewSize.height)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card))
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("subtitle_style_preview")
     }
 
     @ViewBuilder

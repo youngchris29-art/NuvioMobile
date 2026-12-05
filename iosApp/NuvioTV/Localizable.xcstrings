@@ -2607,6 +2607,74 @@
         }
       }
     },
+    "%lld%%": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld %%"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld %%"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld %%"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld%%"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld%%"
+          }
+        }
+      }
+    },
+    "%lld%% · %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld %% · %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld %% · %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld %% · %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld%% · %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld%% · %@"
+          }
+        }
+      }
+    },
     "%lld/10": {
       "localizations": {
         "de": {
@@ -5958,36 +6026,36 @@
         }
       }
     },
-    "Adds a dark box behind subtitles to make them easier to read. Default: Off.": {
+    "Adds a dark box behind subtitles to make them easier to read, from 10 to 100 percent opacity. Semi was 50 percent and Solid 100. On the mpv player the box shows only while Outline is off. Default: Off.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fügt hinter Untertiteln ein dunkles Feld hinzu, damit sie leichter lesbar sind. Standard: Aus."
+            "value": "Fügt hinter Untertiteln ein dunkles Feld hinzu, damit sie leichter lesbar sind, mit 10 bis 100 Prozent Deckkraft. Halb war 50 Prozent und Fest 100. Im mpv-Player erscheint das Feld nur, solange Umriss aus ist. Standard: Aus."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Añade un recuadro oscuro detrás de los subtítulos para que se lean mejor. Por defecto: Desactivado."
+            "value": "Añade un recuadro oscuro detrás de los subtítulos para que se lean mejor, con una opacidad del 10 al 100 por ciento. Semi era el 50 por ciento y Sólido el 100. En el reproductor mpv el recuadro solo aparece con Contorno desactivado. Por defecto: Desactivado."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ajoute un fond sombre derrière les sous-titres pour les rendre plus lisibles. Par défaut : Désactivé."
+            "value": "Ajoute un fond sombre derrière les sous-titres pour les rendre plus lisibles, avec une opacité de 10 à 100 pour cent. Légère valait 50 pour cent et Intense 100. Dans le lecteur mpv, le fond n'apparaît que lorsque Contour est désactivé. Par défaut : Désactivé."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aggiunge un riquadro scuro dietro i sottotitoli per renderli più leggibili. Predefinito: Disattivato."
+            "value": "Aggiunge un riquadro scuro dietro i sottotitoli per renderli più leggibili, con un'opacità dal 10 al 100 per cento. Semi era il 50 per cento e Solido il 100. Nel player mpv il riquadro appare solo con Bordo disattivato. Predefinito: Disattivato."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thêm một khung tối phía sau phụ đề để dễ đọc hơn. Mặc định: Tắt."
+            "value": "Thêm một khung tối phía sau phụ đề để dễ đọc hơn, với độ đậm từ 10 đến 100 phần trăm. Bán phần trước đây là 50 phần trăm và Đặc là 100. Trên trình phát mpv, khung chỉ hiện khi Viền đang tắt. Mặc định: Tắt."
           }
         }
       }
@@ -11379,6 +11447,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Đổi vị trí addon này trong thứ tự nguồn phát"
+          }
+        }
+      }
+    },
+    "Changes apply right away, also while a video plays.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Änderungen gelten sofort, auch während ein Video läuft."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los cambios se aplican al instante, también mientras se reproduce un vídeo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les modifications s'appliquent immédiatement, même pendant la lecture d'une vidéo."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le modifiche si applicano subito, anche durante la riproduzione di un video."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thay đổi được áp dụng ngay, kể cả khi đang phát video."
           }
         }
       }
@@ -43001,40 +43103,6 @@
         }
       }
     },
-    "Semi": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Halb"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Semi"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Légère"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Semi"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bán phần"
-          }
-        }
-      }
-    },
     "Sends TrueHD and DTS as lossless surround. Off sends Dolby Digital Plus 5.1 instead, for soundbars. On by default.": {
       "localizations": {
         "de": {
@@ -43551,36 +43619,36 @@
         }
       }
     },
-    "Sets how large subtitles appear. Default: Medium.": {
+    "Sets how large subtitles appear, in small steps from 67 to 222 percent of Medium. Small is 78 percent, Large 133 and X-Large 167. Default: Medium.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Legt fest, wie groß Untertitel erscheinen. Standard: Mittel."
+            "value": "Legt in kleinen Schritten fest, wie groß Untertitel erscheinen, von 67 bis 222 Prozent von Mittel. Klein entspricht 78 Prozent, Groß 133 und Extra Groß 167. Standard: Mittel."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Define el tamaño de los subtítulos. Por defecto: Medio."
+            "value": "Define el tamaño de los subtítulos en pasos pequeños, del 67 al 222 por ciento de Medio. Pequeño es el 78 por ciento, Grande el 133 y Muy grande el 167. Por defecto: Medio."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Règle la taille des sous-titres. Par défaut : Moyen."
+            "value": "Règle la taille des sous-titres par petits pas, de 67 à 222 pour cent de Moyen. Petit correspond à 78 pour cent, Grand à 133 et Très grand à 167. Par défaut : Moyen."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Imposta la dimensione dei sottotitoli. Predefinito: Media."
+            "value": "Imposta la dimensione dei sottotitoli a piccoli passi, dal 67 al 222 per cento di Medio. Piccolo è il 78 per cento, Grande il 133 e X grande il 167. Predefinito: Medio."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Đặt kích thước phụ đề. Mặc định: Vừa."
+            "value": "Đặt kích thước phụ đề theo từng bước nhỏ, từ 67 đến 222 phần trăm của Vừa. Nhỏ là 78 phần trăm, Lớn là 133 và Rất lớn là 167. Mặc định: Vừa."
           }
         }
       }
@@ -47974,40 +48042,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Phần mềm cho SDR"
-          }
-        }
-      }
-    },
-    "Solid": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fest"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sólido"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Intense"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Solido"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Đặc"
           }
         }
       }

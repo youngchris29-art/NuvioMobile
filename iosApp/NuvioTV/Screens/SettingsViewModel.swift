@@ -47,7 +47,8 @@ final class SettingsViewModel: ObservableObject {
     @Published private(set) var mdbListAccountConnected = false
     /// Account connected and no personal key: ratings are served through the account.
     @Published private(set) var mdbListUsingAccount = false
-    /// Subtitle appearance (applied by the player on file load). Nil until settings load.
+    /// Subtitle appearance, for display only (the players follow it live). Nil until settings load.
+    /// Presses never edit this copy: they go through `SubtitleStyleEdits` (spec S5 6.1).
     @Published private(set) var subtitleStyle: SubtitleStyleState?
     /// Preferred track languages (player auto-selects a matching track on load).
     @Published private(set) var preferredAudioLanguage = "device"
@@ -818,48 +819,24 @@ final class SettingsViewModel: ObservableObject {
 
     // MARK: - Subtitles
 
-    /// Rebuild the whole `SubtitleStyleState` with one field changed (KMP has no partial copy in
-    /// Swift), then persist. Colors are argb longs (0xAARRGGBB). No-ops until the style has loaded.
-    private func updateSubtitleStyle(_ transform: (SubtitleStyleState) -> SubtitleStyleState) {
-        guard let current = subtitleStyle else { return }
-        PlayerSettingsRepository.shared.setSubtitleStyle(style: transform(current))
-    }
+    // Spec S5 6.1: every press goes through `SubtitleStyleEdits`, which reduces from the repository's
+    // published style at the moment of the press (not from `subtitleStyle`, this model's asynchronous
+    // copy) and writes with `setSubtitleStyle` only when the style changed. Colors are argb longs
+    // (0xAARRGGBB).
 
-    func setSubtitleTextColor(_ argb: Int64) {
-        updateSubtitleStyle {
-            SubtitleStyleState(textColor: argb, backgroundColor: $0.backgroundColor, outlineColor: $0.outlineColor, outlineEnabled: $0.outlineEnabled, outlineWidth: $0.outlineWidth, bold: $0.bold, fontSizeSp: $0.fontSizeSp, bottomOffset: $0.bottomOffset, stripSdh: $0.stripSdh, useForcedSubtitles: $0.useForcedSubtitles, showOnlyPreferredLanguages: $0.showOnlyPreferredLanguages)
-        }
-    }
+    func setSubtitleTextColor(_ argb: Int64) { SubtitleStyleEdits.apply(SubtitleStyleEdit.SetTextColor(argb: argb)) }
 
-    func setSubtitleFontSize(_ sizeSp: Int32) {
-        updateSubtitleStyle {
-            SubtitleStyleState(textColor: $0.textColor, backgroundColor: $0.backgroundColor, outlineColor: $0.outlineColor, outlineEnabled: $0.outlineEnabled, outlineWidth: $0.outlineWidth, bold: $0.bold, fontSizeSp: sizeSp, bottomOffset: $0.bottomOffset, stripSdh: $0.stripSdh, useForcedSubtitles: $0.useForcedSubtitles, showOnlyPreferredLanguages: $0.showOnlyPreferredLanguages)
-        }
-    }
+    /// A size from the Size list, in sp (12…40).
+    func setSubtitleFontSize(_ sizeSp: Int32) { SubtitleStyleEdits.apply(SubtitleStyleEdit.SetSize(sp: sizeSp)) }
 
-    func setSubtitleBackground(_ argb: Int64) {
-        updateSubtitleStyle {
-            SubtitleStyleState(textColor: $0.textColor, backgroundColor: argb, outlineColor: $0.outlineColor, outlineEnabled: $0.outlineEnabled, outlineWidth: $0.outlineWidth, bold: $0.bold, fontSizeSp: $0.fontSizeSp, bottomOffset: $0.bottomOffset, stripSdh: $0.stripSdh, useForcedSubtitles: $0.useForcedSubtitles, showOnlyPreferredLanguages: $0.showOnlyPreferredLanguages)
-        }
-    }
+    /// A background opacity mark from the Background list: 0 = Off, 1…10 = 10 %…100 %. RGB is kept.
+    func setSubtitleBackgroundMark(_ mark: Int32) { SubtitleStyleEdits.apply(SubtitleStyleEdit.SetOpacityMark(k: mark)) }
 
-    func setSubtitleBold(_ bold: Bool) {
-        updateSubtitleStyle {
-            SubtitleStyleState(textColor: $0.textColor, backgroundColor: $0.backgroundColor, outlineColor: $0.outlineColor, outlineEnabled: $0.outlineEnabled, outlineWidth: $0.outlineWidth, bold: bold, fontSizeSp: $0.fontSizeSp, bottomOffset: $0.bottomOffset, stripSdh: $0.stripSdh, useForcedSubtitles: $0.useForcedSubtitles, showOnlyPreferredLanguages: $0.showOnlyPreferredLanguages)
-        }
-    }
+    func setSubtitleBold(_ bold: Bool) { SubtitleStyleEdits.apply(SubtitleStyleEdit.SetBold(enabled: bold)) }
 
-    func setSubtitleOutline(_ enabled: Bool) {
-        updateSubtitleStyle {
-            SubtitleStyleState(textColor: $0.textColor, backgroundColor: $0.backgroundColor, outlineColor: $0.outlineColor, outlineEnabled: enabled, outlineWidth: $0.outlineWidth, bold: $0.bold, fontSizeSp: $0.fontSizeSp, bottomOffset: $0.bottomOffset, stripSdh: $0.stripSdh, useForcedSubtitles: $0.useForcedSubtitles, showOnlyPreferredLanguages: $0.showOnlyPreferredLanguages)
-        }
-    }
+    func setSubtitleOutline(_ enabled: Bool) { SubtitleStyleEdits.apply(SubtitleStyleEdit.SetOutline(enabled: enabled)) }
 
-    func setSubtitleStripSdh(_ enabled: Bool) {
-        updateSubtitleStyle {
-            SubtitleStyleState(textColor: $0.textColor, backgroundColor: $0.backgroundColor, outlineColor: $0.outlineColor, outlineEnabled: $0.outlineEnabled, outlineWidth: $0.outlineWidth, bold: $0.bold, fontSizeSp: $0.fontSizeSp, bottomOffset: $0.bottomOffset, stripSdh: enabled, useForcedSubtitles: $0.useForcedSubtitles, showOnlyPreferredLanguages: $0.showOnlyPreferredLanguages)
-        }
-    }
+    func setSubtitleStripSdh(_ enabled: Bool) { SubtitleStyleEdits.apply(SubtitleStyleEdit.SetStripSdh(enabled: enabled)) }
 
     // MARK: - Track languages
 
