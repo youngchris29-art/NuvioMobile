@@ -178,6 +178,48 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.2)
         XCTAssertNil(s.subtitleWireLog()[0], "a HEAD must never stand in for a GET record")
     }
+    /// An unknown index is answered as before (404) and never writes a wire record, whatever the
+    /// method: a HEAD for it can never show up as a GET.
+    func testUnknownIndexHeadLeavesNoRecord() throws {
+        let fetch = SubtitleFetchScript(results: [(200, srtBody)])
+        let (s, base) = try liveServer(fetch)
+        defer { s.stop() }
+        XCTAssertEqual(try request(base, "sub-7.vtt", method: "HEAD").status, 404)
+        XCTAssertEqual(try request(base, "sub-7.vtt").status, 404)
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertNil(s.subtitleWireLog()[7])
+        XCTAssertNil(s.subtitleHeadWireLog()[7])
+        XCTAssertEqual(s.subtitleWireHistory(index: 7), [])
+        XCTAssertEqual(fetch.fetchCount, 0)
+    }
+
+    /// Two first requests held, released as a transport failure and then as an ASS body: each GET
+    /// record names its own request's reason (asserted through the ordered GET history), not
+    /// whatever the shared latch holds when the send starts.
+    func testHeldFailuresRecordTheirOwnReasons() throws {
+        let fetch = SubtitleFetchScript(hold: true)
+        let (s, base) = try liveServer(fetch)
+        defer { s.stop() }
+        let (firstDone, first, _) = startRequest(base, "sub-0.vtt")
+        waitHeld(fetch, 1)
+        let (secondDone, second, _) = startRequest(base, "sub-0.vtt")
+        waitHeld(fetch, 2)
+        fetch.release(0, status: 0, data: nil)
+        wait(for: [firstDone], timeout: 5)
+        waitHistory(s, count: 1)
+        fetch.release(1, status: 200, data: assBody)
+        wait(for: [secondDone], timeout: 5)
+        waitHistory(s, count: 2)
+        XCTAssertEqual(first.get().1, emptyVTT)
+        XCTAssertEqual(second.get().1, emptyVTT)
+        XCTAssertEqual(s.subtitleWireHistory(index: 0),
+                       ["GET:200:8:empty:transport", "GET:200:8:empty:unconvertible"])
+    }
+
+    private func waitHistory(_ s: LocalHLSServer, count: Int, timeout: TimeInterval = 3) {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end, s.subtitleWireHistory(index: 0).count < count { Thread.sleep(forTimeInterval: 0.02) }
+    }
     #endif
 
     func testTransportErrorAnswersEmpty() throws {

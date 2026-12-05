@@ -86,12 +86,13 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
     /// Downloads an add-on subtitle source: (HTTP status, 0 when there was no HTTP response; body).
     /// Injected by the tests; the app uses `urlSessionSubtitleFetch`.
     private let subtitleFetch: @Sendable (URL, @escaping @Sendable (Int, Data?) -> Void) -> Void
-    private static let emptyVTTData = Data(SubtitleBodyPlan.emptyVTT.utf8)
     #if DEBUG
     /// S5 probe: per subtitle body index, the last completed GET body send and, kept apart so it can
-    /// never stand in for a GET, the last completed HEAD (`subtitleWireRecord` has the format).
+    /// never stand in for a GET, the last completed HEAD (`SubtitleBodyPlan.wireRecord` has the
+    /// format); and every GET in completion order, for the tests.
     private var _subtitleWire = [Int: String]()
     private var _subtitleWireHead = [Int: String]()
+    private var _subtitleWireHistory = [Int: [String]]()
     #endif
     /// Subtitle delay in milliseconds, applied to the addon VTT bodies this server renders.
     private var _subtitleDelayMs = 0
@@ -688,9 +689,10 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
                  on: connection, requestPath: name)
             return
         }
+        // The answer (cached body, latched failure, or a fetch) is decided once under the lock.
         lock.lock()
         let cached = vttBase[rendition.index]
-        let latched = unavailable[rendition.index] != nil
+        let latched = unavailable[rendition.index]
         // ALWAYS the current delay, whatever generation the requesting playlist named: AVPlayer
         // caches a rendition's media playlist for the life of the item but re-fetches the VTT body
         // on every (re)selection, so the body request is the one place the new timing can land.
@@ -699,11 +701,12 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
         lock.unlock()
         if let cached {
             let shifted = offsetMs == 0 ? cached : SubtitleVTT.shift(cached, offsetMs: offsetMs)
-            serveBytes(Data(shifted.utf8), name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection)
+            serveSubtitleAnswer(.body(Data(shifted.utf8)), name: name, rangeHeader: rangeHeader, isHead: isHead,
+                                on: connection)
             return
         }
-        if latched {
-            serveBytes(Self.emptyVTTData, name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection)
+        if let latched {
+            serveSubtitleAnswer(.empty(latched), name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection)
             return
         }
 
@@ -714,7 +717,8 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
             // Re-read the delay AFTER the (up to 10 s) download: the user may have adjusted
             // it while the fetch was in flight, and the captured offsetMs would serve the
             // freshly selected subtitle with stale timing (Codex, final branch review).
-            // A cached body wins over any failure, whichever completion lands first.
+            // A cached body wins over any failure, whichever completion lands first. This
+            // request's answer is decided here, under the lock, with THIS fetch's own reason.
             self.lock.lock()
             switch outcome {
             case .vtt(let vtt):
@@ -726,18 +730,28 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
             let base = self.vttBase[rendition.index]
             let currentOffsetMs = self._subtitleDelayMs
             self.lock.unlock()
+            let answer: SubtitleBodyPlan.Answer
             if let base {
                 let shifted = currentOffsetMs == 0 ? base : SubtitleVTT.shift(base, offsetMs: currentOffsetMs)
-                let body = Data(shifted.utf8)
-                print("[HLS] subtitle \(rendition.index) ready (\(body.count)b, \(rendition.name), delay \(currentOffsetMs)ms)")
-                self.serveBytes(body, name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection)
+                answer = .body(Data(shifted.utf8))
+                print("[HLS] subtitle \(rendition.index) ready (\(answer.data.count)b, \(rendition.name), delay \(currentOffsetMs)ms)")
             } else {
-                let reason: String
-                if case .empty(let r) = outcome { reason = r.logToken } else { reason = "?" }
-                print("[HLS] subtitle \(rendition.index) empty (\(reason), \(sourceURL.host ?? "?"))")
-                self.serveBytes(Self.emptyVTTData, name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection)
+                // base == nil only when this outcome was a failure.
+                let reason: SubtitleBodyPlan.Reason
+                if case .empty(let r) = outcome { reason = r } else { reason = .unconvertible }
+                answer = .empty(reason)
+                print("[HLS] subtitle \(rendition.index) empty (\(reason.logToken), \(sourceURL.host ?? "?"))")
             }
+            self.serveSubtitleAnswer(answer, name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection)
         }
+    }
+
+    /// Serve a decided subtitle answer under the same response rules as any body (`serveBytes`);
+    /// the answer travels with it so the DEBUG wire record names this request's own reason.
+    private func serveSubtitleAnswer(_ answer: SubtitleBodyPlan.Answer, name: String, rangeHeader: String?,
+                                     isHead: Bool, on connection: NWConnection) {
+        serveBytes(answer.data, name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection,
+                   subtitleAnswer: answer)
     }
 
     /// How a JIT request decided to wait, fixed on FIRST evaluation. A `.poll` request (in-window when
@@ -847,17 +861,20 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
         }
     }
 
-    private func serveBytes(_ data: Data, name: String, rangeHeader: String?, isHead: Bool, on connection: NWConnection) {
+    /// `subtitleAnswer`: set only for a known subtitle body (S5); it feeds the DEBUG wire record.
+    private func serveBytes(_ data: Data, name: String, rangeHeader: String?, isHead: Bool, on connection: NWConnection,
+                            subtitleAnswer: SubtitleBodyPlan.Answer? = nil) {
         let ctype = Self.contentType(for: name)
         if let rangeHeader, let (start, end) = Self.parseRange(rangeHeader, total: data.count) {
             send(status: "206 Partial Content", contentType: ctype, body: data.subdata(in: start..<(end + 1)),
                  on: connection, extraHeaders: [
                     "Content-Range": "bytes \(start)-\(end)/\(data.count)",
                     "Accept-Ranges": "bytes",
-                 ], requestPath: name, isHead: isHead)
+                 ], requestPath: name, isHead: isHead, subtitleAnswer: subtitleAnswer)
         } else {
             send(status: "200 OK", contentType: ctype, body: data, on: connection,
-                 extraHeaders: ["Accept-Ranges": "bytes"], requestPath: name, isHead: isHead)
+                 extraHeaders: ["Accept-Ranges": "bytes"], requestPath: name, isHead: isHead,
+                 subtitleAnswer: subtitleAnswer)
         }
     }
 
@@ -873,7 +890,8 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
     // MARK: - Response
 
     private func send(status: String, contentType: String, body: Data, on connection: NWConnection,
-                      extraHeaders: [String: String] = [:], requestPath: String? = nil, isHead: Bool = false) {
+                      extraHeaders: [String: String] = [:], requestPath: String? = nil, isHead: Bool = false,
+                      subtitleAnswer: SubtitleBodyPlan.Answer? = nil) {
         #if DEBUG
         // Request log: shows exactly what AVPlayer fetched (and where it stopped) during device runs.
         if let requestPath { print("[HLS] \(status.prefix(3)) \(isHead ? "HEAD " : "")\(requestPath) (\(body.count)b)") }
@@ -889,9 +907,11 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
         // full-size buffer, which on concurrent large-segment serves is a real transient-memory spike.
         let headData = Data(head.utf8)
         #if DEBUG
-        // A GET is recorded only when its body send completed; a HEAD only when its headers did. A
-        // GET with an empty body has no body send and is not recorded.
-        let wireNote = subtitleWireNote(requestPath: requestPath, status: status, body: body, isHead: isHead)
+        // Only a send that carries a subtitle answer is recorded (so never an unknown index). A GET is
+        // recorded when its body send completed, a HEAD when its headers did; a GET with an empty body
+        // has no body send and is not recorded.
+        let wireNote = subtitleWireNote(requestPath: requestPath, status: status, body: body, isHead: isHead,
+                                        answer: subtitleAnswer)
         #endif
         if isHead || body.isEmpty {
             connection.send(content: headData, completion: .contentProcessed { error in
@@ -912,47 +932,38 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
     }
 
     #if DEBUG
-    /// S5 probe: for a subtitle body request, the note that records it once its send completed (the
-    /// caller fires it from the right completion); nil for any other path. The record is decided
-    /// here, in one place: `subtitleWireRecord`, with the reason read from the latch at send time.
-    private func subtitleWireNote(requestPath: String?, status: String, body: Data,
-                                  isHead: Bool) -> (@Sendable () -> Void)? {
-        guard let requestPath, let index = Self.parseSubtitleVTTName(requestPath)?.index else { return nil }
-        lock.lock()
-        let latched = unavailable[index]
-        lock.unlock()
-        let record = Self.subtitleWireRecord(isHead: isHead, status: status, body: body, latched: latched)
+    /// S5 probe: for a send carrying a subtitle answer, the note that records it once the send
+    /// completed (the caller fires it from the right completion); nil for any other send. The record
+    /// is built from the request's own answer alone (`SubtitleBodyPlan.wireRecord`).
+    private func subtitleWireNote(requestPath: String?, status: String, body: Data, isHead: Bool,
+                                  answer: SubtitleBodyPlan.Answer?) -> (@Sendable () -> Void)? {
+        guard let answer, let requestPath,
+              let index = Self.parseSubtitleVTTName(requestPath)?.index else { return nil }
+        let record = SubtitleBodyPlan.wireRecord(answer: answer, isHead: isHead,
+                                                 status: Int(status.prefix(3)) ?? 0, bytes: body.count)
         return { [weak self] in
             guard let self else { return }
             self.lock.lock()
-            if isHead { self._subtitleWireHead[index] = record } else { self._subtitleWire[index] = record }
+            if isHead {
+                self._subtitleWireHead[index] = record
+            } else {
+                self._subtitleWire[index] = record
+                self._subtitleWireHistory[index, default: []].append(record)
+            }
             self.lock.unlock()
         }
     }
 
-    /// `<METHOD>:<status>:<bytes>:<kind>:<reason>`. kind = `empty` (the empty WebVTT track), `vtt` (any
-    /// other 2xx body) or `-` (not 2xx); reason = the latch's (`transport`, `http<code>`,
-    /// `unconvertible`) for the empty track, `ok` for a real body, `-` otherwise. bytes = the body
-    /// length (Content-Length for a HEAD).
-    static func subtitleWireRecord(isHead: Bool, status: String, body: Data,
-                                   latched: SubtitleBodyPlan.Reason?) -> String {
-        let code = String(status.prefix(3))
-        let kind: String, reason: String
-        if !code.hasPrefix("2") {
-            kind = "-"; reason = "-"
-        } else if body == emptyVTTData {
-            kind = "empty"
-            reason = latched.map { $0.logToken.replacingOccurrences(of: " ", with: "") } ?? "-"
-        } else {
-            kind = "vtt"; reason = "ok"
-        }
-        return "\(isHead ? "HEAD" : "GET"):\(code):\(body.count):\(kind):\(reason)"
-    }
-
-    /// S5 probe: the last completed GET body send per subtitle index (`subtitleWireRecord`).
+    /// S5 probe: the last completed GET body send per subtitle index (`SubtitleBodyPlan.wireRecord`).
     func subtitleWireLog() -> [Int: String] {
         lock.lock(); defer { lock.unlock() }
         return _subtitleWire
+    }
+
+    /// S5 probe: every completed GET body send per subtitle index, in completion order.
+    func subtitleWireHistory(index: Int) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return _subtitleWireHistory[index] ?? []
     }
 
     /// S5 probe: the last completed HEAD per subtitle index; never mixed into the GET log.

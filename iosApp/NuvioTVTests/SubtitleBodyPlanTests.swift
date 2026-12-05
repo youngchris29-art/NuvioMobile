@@ -91,4 +91,38 @@ final class SubtitleBodyPlanTests: XCTestCase {
         XCTAssertEqual(SubtitleVTT.shift(SubtitleBodyPlan.emptyVTT, offsetMs: 1500), SubtitleBodyPlan.emptyVTT)
         XCTAssertEqual(SubtitleVTT.shift(SubtitleBodyPlan.emptyVTT, offsetMs: -1500), SubtitleBodyPlan.emptyVTT)
     }
+
+    // MARK: - Wire record (DEBUG probe), built from the answer alone
+
+    func testWireRecordForEveryReason() {
+        let cases: [(SubtitleBodyPlan.Reason, String)] = [
+            (.transport, "GET:200:8:empty:transport"),
+            (.http(404), "GET:200:8:empty:http404"),
+            (.http(500), "GET:200:8:empty:http500"),
+            (.unconvertible, "GET:200:8:empty:unconvertible"),
+        ]
+        for (reason, expected) in cases {
+            XCTAssertEqual(SubtitleBodyPlan.wireRecord(answer: .empty(reason), isHead: false, status: 200, bytes: 8), expected)
+        }
+    }
+
+    func testWireRecordForRealBody() {
+        let body = Data("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n".utf8)
+        XCTAssertEqual(SubtitleBodyPlan.wireRecord(answer: .body(body), isHead: false, status: 200, bytes: body.count),
+                       "GET:200:\(body.count):vtt:ok")
+        XCTAssertEqual(SubtitleBodyPlan.wireRecord(answer: .body(body), isHead: false, status: 206, bytes: 4),
+                       "GET:206:4:vtt:ok")
+    }
+
+    func testWireRecordForHead() {
+        XCTAssertEqual(SubtitleBodyPlan.wireRecord(answer: .empty(.unconvertible), isHead: true, status: 200, bytes: 8),
+                       "HEAD:200:8:empty:unconvertible")
+        XCTAssertEqual(SubtitleBodyPlan.wireRecord(answer: .body(Data("x".utf8)), isHead: true, status: 200, bytes: 1),
+                       "HEAD:200:1:vtt:ok")
+    }
+
+    func testAnswerDataIsTheServedBytes() {
+        XCTAssertEqual(SubtitleBodyPlan.Answer.empty(.transport).data, Data("WEBVTT\n\n".utf8))
+        XCTAssertEqual(SubtitleBodyPlan.Answer.body(Data("abc".utf8)).data, Data("abc".utf8))
+    }
 }
