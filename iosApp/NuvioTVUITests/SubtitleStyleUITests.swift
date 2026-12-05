@@ -170,16 +170,19 @@ final class SubtitleStyleUITests: XCTestCase {
                       "stored size never reached \(expected): \(styleText(app))", file: file, line: line)
     }
 
-    /// The player is still on screen 1 s after a consumed Menu. The simulator can dismiss the cover
-    /// after a consumed Menu (see `PlayerChromeUITests`): that is the one expected failure, and a
-    /// dismissed cover skips the rest instead of passing vacuously.
-    private func requirePlayerStillPresented(_ app: XCUIApplication, _ id: String, _ message: String) throws {
+    /// The player is still on screen 1 s after a consumed Menu. A strict check (review r1 P2-3): no
+    /// run of these legs has seen the simulator dismiss the cover here, so a dismissal is a defect.
+    private func assertPlayerStillPresented(_ app: XCUIApplication, _ id: String, _ message: String,
+                                            file: StaticString = #filePath, line: UInt = #line) {
         Thread.sleep(forTimeInterval: 1.0)
-        let presented = app.otherElements[id].exists
-        XCTExpectFailure("simulator Menu dismisses the cover after the press was consumed", strict: false) {
-            XCTAssertTrue(presented, message)
-        }
-        if !presented { throw XCTSkip("cover dismissed by the simulator after Menu; the remaining checks are device-pass items") }
+        XCTAssertTrue(app.otherElements[id].exists, message, file: file, line: line)
+    }
+
+    /// One in-process return-from-background cycle now (`DebugBackgroundCycle.runOnDemand`, 3 s away).
+    private func backgroundCycle() {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFNotificationName("com.nuvio.debug.backgroundCycle" as CFString),
+                                             nil, nil, true)
     }
 
     // MARK: - mpv
@@ -230,6 +233,10 @@ final class SubtitleStyleUITests: XCTestCase {
         XCTAssertLessThanOrEqual(view.height, pop.height - 48, "G1: the Style view is taller than the popover's content box")
         XCTAssertLessThanOrEqual(last, Double(pop.maxY) - 24, "G1: the last row runs into the popover's bottom padding")
         XCTAssertGreaterThanOrEqual(view.minY, pop.minY + 24 - 0.5, "G1: the Style view starts above the popover's content box")
+        // Decision AK: with the Style view open the popover is 24 pt shorter (560 → 536, top kept)
+        // and the disc row is faded.
+        XCTAssertEqual(pop.height, 536, accuracy: 0.5, "the popover is not 24 pt shorter with the Style view open: \(styleText(app))")
+        XCTAssertEqual(s["discsHidden"], "1", "the disc row is drawn with the Style view open: \(styleText(app))")
 
         // Size + twice (− twice near the top of the scale), then back.
         let start = sp(app)
@@ -250,12 +257,21 @@ final class SubtitleStyleUITests: XCTestCase {
         XCTAssertTrue(waitGone(element(app, "player.panel.style.back")), "the Style view is still drawn")
         XCTAssertTrue(popover.exists, "Menu in the Style view closed the whole popover")
         XCTAssertTrue(element(app, "player.panel.subtitleStyle").waitForExistence(timeout: 3), "the track list did not come back")
-        try requirePlayerStillPresented(app, "player.mpv", "Menu in the Style view must not exit the player")
+        // Decision AK: leaving the Style view gives the popover its full height back, same top, and
+        // draws the disc row again; focus is back on the Subtitle Style row.
+        XCTAssertTrue(waitStyle(app) { (rect($0["pop"])?.height ?? 0) > 559.5 && $0["discsHidden"] == "0" },
+                      "the popover height or the disc row did not come back: \(styleText(app))")
+        if let back = rect(style(app)["pop"]) {
+            XCTAssertEqual(back.minY, pop.minY, accuracy: 0.5, "the popover's top moved")
+        }
+        XCTAssertTrue(wait(3) { self.element(app, "player.panel.subtitleStyle").hasFocus },
+                      "focus is not on the Subtitle Style row after Menu")
+        assertPlayerStillPresented(app, "player.mpv", "Menu in the Style view must not exit the player")
 
         // Menu level two: the popover closes, the player stays.
         remote.press(.menu)
         XCTAssertTrue(waitGone(popover), "the second Menu did not close the popover")
-        try requirePlayerStillPresented(app, "player.mpv", "Menu in a popover must not exit the player")
+        assertPlayerStillPresented(app, "player.mpv", "Menu in a popover must not exit the player")
     }
 
     /// mpv: the same two levels with Menu delivered through the controller's press path.
@@ -270,6 +286,25 @@ final class SubtitleStyleUITests: XCTestCase {
         controllerMenu()
         XCTAssertTrue(waitGone(popover), "the second controller Menu did not close the popover")
         XCTAssertTrue(app.otherElements["player.mpv"].exists, "controller Menu in a popover left the player")
+    }
+
+    /// mpv (review r1 P2-1): going to the background with the Style view open ends it. The in-process
+    /// cycle parks and returns (on a fresh controller, `ctl >= 2`); after the return the probe reads no
+    /// sub-view and no fade, and the Style view is not drawn.
+    func testMpvBackgroundReturnEndsTheStyleView() throws {
+        let app = try launchMpv()
+        PlayerChrome.openDisc(app, "subtitles")
+        openStyleView(app)
+        let before = probe(app, "debug_seekProbe")
+        print("[StyleLeg] mpv before the cycle: \(seekText(app))")
+        backgroundCycle()
+        XCTAssertTrue(waitSeek(app, timeout: 60) { (Int($0["ctl"] ?? "") ?? 0) > (Int(before["ctl"] ?? "") ?? 0) && $0["ret"] == "settled" },
+                      "the background cycle never settled: \(seekText(app))")
+        XCTAssertTrue(app.otherElements["player.mpv"].exists, "the player is gone after the return")
+        XCTAssertTrue(waitStyle(app, timeout: 6) { $0["sub"] == "none" && $0["eff"] == "none" && $0["fade"] == "0" },
+                      "the Style view or the fade survived the background return: \(styleText(app))")
+        XCTAssertFalse(element(app, "player.panel.style.back").exists, "the Style view is still drawn after the return")
+        shot("mpv_style_after_return")
     }
 
     /// mpv: the post-play cover over an open Style view ends it: under the cover the probe reads no
@@ -364,8 +399,11 @@ final class SubtitleStyleUITests: XCTestCase {
         let popMax = try XCTUnwrap(rect(atMax["pop"]), "no popover frame: \(styleText(app))")
         let discsMax = try XCTUnwrap(rect(atMax["discs"]), "no disc row frame: \(styleText(app))")
         XCTAssertEqual(atMax["fade"], "1", "the chrome is not faded with the Style view open")
+        // Decision AK: the disc row fades with the chrome, so it counts for G2 only while drawn.
+        XCTAssertEqual(atMax["discsHidden"], "1", "the disc row is still drawn with the Style view open: \(styleText(app))")
+        let discsDrawn = atMax["discsHidden"] != "1"
         XCTAssertFalse(twoLine.intersects(popMax), "G2: the two-line block at 222 % (\(twoLine)) runs under the popover (\(popMax))")
-        XCTAssertFalse(twoLine.intersects(discsMax), "G2: the two-line block at 222 % (\(twoLine)) runs under the disc row (\(discsMax))")
+        XCTAssertFalse(discsDrawn && twoLine.intersects(discsMax), "G2: the two-line block at 222 % (\(twoLine)) runs under the drawn disc row (\(discsMax))")
 
         // Play into the first cue (30 s): the sample line goes while the cue shows.
         remote.press(.playPause)
@@ -387,7 +425,8 @@ final class SubtitleStyleUITests: XCTestCase {
         let discs = try XCTUnwrap(rect(g2["discs"]), "no disc row frame: \(styleText(app))")
         print("[StyleGeom] G2 aether cue text=\(text) pop=\(pop2) discs=\(discs) font=\(g2["font"] ?? "-") fade=\(g2["fade"] ?? "-")")
         XCTAssertFalse(text.intersects(pop2), "G2: the one-line cue at 222 % runs under the popover")
-        XCTAssertFalse(text.intersects(discs), "G2: the one-line cue at 222 % runs under the disc row")
+        XCTAssertEqual(g2["discsHidden"], "1", "the disc row is drawn over the cue with the Style view open: \(styleText(app))")
+        XCTAssertFalse(g2["discsHidden"] != "1" && text.intersects(discs), "G2: the one-line cue at 222 % runs under the drawn disc row")
 
         // Put the size back.
         stepSize(app, presses: 40 - start, minus: true, expected: start)
@@ -408,7 +447,7 @@ final class SubtitleStyleUITests: XCTestCase {
         XCTAssertTrue(popover.exists, "Menu in the Style view closed the whole popover")
         let gone = waitForText("LOOK LIKE THIS", present: false, timeout: 6)
         XCTAssertTrue(gone.ok, "the sample line is still on screen: \(gone.seen)")
-        try requirePlayerStillPresented(app, "player.aether", "Menu in the Style view must not exit the player")
+        assertPlayerStillPresented(app, "player.aether", "Menu in the Style view must not exit the player")
 
         // Through the controller's press path.
         openStyleView(app)
@@ -419,5 +458,33 @@ final class SubtitleStyleUITests: XCTestCase {
         controllerMenu()
         XCTAssertTrue(waitGone(popover), "the second controller Menu did not close the popover")
         XCTAssertTrue(app.otherElements["player.aether"].exists, "controller Menu in a popover left the player")
+    }
+
+    /// Aether (review r1 P2-1): the pause-in-place return keeps the controller, so the Style view, the
+    /// chrome fade and the sample line must end when the app goes to the background. The in-process
+    /// cycle runs with the Style view open and its sample line drawn; after the return (rule idle with
+    /// an outcome) the same player is up with no sub-view, no fade and no sample line.
+    func testAetherBackgroundReturnEndsTheStyleView() throws {
+        let app = try launchAether(resume: 14)
+        openStyleView(app)
+        XCTAssertTrue(waitStyle(app) { $0["req"] == "1" && $0["sample"] == "1" }, "no sample line: \(styleText(app))")
+        print("[StyleLeg] aether before the cycle: \(seekText(app))")
+        backgroundCycle()
+        let ret: ([String: String]) -> (mode: String, outcome: String) = { p in
+            let parts = (p["ret"] ?? "-").components(separatedBy: "/")
+            return (parts.first ?? "-", parts.dropFirst().first ?? "-")
+        }
+        XCTAssertTrue(waitSeek(app, timeout: 10) { ret($0).mode != "idle" || ret($0).outcome != "-" },
+                      "the background cycle never reached the return rule: \(seekText(app))")
+        XCTAssertTrue(waitSeek(app, timeout: 45) { ret($0).mode == "idle" && ret($0).outcome != "-" && $0["picture"] == "1" },
+                      "the return never settled: \(seekText(app))")
+        print("[StyleLeg] aether after the return: \(seekText(app))")
+        XCTAssertTrue(app.otherElements["player.aether"].exists, "the Aether player is gone after the return")
+        XCTAssertTrue(waitStyle(app, timeout: 6) { $0["sub"] == "none" && $0["fade"] == "0" && $0["req"] == "0" && $0["sample"] == "0" },
+                      "the Style view, the fade or the sample line survived the return: \(styleText(app))")
+        XCTAssertFalse(element(app, "player.panel.style.back").exists, "the Style view is still drawn after the return")
+        let gone = waitForText("LOOK LIKE THIS", present: false, timeout: 6)
+        XCTAssertTrue(gone.ok, "the sample line is still on screen after the return: \(gone.seen)")
+        shot("aether_style_after_return")
     }
 }
