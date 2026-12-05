@@ -35,6 +35,9 @@ final class AetherPanelState {
     var addonFetchOutstanding = false
     /// A fresh load is in flight: add-on files wait for its return (review r8).
     var freshLoad = AetherFreshLoadGate()
+    /// Spec S5 3.1: the one subscription that sets the overlay's `sampleLineRequested`; dropped at
+    /// teardown, so a close, a hand-off or leaving the player ends the sample line.
+    var sampleLine: AnyCancellable?
 }
 
 extension AetherTVPlayerViewController {
@@ -149,8 +152,43 @@ extension AetherTVPlayerViewController {
         subtitleOverlay?.setStyle(settings.subtitleStyle)
     }
 
+    /// Spec S5 3.1: installs the sample-line subscription once the screen's panel model is attached
+    /// (the adapter can attach it after `viewDidLoad`).
+    func installSampleLine() {
+        if let model = state.panelModel {
+            subscribeSampleLine(model)
+        } else {
+            state.onPanelModelAttached = { [weak self] model in self?.subscribeSampleLine(model) }
+        }
+    }
+
+    /// The overlay's flag follows the derived value `effective == .style && selectedKind != .image`
+    /// (`AetherSampleLineRule.requested`), computed from the same inputs the Menu path reads.
+    private func subscribeSampleLine(_ model: PlayerTopPanelModel) {
+        guard panel.sampleLine == nil, !teardownDone, let overlay = subtitleOverlay else { return }
+        let transport = state.transport
+        panel.sampleLine = Publishers.CombineLatest4(
+            Publishers.CombineLatest(transport.$openPopover, transport.$openInfoPill),
+            model.$actorView.map { $0 != nil },
+            model.$subtitlesSubview.map { $0?.kind },
+            model.$selectedSubtitleKind
+        )
+        .map { overlays, actorViewOpen, subview, kind in
+            let effective = OverlaySubviewRule.effective(openPopover: overlays.0, openInfoPill: overlays.1,
+                                                         actorViewOpen: actorViewOpen, subtitlesSubview: subview)
+            return AetherSampleLineRule.requested(effective: effective, selectedKind: kind)
+        }
+        .removeDuplicates()
+        .receive(on: RunLoop.main)
+        .sink { [weak overlay] requested in overlay?.setSampleLineRequested(requested) }
+    }
+
     /// Leaving the player: the add-on watchers stop.
     func teardownPanels() {
+        panel.sampleLine?.cancel()
+        panel.sampleLine = nil
+        state.onPanelModelAttached = nil
+        subtitleOverlay?.setSampleLineRequested(false)
         panel.subtitleWatcher?.cancel()
         panel.subtitleWatcher = nil
         panel.subtitleLoadingWatcher?.cancel()

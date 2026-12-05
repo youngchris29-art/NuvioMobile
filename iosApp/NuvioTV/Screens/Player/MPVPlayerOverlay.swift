@@ -34,6 +34,9 @@ struct MPVPlayerOverlay: View {
     let canSwitchStreams: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.resetFocus) private var resetFocus
+    #if DEBUG
+    @Environment(\.subtitleStyleProbe) private var styleProbe
+    #endif
     /// The open popover's or shelf's focus scope: its preferred row (`playerOverlayDefaultFocus`)
     /// is where the focus lands when it opens.
     @Namespace private var overlayFocus
@@ -53,6 +56,11 @@ struct MPVPlayerOverlay: View {
                         .frame(width: frame.width, height: frame.height, alignment: .topLeading)
                         .playerSurface(in: RoundedRectangle(cornerRadius: TransportBarLayout.overlayCornerRadius,
                                                             style: .continuous))
+                        #if DEBUG
+                        // Spec S5 G1/G2: the popover's laid-out frame in the screen space.
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { styleProbe?.popover = $0 }
+                        .onDisappear { styleProbe?.popover = nil }
+                        #endif
                         .focusSection()
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("player.popover.\(pill.rawValue)")

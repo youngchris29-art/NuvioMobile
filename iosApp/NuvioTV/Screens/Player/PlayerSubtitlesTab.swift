@@ -7,26 +7,29 @@ import SwiftUI
 struct PlayerSubtitlesTab: View {
     @ObservedObject var model: PlayerTopPanelModel
 
-    /// Sync Line (P5 B19) session: the position is captured when the row is pressed, never when a
-    /// cue is picked (the panel does not pause playback).
-    private struct SyncSession {
-        let id = UUID()
-        let capturedMs: Int64
-        let delayAtCaptureMs: Int
-        var cues: [SubtitleSyncCue]?
-        var failed: Bool
-    }
+    /// The tab's own focus targets: the rows that open a sub-view (focus returns to them when it
+    /// closes) and the Sync Line list's controls. The sub-view itself is the panel model's
+    /// `subtitlesSubview` (spec S5 3.1), so Menu backs out of it one level.
+    private enum TabFocus: Hashable { case styleRow, row, cancel, cue(Int) }
 
-    private enum SyncFocus: Hashable { case row, cancel, cue(Int) }
-
-    @State private var syncSession: SyncSession?
-    @FocusState private var syncFocus: SyncFocus?
+    @FocusState private var syncFocus: TabFocus?
 
     var body: some View {
-        if let session = syncSession {
-            syncLineList(session)
-        } else {
-            tabBody
+        Group {
+            switch model.subtitlesSubview {
+            case .style:
+                PlayerSubtitleStyleView(model: model)
+            case .syncLine(let session):
+                syncLineList(session)
+            case nil:
+                tabBody
+            }
+        }
+        // Back from a sub-view (Menu, its Back target, a picked cue): the focus goes to the row that
+        // opened it, once the list is drawn again.
+        .onChange(of: model.subtitlesSubview?.kind) { old, new in
+            guard new == nil, let old else { return }
+            focusAfterDelay(old == .style ? .styleRow : .row)
         }
     }
 
@@ -42,7 +45,9 @@ struct PlayerSubtitlesTab: View {
         // lazy/scrolling content no longer breaks the panel's height measurement.
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
+                if model.styleEngine != nil { styleRow }
                 PlayerPanelSectionCaption(text: String(localized: "Subtitles"))
+                    .padding(.top, model.styleEngine != nil ? Theme.Spacing.sm : 0)
                 if let off { row(off) }
                 if labelled { PlayerPanelSectionCaption(text: String(localized: "Embedded")).padding(.top, Theme.Spacing.sm) }
                 ForEach(embedded) { row($0) }
@@ -69,6 +74,36 @@ struct PlayerSubtitlesTab: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxHeight: 520, alignment: .top)
+    }
+
+    /// Spec S5 3.1: the entry to the Style view, above the track list, with a one-line summary of the
+    /// current style. The popover still opens on the selected track; Up reaches this row.
+    private var styleRow: some View {
+        Button { model.openStyleView() } label: {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.md) {
+                Image(systemName: "textformat.size")
+                    .font(Theme.Font.body.weight(.semibold))
+                    .frame(width: 34)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "Subtitle Style"))
+                        .font(Theme.Font.body)
+                        .lineLimit(1)
+                    if let style = model.subtitleStyle {
+                        Text(PlayerSubtitleStyleRules.summary(style))
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(Theme.Font.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .focused($syncFocus, equals: .styleRow)
+        .accessibilityIdentifier("player.panel.subtitleStyle")
     }
 
     private func row(_ option: PlayerPanelOption) -> some View {
@@ -154,17 +189,17 @@ struct PlayerSubtitlesTab: View {
     private func startSyncLine() {
         let captured = model.syncLineCapturePositionMs?() ?? 0
         let delayAtCapture = model.subtitleDelayMs
-        let session = SyncSession(capturedMs: captured, delayAtCaptureMs: delayAtCapture, cues: nil, failed: false)
+        let session = SyncLineSession(capturedMs: captured, delayAtCaptureMs: delayAtCapture)
         let sessionID = session.id
-        syncSession = session
+        model.startSyncLine(session)
         // Cancel exists as soon as the list does; park focus there so the engine never falls back
         // to the tab row (which selects on focus) while the cues load.
         focusAfterDelay(.cancel)
         Task { @MainActor in
             let loaded = await Self.loadSyncLineCues(model.syncLineCues, deadlineSeconds: Self.syncLineDeadlineSeconds)
-            guard syncSession?.id == sessionID else { return }
+            guard case .syncLine(let open) = model.subtitlesSubview, open.id == sessionID else { return }
             if let loaded {
-                syncSession?.cues = loaded
+                model.updateSyncLine(id: sessionID) { $0.cues = loaded }
                 let windowed = SubtitleSyncLine.shared.window(cues: loaded, capturedPositionMs: captured,
                                                               currentDelayMs: Int32(delayAtCapture))
                 let anchor = SubtitleSyncLine.shared.anchorIndex(windowed: windowed, capturedPositionMs: captured,
@@ -172,7 +207,7 @@ struct PlayerSubtitlesTab: View {
                 print("[SyncLine] captured=\(captured)ms delay=\(delayAtCapture)ms cues=\(loaded.count) window=\(windowed.count) anchor=\(anchor.map { "\($0)" } ?? "-")")
                 focusAfterDelay(anchor.map { .cue(Int(truncating: $0)) } ?? .cancel)
             } else {
-                syncSession?.failed = true
+                model.updateSyncLine(id: sessionID) { $0.failed = true }
                 focusAfterDelay(.cancel)
             }
         }
@@ -190,14 +225,14 @@ struct PlayerSubtitlesTab: View {
         return await SyncLineDeadline.value(within: deadlineSeconds) { await loader() }
     }
 
-    private func focusAfterDelay(_ target: SyncFocus) {
+    private func focusAfterDelay(_ target: TabFocus) {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 350_000_000)
             syncFocus = target
         }
     }
 
-    private func syncLineList(_ session: SyncSession) -> some View {
+    private func syncLineList(_ session: SyncLineSession) -> some View {
         let windowed: [SubtitleSyncCue] = session.cues.map {
             SubtitleSyncLine.shared.window(cues: $0, capturedPositionMs: session.capturedMs,
                                            currentDelayMs: Int32(session.delayAtCaptureMs))
@@ -255,9 +290,10 @@ struct PlayerSubtitlesTab: View {
             .accessibilityIdentifier(id)
     }
 
+    /// Cancel or a picked cue: back to the track list; the focus returns to the Sync Line button
+    /// (`body`'s `onChange`).
     private func endSyncSession() {
-        syncSession = nil
-        focusAfterDelay(.row)
+        model.closeSubtitlesSubview()
     }
 
     private static func clock(_ ms: Int64) -> String {

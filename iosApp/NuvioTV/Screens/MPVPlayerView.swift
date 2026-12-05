@@ -67,7 +67,13 @@ final class MPVPlaybackState: ObservableObject {
     @Published var panelOpen: Bool = false
     /// The panel model the popovers and shelves draw (weak: the screen owns it). The controller
     /// reads the Cast actor view from it for Menu.
-    weak var panelModel: PlayerTopPanelModel?
+    weak var panelModel: PlayerTopPanelModel? {
+        didSet { if let panelModel, panelModel !== oldValue { onPanelModelAttached?(panelModel) } }
+    }
+    /// Called once the screen's adapter attaches the panel model (which can land after the engine
+    /// controller's `viewDidLoad`). The Aether controller installs its sample-line subscription here
+    /// (spec S5 3.1).
+    var onPanelModelAttached: ((PlayerTopPanelModel) -> Void)?
     /// Menu inside a focused popover or shelf (SwiftUI `onExitCommand`), resolved by the controller.
     var overlayMenu: (() -> Void)?
     /// Closes the open popover or shelf (an episode jump, a source switch, a chapter seek, Play Now).
@@ -128,6 +134,8 @@ final class MPVPlaybackState: ObservableObject {
     let transport = TransportBarModel()
     #if DEBUG
     let seekProbe = SeekProbe()
+    /// Spec S5 3.1: the in-player Style view's probe (`debug_subtitleStyleProbe`), both engines.
+    let styleProbe = SubtitleStyleProbe()
     #endif
 
     /// Wired by the controller so the SwiftUI track picker can drive libmpv.
@@ -877,6 +885,9 @@ final class MPVTVPlayerViewController: UIViewController {
         // for their Menu). BUG-165: not while the cover is being dismissed; re-enabling it mid-press
         // let it see the exit press's release over a view that was already leaving.
         if !coverIsBeingDismissed { gateCoverMenuTap(enabled: true) }
+        // Spec S5 3.1: a cover over the player (the post-play card) or leaving it ends the Subtitles
+        // sub-view, so the bar's chrome is never left faded under the cover or on Replay.
+        state.panelModel?.closeSubtitlesSubview()
         // An exit inside the Aspect flash's 2 s still stores the resting mode (review r1 P2 #1).
         if aspectPillDirty {
             aspectFlashWork?.cancel()
@@ -4659,15 +4670,34 @@ struct MPVPlayerScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            PlayerTransportBar(model: state.transport, state: state)
+            PlayerTransportBar(model: state.transport, state: state, panelModel: panelModel)
+                #if DEBUG
+                .environment(\.subtitleStyleProbe, state.styleProbe)
+                #endif
 
             // Insights: the disc popovers and the text pills' shelves, over the bar (never
             // presented; the video keeps playing). See `MPVPlayerOverlay`.
             MPVPlayerOverlay(model: state.transport, state: state, panelModel: panelModel, engine: upNext,
                              canSwitchStreams: onPlayNext != nil)
+                #if DEBUG
+                .environment(\.subtitleStyleProbe, state.styleProbe)
+                #endif
 
             #if DEBUG
             SeekProbeLabel(probe: state.seekProbe)
+            SubtitleStyleProbeLabel(probe: state.styleProbe)
+                .onReceive(panelModel.$subtitlesSubview) { subview in
+                    switch subview?.kind {
+                    case .none: state.styleProbe.subview = "none"
+                    case .style: state.styleProbe.subview = "style"
+                    case .syncLine: state.styleProbe.subview = "sync"
+                    }
+                }
+                .onReceive(panelModel.$subtitleStyle) { style in
+                    guard let style else { return }
+                    state.styleProbe.sizeSp = Int(style.fontSizeSp)
+                    state.styleProbe.backgroundAlpha = Int(SubtitleBackgroundOpacity.shared.alpha(argb: style.backgroundColor))
+                }
             #endif
 
             PlayerAspectFlashHost(model: state.transport)

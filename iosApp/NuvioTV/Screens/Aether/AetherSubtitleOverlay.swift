@@ -95,6 +95,15 @@ final class AetherSubtitleOverlayModel: ObservableObject {
     @Published private(set) var styleInput: AetherSubtitleStyle.Input
     @Published private(set) var aspectMode: PlayerAspectMode
     @Published private(set) var presentationSize: CGSize?
+    /// Spec S5 3.1: the Style view is effective and the selected track is not a picture
+    /// (`AetherSampleLineRule.requested`). Set only by the controller's one subscription; the view
+    /// draws the sample line only while no cue of either kind is active (`AetherSampleLineRule.drawn`).
+    @Published private(set) var sampleLineRequested = false
+    #if DEBUG
+    /// The player screen's Style probe (`MPVPlaybackState.styleProbe`): the overlay lives in its own
+    /// hosting controller, so the probe is handed over here rather than through the environment.
+    weak var debugProbe: SubtitleStyleProbe?
+    #endif
 
     private(set) var timeline = SubtitleCueTimeline()
     private(set) var sourceSec: Double
@@ -215,6 +224,10 @@ final class AetherSubtitleOverlayModel: ObservableObject {
         if mode != aspectMode { aspectMode = mode }
     }
 
+    func setSampleLineRequested(_ requested: Bool) {
+        if requested != sampleLineRequested { sampleLineRequested = requested }
+    }
+
     /// Mirrors the session's `aspect` (`AetherAspect` has no zoom).
     func setAspect(_ aether: AetherAspect) {
         switch aether {
@@ -273,6 +286,13 @@ struct AetherSubtitleOverlay: View {
                                                        presentationSize: model.presentationSize,
                                                        mode: model.aspectMode)
             let items = AetherSubtitleOverlayItems(cues: model.activeCues)
+            // Spec S5 3.1 (S5-I): the sample line, in the chosen style at the subtitle position, only
+            // while nothing is on screen, so it never covers a real line or a picture cue.
+            let sampleDrawn = AetherSampleLineRule.drawn(requested: model.sampleLineRequested,
+                                                         activeCues: model.activeCues)
+            let bottomLines = sampleDrawn
+                ? [AetherSubtitleOverlayItems.Line(id: Self.sampleLineID, text: Self.sampleLineText)]
+                : Array(items.bottom.reversed())
             ZStack(alignment: .topLeading) {
                 ForEach(items.bitmaps) { bitmap in
                     let rect = AetherSubtitleLayout.bitmapRect(normalizedRect: bitmap.normalizedRect,
@@ -289,13 +309,25 @@ struct AetherSubtitleOverlay: View {
                     .padding(.top, max(insets.top, style.bottomPadding))
                     .padding(.leading, insets.leading)
                     .frame(width: container.width, height: container.height, alignment: .top)
-                textStack(Array(items.bottom.reversed()), style: style)
+                textStack(bottomLines, style: style, measured: true)
                     .frame(width: container.width - insets.leading - insets.trailing)
                     .padding(.bottom, style.bottomPadding)
                     .padding(.leading, insets.leading)
                     .frame(width: container.width, height: container.height, alignment: .bottom)
             }
             .frame(width: container.width, height: container.height, alignment: .topLeading)
+            #if DEBUG
+            .onChange(of: OverlayProbeDrawn(font: style.fontPoints, sampleRequested: model.sampleLineRequested,
+                                            sampleDrawn: sampleDrawn, cues: model.activeCues.count),
+                      initial: true) { _, drawn in
+                guard let probe = model.debugProbe else { return }
+                probe.aetherFont = drawn.font
+                probe.sampleRequested = drawn.sampleRequested
+                probe.sampleDrawn = drawn.sampleDrawn
+                probe.cues = drawn.cues
+                if drawn.cues == 0 && !drawn.sampleDrawn { probe.aetherText = nil }
+            }
+            #endif
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -306,14 +338,34 @@ struct AetherSubtitleOverlay: View {
         }
     }
 
+    /// The sample line's id: below every cue id the engine hands out, so it never collides.
+    static let sampleLineID = Int.min
+    static var sampleLineText: String { String(localized: "Subtitles will look like this") }
+
+    #if DEBUG
+    private struct OverlayProbeDrawn: Equatable {
+        let font: CGFloat
+        let sampleRequested: Bool
+        let sampleDrawn: Bool
+        let cues: Int
+    }
+    #endif
+
+    /// `measured`: the bottom block, whose laid-out frame the DEBUG Style probe reports (spec S5 G2).
     @ViewBuilder
-    private func textStack(_ lines: [AetherSubtitleOverlayItems.Line], style: AetherSubtitleStyle) -> some View {
+    private func textStack(_ lines: [AetherSubtitleOverlayItems.Line], style: AetherSubtitleStyle,
+                           measured: Bool = false) -> some View {
         if !lines.isEmpty {
             VStack(spacing: style.fontPoints * 0.12) {
                 ForEach(lines) { line in
                     AetherSubtitleLine(text: line.text, style: style)
                 }
             }
+            #if DEBUG
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
+                if measured { model.debugProbe?.aetherText = rect }
+            }
+            #endif
         }
     }
 }

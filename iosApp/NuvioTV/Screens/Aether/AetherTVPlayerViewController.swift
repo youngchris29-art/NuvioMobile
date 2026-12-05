@@ -223,7 +223,7 @@ final class AetherTVPlayerViewController: UIViewController {
     /// Once-only flush / tracker stops and the handoff (`PlaybackHandoffLedger`).
     private var handoffLedger = PlaybackHandoffLedger()
     private var trackingFinished: Bool { handoffLedger.trackingFinished }
-    private var teardownDone = false
+    private(set) var teardownDone = false
 
     // MARK: Settings
 
@@ -285,6 +285,10 @@ final class AetherTVPlayerViewController: UIViewController {
                 style: playerSettings.map { AetherSubtitleStyle.input(from: $0.subtitleStyle) } ?? .default,
                 aspectMode: .fit)
             subtitleOverlay = overlay
+            #if DEBUG
+            overlay.debugProbe = state.styleProbe
+            #endif
+            installSampleLine()
             let host = UIHostingController(rootView: AetherSurfaceRoot(surface: session.surface, subtitles: overlay))
             host.view.backgroundColor = .black
             // The remote stays with this controller (`pressesBegan`): the surface never takes focus.
@@ -363,6 +367,9 @@ final class AetherTVPlayerViewController: UIViewController {
         // The hosting cover gets its Menu recogniser back whenever the cover itself stays (see the
         // mpv controller's `gateCoverMenuTap`, BUG-165 / review r1 P1-1).
         if !coverIsBeingDismissed { gateCoverMenuTap(enabled: true) }
+        // Spec S5 3.1: a cover over the player (the post-play card) or leaving it ends the Subtitles
+        // sub-view (the chrome fade and the sample line go with it).
+        state.panelModel?.closeSubtitlesSubview()
     }
 
     override func viewDidDisappear(_ animated: Bool) {

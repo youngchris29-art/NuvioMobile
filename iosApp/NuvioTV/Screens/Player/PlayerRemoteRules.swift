@@ -1,9 +1,7 @@
 import Foundation
 
-/// The Subtitles popover's sub-views (spec S5 3.1): the Style view and Sync Line. Only the kind is
-/// defined in wave W3 part A, for `OverlaySubviewRule`; nothing stores or publishes one yet (Sync Line
-/// is still the Subtitles tab's own `@State`). The stored `SubtitlesSubview` on the panel model, with
-/// Sync Line's session, comes with the Style view and maps to this kind.
+/// The Subtitles popover's sub-views (spec S5 3.1): the Style view and Sync Line. The panel model
+/// stores one `SubtitlesSubview` (Sync Line with its session); `OverlaySubviewRule` reads its `kind`.
 enum SubtitlesSubviewKind: Equatable {
     case style
     case syncLine

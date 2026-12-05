@@ -9641,6 +9641,40 @@
         }
       }
     },
+    "Background %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hintergrund %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fondo %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrière-plan %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sfondo %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nền %@"
+          }
+        }
+      }
+    },
     "Background Trailer on Detail": {
       "localizations": {
         "de": {
@@ -11515,6 +11549,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "Thay đổi trong Nuvio được gửi đến Simkl ngay lập tức. Dùng Đồng bộ ngay khi muốn Nuvio kiểm tra thay đổi từ xa sớm hơn."
+          }
+        }
+      }
+    },
+    "Changes show now and are saved to this profile.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Änderungen sind sofort sichtbar und werden in diesem Profil gespeichert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los cambios se ven ahora y se guardan en este perfil."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les modifications s'affichent tout de suite et sont enregistrées dans ce profil."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le modifiche si vedono subito e vengono salvate in questo profilo."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thay đổi hiển thị ngay và được lưu vào hồ sơ này."
+          }
+        }
+      }
+    },
+    "Changes show on the next subtitle line and are saved to this profile.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Änderungen sind ab der nächsten Untertitelzeile sichtbar und werden in diesem Profil gespeichert."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los cambios se ven en la siguiente línea de subtítulos y se guardan en este perfil."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les modifications s'affichent à la ligne de sous-titres suivante et sont enregistrées dans ce profil."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le modifiche si vedono dalla prossima riga di sottotitoli e vengono salvate in questo profilo."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thay đổi hiển thị ở dòng phụ đề tiếp theo và được lưu vào hồ sơ này."
           }
         }
       }
@@ -16764,6 +16866,40 @@
         }
       }
     },
+    "Cyan": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cyan"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cian"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cyan"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ciano"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lục lam"
+          }
+        }
+      }
+    },
     "DV FEL dual-layer": {},
     "Dates & Ratings": {
       "localizations": {
@@ -16999,6 +17135,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Từ chối"
+          }
+        }
+      }
+    },
+    "Decrease %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ verringern"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reducir %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diminuer %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riduci %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Giảm %@"
           }
         }
       }
@@ -22626,6 +22796,40 @@
         }
       }
     },
+    "Green": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grün"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verde"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vert"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verde"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xanh lá"
+          }
+        }
+      }
+    },
     "Grid": {
       "localizations": {
         "de": {
@@ -25048,6 +25252,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "PIN không đúng. Thử lại."
+          }
+        }
+      }
+    },
+    "Increase %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ erhöhen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aumentar %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Augmenter %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aumenta %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tăng %@"
           }
         }
       }
@@ -31135,6 +31373,40 @@
         }
       }
     },
+    "No subtitle is on. Changes apply when you pick one.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kein Untertitel aktiv. Änderungen gelten, sobald du einen auswählst."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay subtítulos activados. Los cambios se aplican cuando elijas unos."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucun sous-titre n'est activé. Les modifications s'appliqueront quand vous en choisirez un."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun sottotitolo attivo. Le modifiche si applicano quando ne scegli uno."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chưa bật phụ đề. Thay đổi sẽ áp dụng khi bạn chọn một phụ đề."
+          }
+        }
+      }
+    },
     "No subtitle lines found": {
       "localizations": {
         "fr": {
@@ -33419,6 +33691,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Trên Trang chủ mới và trong bộ sưu tập, tiêu đề kế tiếp nằm ngay dưới các hàng thấp hơn. Mở lại ứng dụng sau khi thay đổi"
+          }
+        }
+      }
+    },
+    "On this player the background shows when Outline is off.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In diesem Player ist der Hintergrund sichtbar, wenn Kontur aus ist."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En este reproductor el fondo se ve cuando el contorno está desactivado."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sur ce lecteur, l'arrière-plan s'affiche quand le contour est désactivé."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Con questo player lo sfondo si vede quando il contorno è disattivato."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trên trình phát này, nền chỉ hiện khi tắt Viền."
           }
         }
       }
@@ -40845,6 +41151,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Đặt lại"
+          }
+        }
+      }
+    },
+    "Reset to Default": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf Standard zurücksetzen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restablecer valores predeterminados"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rétablir les valeurs par défaut"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ripristina predefiniti"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đặt lại mặc định"
           }
         }
       }
@@ -50164,6 +50504,108 @@
         }
       }
     },
+    "Style": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stil"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estilo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Style"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stile"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kiểu"
+          }
+        }
+      }
+    },
+    "Styled subtitles (ASS) keep their own colours and outline. Size changes their scale on this Apple TV.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Formatierte Untertitel (ASS) behalten ihre eigenen Farben und Konturen. Die Größe ändert ihre Skalierung auf diesem Apple TV."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los subtítulos con estilo (ASS) conservan sus propios colores y contorno. El tamaño cambia su escala en este Apple TV."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les sous-titres stylisés (ASS) gardent leurs propres couleurs et contours. La taille change leur échelle sur cette Apple TV."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I sottotitoli con stile (ASS) mantengono i propri colori e contorni. La dimensione ne cambia la scala su questa Apple TV."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phụ đề có định dạng (ASS) giữ màu và viền riêng. Kích cỡ thay đổi tỷ lệ của chúng trên Apple TV này."
+          }
+        }
+      }
+    },
+    "Styled subtitles (ASS) keep their own look. Style applies to plain text subtitles.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Formatierte Untertitel (ASS) behalten ihr eigenes Aussehen. Der Stil gilt für reine Textuntertitel."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los subtítulos con estilo (ASS) conservan su propio aspecto. El estilo se aplica a los subtítulos de texto simple."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les sous-titres stylisés (ASS) gardent leur propre apparence. Le style s'applique aux sous-titres en texte simple."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I sottotitoli con stile (ASS) mantengono il proprio aspetto. Lo stile si applica ai sottotitoli di solo testo."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phụ đề có định dạng (ASS) giữ giao diện riêng. Kiểu chỉ áp dụng cho phụ đề văn bản thường."
+          }
+        }
+      }
+    },
     "Subtitle Delay": {
       "localizations": {
         "de": {
@@ -50194,6 +50636,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Độ trễ phụ đề"
+          }
+        }
+      }
+    },
+    "Subtitle Style": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Untertitelstil"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estilo de subtítulos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Style des sous-titres"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stile sottotitoli"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kiểu phụ đề"
           }
         }
       }
@@ -50337,6 +50813,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Phụ đề và âm thanh"
+          }
+        }
+      }
+    },
+    "Subtitles will look like this": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "So sehen Untertitel aus"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Así se verán los subtítulos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les sous-titres ressembleront à ceci"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I sottotitoli appariranno così"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phụ đề sẽ trông như thế này"
           }
         }
       }
@@ -53638,6 +54148,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Luồng này cần tài khoản debrid. Hãy kết nối một tài khoản trong Cài đặt → Dịch vụ → Debrid."
+          }
+        }
+      }
+    },
+    "This subtitle is a picture (%@), so style settings can't change it.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser Untertitel ist ein Bild (%@), daher können Stileinstellungen ihn nicht ändern."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este subtítulo es una imagen (%@), así que los ajustes de estilo no pueden cambiarlo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ce sous-titre est une image (%@) : les réglages de style ne peuvent pas le modifier."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo sottotitolo è un'immagine (%@), quindi le impostazioni di stile non possono modificarlo."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phụ đề này là hình ảnh (%@), nên cài đặt kiểu không thể thay đổi nó."
           }
         }
       }
@@ -59184,6 +59728,40 @@
         }
       }
     },
+    "Yellow": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gelb"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Amarillo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jaune"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Giallo"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vàng"
+          }
+        }
+      }
+    },
     "You": {
       "localizations": {
         "de": {
@@ -62078,6 +62656,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "tài khoản MDBList của bạn"
+          }
+        }
+      }
+    },
+    "‹ Subtitles": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "‹ Untertitel"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "‹ Subtítulos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "‹ Sous-titres"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "‹ Sottotitoli"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "‹ Phụ đề"
           }
         }
       }

@@ -160,6 +160,8 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
     private var lightTapObserver: NSObjectProtocol?
     /// Block token for the DEBUG scrub-inject notification; removed in `invalidate()`.
     private var scrubInjectObserver: NSObjectProtocol?
+    /// `com.nuvio.debug.transport.controllerMenu`: one Menu through the controller's press path.
+    private var controllerMenuObserver: NSObjectProtocol?
     private var scrubInjectTimer: Timer?
     #endif
 
@@ -308,6 +310,10 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
             NotificationCenter.default.removeObserver(token)
             scrubInjectObserver = nil
         }
+        if let token = controllerMenuObserver {
+            NotificationCenter.default.removeObserver(token)
+            controllerMenuObserver = nil
+        }
         scrubInjectTimer?.invalidate()
         scrubInjectTimer = nil
         #endif
@@ -342,13 +348,24 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
             state.transport.focusedInfoPill = nil
             flashControls()
         case .subviewBack:
-            // Insights: the Cast actor view backs out to the card row; the shelf stays.
-            _ = state.panelModel?.menuBack()
+            // One level: the Cast actor view back to the card row, the Style view or Sync Line back
+            // to the track list (spec S5 3.1); the shelf or popover stays. Re-read at perform time
+            // (the controller path performs on the release).
+            _ = state.panelModel?.menuBack(currentSubview())
         case .closeOverlay:
             closeOverlay()
         case .panel, .exit:
             break
         }
+    }
+
+    /// The sub-view Menu backs out of now (spec S5 3.1): the one rule, from the open overlay and the
+    /// panel model's stored sub-views. A stored sub-view whose owner overlay is not open counts as none.
+    private func currentSubview() -> OverlaySubviewRule.Effective? {
+        let t = state.transport
+        return OverlaySubviewRule.effective(openPopover: t.openPopover, openInfoPill: t.openInfoPill,
+                                            actorViewOpen: state.panelModel?.actorView != nil,
+                                            subtitlesSubview: state.panelModel?.subtitlesSubview?.kind)
     }
 
     /// The Menu decision for the player as it stands (both the controller's press path and the
@@ -358,11 +375,8 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
         return MenuPrecedence.resolve(
             // A presented controller takes its own presses.
             panelOpen: host?.presentedViewController != nil,
-            // Spec S5 3.1: one rule for every sub-view. No Subtitles sub-view is stored yet (W3
-            // part A), so this is today's Cast actor view rule exactly.
-            subview: OverlaySubviewRule.effective(openPopover: t.openPopover, openInfoPill: t.openInfoPill,
-                                                  actorViewOpen: state.panelModel?.actorView != nil,
-                                                  subtitlesSubview: nil),
+            // Spec S5 3.1: one rule for every sub-view (the Cast actor view, the Style view, Sync Line).
+            subview: currentSubview(),
             overlayOpen: t.overlayOpen,
             modeActive: transport.mode.isActive,
             upNextShowing: state.upNextVisible?() ?? false,
@@ -378,7 +392,7 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
         NSLog("[MenuProbe] overlay menu action=%@", String(describing: action))
         switch action {
         case .subviewBack:
-            _ = state.panelModel?.menuBack()
+            _ = state.panelModel?.menuBack(currentSubview())
         case .closeOverlay:
             closeOverlay()
             // Focus is back with this controller now: if the press's release lands here, it is
@@ -434,6 +448,11 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
             forName: .nuvioDebugTransportScrubInject, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.runScrubInject() }
+        }
+        controllerMenuObserver = NotificationCenter.default.addObserver(
+            forName: .nuvioDebugTransportControllerMenu, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.runControllerMenu() }
         }
         #endif
     }
@@ -662,33 +681,7 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
                     handled = true
                 }
             case .menu:
-                let action = currentMenuAction()
-                NSLog("[MenuProbe] menu began action=%@ leaving=%d window=%d", String(describing: action),
-                      host.isLeavingPlayerForLog ? 1 : 0, host.view.window == nil ? 0 : 1)
-                switch action {
-                case .panel:
-                    break           // the panel host closes itself; never reaches here in practice
-                case .exit:
-                    // BUG-165: arm the window shield BEFORE the cover starts going away, so this
-                    // press's release and any Menu that lands during the dismissal are claimed
-                    // instead of running up a chain that ends in "leave the app". Disarmed by
-                    // `MPVPlayerScreen.onDisappear` once the cover is gone.
-                    exitDecidedAt = ProcessInfo.processInfo.systemUptime
-                    MenuExitShield.shared.arm(reason: "mpv-exit")
-                    #if DEBUG
-                    MenuProbe.dumpResponderChain(from: host, tag: "exit")
-                    #endif
-                    host.exitPlayer()
-                case .subviewBack, .closeOverlay, .cancelMode, .dismissUpNext, .hidePill, .unfocusInfoPill, .hideBar:
-                    // Consumed, but PERFORMED ON RELEASE (`pressesEnded`). Acting here changed the
-                    // view tree while the press was still down (the bar leaving, the chip leaving),
-                    // and the system then treated the half-finished Menu as unhandled and dismissed
-                    // the cover (P1 device pass 2026-10-06, steps 4 + 9; the simulator shows the
-                    // same `pressesCancelled` → cover gone). Nothing moves until the key is up.
-                    pendingMenuAction = action
-                }
-                if MenuPrecedence.swallowsRelease(action) { swallowMenuRelease = true }
-                if action != .panel { handled = true }
+                if menuPressBegan(host: host) { handled = true }
             default:
                 break
             }
@@ -701,6 +694,62 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
     }
 
     /// The controller's `pressesEnded`: true when handled (false = `super`).
+    /// The controller's Menu press (began): the action is decided now and, except `.exit` and
+    /// `.panel`, performed on the release (`menuPressEnded`). Returns true when the press is consumed.
+    private func menuPressBegan(host: PlayerTransportHost) -> Bool {
+        let action = currentMenuAction()
+        NSLog("[MenuProbe] menu began action=%@ leaving=%d window=%d", String(describing: action),
+              host.isLeavingPlayerForLog ? 1 : 0, host.view.window == nil ? 0 : 1)
+        switch action {
+        case .panel:
+            break           // the panel host closes itself; never reaches here in practice
+        case .exit:
+            // BUG-165: arm the window shield BEFORE the cover starts going away, so this
+            // press's release and any Menu that lands during the dismissal are claimed
+            // instead of running up a chain that ends in "leave the app". Disarmed by
+            // `MPVPlayerScreen.onDisappear` once the cover is gone.
+            exitDecidedAt = ProcessInfo.processInfo.systemUptime
+            MenuExitShield.shared.arm(reason: "mpv-exit")
+            #if DEBUG
+            MenuProbe.dumpResponderChain(from: host, tag: "exit")
+            #endif
+            host.exitPlayer()
+        case .subviewBack, .closeOverlay, .cancelMode, .dismissUpNext, .hidePill, .unfocusInfoPill, .hideBar:
+            // Consumed, but PERFORMED ON RELEASE (`pressesEnded`). Acting here changed the
+            // view tree while the press was still down (the bar leaving, the chip leaving),
+            // and the system then treated the half-finished Menu as unhandled and dismissed
+            // the cover (P1 device pass 2026-10-06, steps 4 + 9; the simulator shows the
+            // same `pressesCancelled` → cover gone). Nothing moves until the key is up.
+            pendingMenuAction = action
+        }
+        if MenuPrecedence.swallowsRelease(action) { swallowMenuRelease = true }
+        return action != .panel
+    }
+
+    /// The release of a Menu whose begin was consumed: performs the pending action. Returns true when
+    /// the release is swallowed.
+    private func menuPressEnded() -> Bool {
+        guard swallowMenuRelease else { return false }
+        swallowMenuRelease = false
+        if let action = pendingMenuAction {
+            pendingMenuAction = nil
+            performMenuAction(action)
+        }
+        return true
+    }
+
+    #if DEBUG
+    /// `com.nuvio.debug.transport.controllerMenu` (UI tests): one Menu press and its release through
+    /// the controller's own press path, as when the remote is with this controller while a popover is
+    /// open (its rows have not taken the focus). The simulator's remote always lands inside a drawn
+    /// popover, so this is the only way a leg reaches that path.
+    private func runControllerMenu() {
+        guard let host else { return }
+        NSLog("[MenuProbe] debug controller menu")
+        if menuPressBegan(host: host) { _ = menuPressEnded() }
+    }
+    #endif
+
     func pressesEnded(_ presses: Set<UIPress>) -> Bool {
         guard let host else { return false }
         var handled = false
@@ -711,13 +760,8 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
             NSLog("[MenuProbe] menu ended swallow=%d sinceExit=%dms window=%d", swallowMenuRelease ? 1 : 0,
                   sinceExitMs(), host.view.window == nil ? 0 : 1)
         }
-        if swallowMenuRelease, presses.contains(where: { $0.type == .menu }) {
-            swallowMenuRelease = false
+        if presses.contains(where: { $0.type == .menu }), menuPressEnded() {
             handled = true
-            if let action = pendingMenuAction {
-                pendingMenuAction = nil
-                performMenuAction(action)
-            }
         }
         for press in presses where press.type == .leftArrow || press.type == .rightArrow {
             let direction = press.type == .leftArrow ? -1 : 1
@@ -1431,7 +1475,9 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
     private func openOverlay(popover: PillKind?, shelf: PlayerInfoPill?) {
         guard let host, host.presentedViewController == nil else { return }
         let t = state.transport
-        if shelf != .cast { _ = state.panelModel?.menuBack() }   // a stale actor view never shows later
+        // Spec S5 3.1: every open clears the Subtitles sub-view (a popover always opens on its list);
+        // a stale actor view never shows later, except on the Cast shelf itself (shelf to shelf).
+        state.panelModel?.clearSubviews(keepActor: shelf == .cast)
         host.prepareTracksForPanel()
         t.openPopover = popover
         t.openInfoPill = shelf
@@ -1490,7 +1536,8 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
         let keep = OverlayCloseFocus.pillKeepsFocus(reason)
         if let pill = t.openPopover { t.focusedPill = keep ? pill : nil }
         if let pill = t.openInfoPill { t.focusedInfoPill = keep ? pill : nil }
-        _ = state.panelModel?.menuBack()
+        // Every sub-view goes with its overlay (spec S5 3.1): the next open starts on the list.
+        state.panelModel?.clearSubviews()
         t.openPopover = nil
         t.openInfoPill = nil
         state.panelOpen = false

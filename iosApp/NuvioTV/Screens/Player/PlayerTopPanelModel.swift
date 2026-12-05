@@ -150,15 +150,121 @@ final class PlayerTopPanelModel: ObservableObject {
         onOpenPerson?(person)
     }
 
-    /// Menu, one level at a time: closes the actor view and returns true (press consumed), or
-    /// returns false when there is nothing inside the pill to back out of.
+    /// The Cast actor view only: closes it and returns true (press consumed), or returns false when
+    /// it is not open. The native player's Cast pill calls this (it has no Subtitles sub-view); the
+    /// mpv and Aether Menu paths call `menuBack(_:)` with the effective sub-view.
     @discardableResult
-    func menuBack() -> Bool {
-        guard actorView != nil else { return false }
-        actorView = nil
-        actorDetail = nil
-        actorDetailFailed = false
-        return true
+    func menuBack() -> Bool { menuBack(.actor) }
+
+    /// Menu, one level at a time (spec S5 3.1): closes `effective` (`OverlaySubviewRule.effective`,
+    /// computed by the caller from the open overlay) and returns true, or returns false when there is
+    /// nothing to back out of. Focus returns to the row that opened it: the Cast card
+    /// (`lastOpenedCardKey`), the Subtitle Style row or the Sync Line button (`PlayerSubtitlesTab`
+    /// follows `subtitlesSubview` going nil).
+    @discardableResult
+    func menuBack(_ effective: OverlaySubviewRule.Effective?) -> Bool {
+        switch effective {
+        case .actor:
+            guard actorView != nil else { return false }
+            actorView = nil
+            actorDetail = nil
+            actorDetailFailed = false
+            return true
+        case .style, .syncLine:
+            guard let open = subtitlesSubview, open.kind == (effective == .style ? .style : .syncLine) else { return false }
+            closeSubtitlesSubview()
+            return true
+        case nil:
+            return false
+        }
+    }
+
+    /// Every sub-view the overlays own goes (an overlay closed or another one opened). `keepActor`:
+    /// the Cast shelf is the one opening, which keeps its actor view as before (the shelf-to-shelf
+    /// walk).
+    func clearSubviews(keepActor: Bool = false) {
+        if !keepActor { _ = menuBack(.actor) }
+        closeSubtitlesSubview()
+    }
+
+    // MARK: Subtitles popover sub-views (spec S5 3.1)
+
+    /// The Subtitles popover's sub-view: the Style view or Sync Line with its session; nil = the
+    /// track list. Counts for Menu only while the Subtitles popover is the open overlay
+    /// (`OverlaySubviewRule`); every close and open path also sets it to nil.
+    @Published var subtitlesSubview: SubtitlesSubview?
+
+    func openStyleView() {
+        if subtitlesSubview?.kind != .style { subtitlesSubview = .style }
+    }
+
+    func closeSubtitlesSubview() {
+        if subtitlesSubview != nil { subtitlesSubview = nil }
+    }
+
+    /// Sync Line: the session is stored here so Menu backs out of it one level like the Style view.
+    func startSyncLine(_ session: SyncLineSession) {
+        subtitlesSubview = .syncLine(session)
+    }
+
+    /// Updates the open Sync Line session `id` (its cues arrived, or the load failed); a session that
+    /// is no longer open is left alone.
+    func updateSyncLine(id: UUID, _ change: (inout SyncLineSession) -> Void) {
+        guard case .syncLine(var session) = subtitlesSubview, session.id == id else { return }
+        change(&session)
+        subtitlesSubview = .syncLine(session)
+    }
+
+    // MARK: Subtitle style (spec S5 3.1)
+
+    /// Which player draws the subtitle, for the Style view's capability; nil hides the Subtitle Style
+    /// row (the native panel, whose style button is wave W3 part B).
+    @Published var styleEngine: SubtitlePlayer?
+    /// The selected subtitle row's engine codec ("" for Off, unknown or not yet named).
+    @Published var selectedSubtitleCodec: String = ""
+    /// The selected subtitle kind (`MPVSubtitleKind.selected`, for mpv and Aether rows alike).
+    @Published var selectedSubtitleKind: SubtitleTrackKind = .unknown
+    /// The profile's subtitle style as last published by `PlayerSettingsRepository`; nil before the
+    /// first value. Never written by the view: a press writes the repository and this follows.
+    @Published private(set) var subtitleStyle: SubtitleStyleState?
+    /// A Style view press (wired by the engine adapter to `SubtitleStyleEdits.apply`).
+    var onStyleEdit: ((SubtitleStyleEdit) -> Void)?
+    private var styleWatcher: FlowWatcher?
+
+    /// What the Style view enables and says, from the shared rule; nil while no engine is set.
+    var styleCapability: SubtitleStyleCapability? {
+        guard let engine = styleEngine else { return nil }
+        return SubtitleStyleCapabilityRule.shared.resolve(player: engine, kind: selectedSubtitleKind,
+                                                         routedToMpv: false, assSizeAvailable: false)
+    }
+
+    func setSubtitleStyle(_ style: SubtitleStyleState?) {
+        if style != subtitleStyle { subtitleStyle = style }
+    }
+
+    /// The selected track from a published row snapshot (`MPVPlaybackState.subtitleTracks`).
+    func setSelectedSubtitle(from tracks: [PlayerTrack]) {
+        let kind = MPVSubtitleKind.selected(in: tracks)
+        let codec = tracks.first { $0.id != MPVSubtitleKind.offRowID && $0.isSelected }?.codec ?? ""
+        if kind != selectedSubtitleKind { selectedSubtitleKind = kind }
+        if codec != selectedSubtitleCodec { selectedSubtitleCodec = codec }
+    }
+
+    /// Follows the shared player settings for the life of the model (seeded synchronously, so the
+    /// Style view never opens a frame before its values).
+    func watchSubtitleStyle() {
+        guard styleWatcher == nil else { return }
+        PlayerSettingsRepository.shared.ensureLoaded()
+        setSubtitleStyle((PlayerSettingsRepository.shared.uiState.value_ as? PlayerSettingsUiState)?.subtitleStyle)
+        styleWatcher = FlowWatcherKt.watch(PlayerSettingsRepository.shared.uiState) { [weak self] emitted in
+            guard let self, let value = emitted as? PlayerSettingsUiState else { return }
+            self.setSubtitleStyle(value.subtitleStyle)
+        }
+    }
+
+    /// One Style view press.
+    func styleEdit(_ edit: SubtitleStyleEdit) {
+        onStyleEdit?(edit)
     }
 
     // MARK: Up Next pill
@@ -262,5 +368,39 @@ final class PlayerTopPanelModel: ObservableObject {
 
     deinit {
         badgeWatcher?.cancel()
+        styleWatcher?.cancel()
+    }
+}
+
+/// Sync Line (P5 B19) session: the position is captured when the row is pressed, never when a cue
+/// is picked (the panel does not pause playback). Stored on the panel model (spec S5 3.1); the
+/// view keeps only its focus state.
+struct SyncLineSession {
+    let id: UUID
+    let capturedMs: Int64
+    let delayAtCaptureMs: Int
+    var cues: [SubtitleSyncCue]?
+    var failed: Bool
+
+    init(id: UUID = UUID(), capturedMs: Int64, delayAtCaptureMs: Int, cues: [SubtitleSyncCue]? = nil,
+         failed: Bool = false) {
+        self.id = id
+        self.capturedMs = capturedMs
+        self.delayAtCaptureMs = delayAtCaptureMs
+        self.cues = cues
+        self.failed = failed
+    }
+}
+
+/// The Subtitles popover's stored sub-view (spec S5 3.1); `kind` is what `OverlaySubviewRule` reads.
+enum SubtitlesSubview {
+    case style
+    case syncLine(SyncLineSession)
+
+    var kind: SubtitlesSubviewKind {
+        switch self {
+        case .style: return .style
+        case .syncLine: return .syncLine
+        }
     }
 }

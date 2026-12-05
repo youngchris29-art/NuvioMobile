@@ -1,0 +1,72 @@
+#if DEBUG
+import Combine
+import SwiftUI
+
+/// DEBUG-only probe for the in-player Style view (spec S5 3.1, 8.2): what the panel model stores,
+/// what the bar drew, and the LAID-OUT frames of the Style view, its popover, the disc row and (on
+/// Aether) the overlay's text block, all in the global (screen) space, measured with
+/// `onGeometryChange`, never accessibility frames. One per player screen (`MPVPlaybackState`), drawn
+/// as the 1 pt `debug_subtitleStyleProbe` label beside `debug_seekProbe`.
+@MainActor final class SubtitleStyleProbe: ObservableObject {
+    /// The panel model's stored Subtitles sub-view: "none", "style" or "sync".
+    @Published var subview = "none"
+    /// The effective sub-view the bar computed (`OverlaySubviewRule.effective`): "none", "style",
+    /// "sync" or "actor".
+    @Published var effective = "none"
+    /// The bar drew its lockup, track, times and text pills faded (`OverlaySubviewRule.chromeFaded`).
+    @Published var faded = false
+    /// The profile's stored subtitle size as last published (`subtitle_font_size_sp`).
+    @Published var sizeSp = 0
+    /// The background alpha byte as last published.
+    @Published var backgroundAlpha = 0
+    @Published var styleView: CGRect?
+    /// The Style view's last row (Reset to Default), its bottom edge.
+    @Published var lastRowMaxY: CGFloat?
+    @Published var popover: CGRect?
+    /// The disc row: the one bar element still drawn while the chrome is faded.
+    @Published var discRow: CGRect?
+    /// Aether: the overlay's resolved font size in points and its bottom text block.
+    @Published var aetherFont: CGFloat?
+    @Published var aetherText: CGRect?
+    /// Aether: the controller's sample-line flag and whether the overlay drew the line.
+    @Published var sampleRequested = false
+    @Published var sampleDrawn = false
+    /// Aether: cues on screen now (text and bitmap).
+    @Published var cues = 0
+
+    static func rect(_ r: CGRect?) -> String {
+        guard let r else { return "-" }
+        return String(format: "%.0f,%.0f,%.0f,%.0f", r.minX, r.minY, r.width, r.height)
+    }
+}
+
+struct SubtitleStyleProbeLabel: View {
+    @ObservedObject var probe: SubtitleStyleProbe
+
+    var body: some View {
+        let font = probe.aetherFont.map { String(format: "%.1f", $0) } ?? "-"
+        let last = probe.lastRowMaxY.map { String(format: "%.0f", $0) } ?? "-"
+        Text(verbatim: "sub=\(probe.subview) eff=\(probe.effective) fade=\(probe.faded ? 1 : 0) sp=\(probe.sizeSp) "
+             + "bga=\(probe.backgroundAlpha) view=\(SubtitleStyleProbe.rect(probe.styleView)) last=\(last) "
+             + "pop=\(SubtitleStyleProbe.rect(probe.popover)) discs=\(SubtitleStyleProbe.rect(probe.discRow)) "
+             + "font=\(font) text=\(SubtitleStyleProbe.rect(probe.aetherText)) req=\(probe.sampleRequested ? 1 : 0) "
+             + "sample=\(probe.sampleDrawn ? 1 : 0) cues=\(probe.cues)")
+            .font(.system(size: 8))
+            .opacity(0.011)
+            .accessibilityIdentifier("debug_subtitleStyleProbe")
+            .allowsHitTesting(false)
+    }
+}
+
+private struct SubtitleStyleProbeKey: EnvironmentKey {
+    static var defaultValue: SubtitleStyleProbe? { nil }
+}
+
+extension EnvironmentValues {
+    /// The player screen's Style probe (mpv and Aether); nil elsewhere.
+    var subtitleStyleProbe: SubtitleStyleProbe? {
+        get { self[SubtitleStyleProbeKey.self] }
+        set { self[SubtitleStyleProbeKey.self] = newValue }
+    }
+}
+#endif

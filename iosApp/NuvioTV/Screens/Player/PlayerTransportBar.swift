@@ -282,7 +282,13 @@ enum PlayerTransportMetrics {
 struct PlayerTransportBar: View {
     @ObservedObject var model: TransportBarModel
     @ObservedObject var state: MPVPlaybackState
+    /// The Subtitles popover's sub-view lives here (spec S5 3.1): the bar fades its chrome while the
+    /// Style view is effective, derived each render and never stored.
+    @ObservedObject var panelModel: PlayerTopPanelModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if DEBUG
+    @Environment(\.subtitleStyleProbe) private var styleProbe
+    #endif
     @State private var trackGlobal: CGRect = .zero
     @State private var elapsedWidth: CGFloat = 80
     @State private var remainingWidth: CGFloat = 100
@@ -290,6 +296,13 @@ struct PlayerTransportBar: View {
     @State private var chapterWidth: CGFloat = 0
 
     private var visible: Bool { state.controlsVisible }
+
+    /// The sub-view Menu would back out of, as the controller's Menu path computes it.
+    private var effectiveSubview: OverlaySubviewRule.Effective? {
+        OverlaySubviewRule.effective(openPopover: model.openPopover, openInfoPill: model.openInfoPill,
+                                     actorViewOpen: panelModel.actorView != nil,
+                                     subtitlesSubview: panelModel.subtitlesSubview?.kind)
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -319,6 +332,12 @@ struct PlayerTransportBar: View {
         // after the press is up. Repeated clicks keep it true throughout (the latch replaces the
         // card), so the lockup does not flash between them.
         let compact = model.chromeCompact
+        // Spec S5 3.1 (S5-J): while the Style view is effective the lockup, track, times and text
+        // pills fade so the real subtitle line under the popover is seen; the disc row and the
+        // popover stay. Any close makes the condition false and the chrome returns.
+        let effective = effectiveSubview
+        let faded = OverlaySubviewRule.chromeFaded(effective)
+        let fadeAnimation: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.2)
         return ZStack(alignment: .topLeading) {
             LinearGradient(colors: [.black.opacity(0), .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
                 .frame(width: layout.scrimFrame.width, height: layout.scrimFrame.height)
@@ -327,26 +346,40 @@ struct PlayerTransportBar: View {
             lockup(layout)
                 .opacity(compact ? 0 : 1)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: compact)
+                .opacity(faded ? 0 : 1)
+                .animation(fadeAnimation, value: faded)
             PlayerPillRow(model: model)
                 .frame(width: layout.pillRowFrame.width, height: layout.pillRowFrame.height)
+                #if DEBUG
+                // The disc row's laid-out frame in the screen space (the probe's `discs=`).
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { styleProbe?.discRow = $0 }
+                #endif
                 .position(x: layout.pillRowFrame.midX, y: layout.pillRowFrame.midY)
                 .opacity(compact ? 0 : 1)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: compact)
 
-            track(layout, active: compact)
-            timesRow(layout)
-            PlayerInfoPillRow(model: model)
-                .frame(width: layout.infoPillRowFrame.width, height: layout.infoPillRowFrame.height,
-                       alignment: .leading)
-                .position(x: layout.infoPillRowFrame.midX, y: layout.infoPillRowFrame.midY)
-                .opacity(compact ? 0 : 1)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: compact)
-            previewCard(layout)
+            Group {
+                track(layout, active: compact)
+                timesRow(layout)
+                PlayerInfoPillRow(model: model)
+                    .frame(width: layout.infoPillRowFrame.width, height: layout.infoPillRowFrame.height,
+                           alignment: .leading)
+                    .position(x: layout.infoPillRowFrame.midX, y: layout.infoPillRowFrame.midY)
+                    .opacity(compact ? 0 : 1)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: compact)
+                previewCard(layout)
+            }
+            .opacity(faded ? 0 : 1)
+            .animation(fadeAnimation, value: faded)
         }
         .foregroundStyle(.white)
         #if DEBUG
         .onChange(of: ChromeDrawn(model: model, compact: compact), initial: true) { _, drawn in
             model.noteChromeDrawn(compact: drawn.compact, dwell: drawn.dwell, episode: drawn.episode)
+        }
+        .onChange(of: StyleProbeDrawn(effective: effective, faded: faded), initial: true) { _, drawn in
+            styleProbe?.effective = drawn.effectiveName
+            styleProbe?.faded = drawn.faded
         }
         #endif
     }
@@ -583,6 +616,19 @@ struct PlayerTransportBar: View {
             .allowsHitTesting(false)
             .accessibilityIdentifier("debug_transportProbe")
     }
+    /// DEBUG: the sub-view the bar derived and whether it drew the chrome faded (the Style probe).
+    private struct StyleProbeDrawn: Equatable {
+        let effective: OverlaySubviewRule.Effective?
+        let faded: Bool
+        var effectiveName: String {
+            switch effective {
+            case .none: return "none"
+            case .actor: return "actor"
+            case .style: return "style"
+            case .syncLine: return "sync"
+            }
+        }
+    }
     /// DEBUG: what the chrome was drawn with, keyed for `onChange`: compact or not, and whether a
     /// click's card body is up after the release (the dwell) and for which click.
     private struct ChromeDrawn: Equatable {
@@ -640,6 +686,10 @@ extension Notification.Name {
     static let nuvioDebugTransportLightTap = Notification.Name("nuvio.debug.transport.lightTap")
     /// Reposted from `com.nuvio.debug.transport.scrubInject` (UI legs): run `-debug.scrubInject`.
     static let nuvioDebugTransportScrubInject = Notification.Name("nuvio.debug.transport.scrubInject")
+    /// Reposted from `com.nuvio.debug.transport.controllerMenu` (UI legs): run one Menu press
+    /// through the controller's own press path (`menuPressBegan` + `menuPressEnded`), the path a
+    /// real remote takes when no SwiftUI view consumes the press first.
+    static let nuvioDebugTransportControllerMenu = Notification.Name("nuvio.debug.transport.controllerMenu")
 }
 #endif
 
@@ -669,6 +719,14 @@ enum TransportDebugDarwinBridge {
                 }
             },
             "com.nuvio.debug.transport.scrubInject" as CFString, nil, .deliverImmediately)
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), nil,
+            { _, _, _, _, _ in
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .nuvioDebugTransportControllerMenu, object: nil)
+                }
+            },
+            "com.nuvio.debug.transport.controllerMenu" as CFString, nil, .deliverImmediately)
     }
 }
 #endif

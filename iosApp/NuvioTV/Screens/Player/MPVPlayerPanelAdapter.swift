@@ -124,6 +124,14 @@ final class MPVPlayerPanelAdapter {
             .sink { [weak model] facts in model?.setBadgeFacts(facts) }
             .store(in: &cancellables)
 
+        // Spec S5 3.1: the Subtitle Style row and its view. Both engines draw this popover; an Aether
+        // session handed to mpv is a new mpv player (and a new adapter), so `routedToMpv` stays false
+        // here. A press writes the profile's settings as the Settings page does; the model follows
+        // the repository's flow.
+        model.styleEngine = state.engine == .aether ? .aether : .mpv
+        model.watchSubtitleStyle()
+        model.onStyleEdit = { edit in SubtitleStyleEdits.apply(edit) }
+
         // Insights (2026-11-01): the popovers and shelves read this model; "close" means close the
         // open popover or shelf (a chapter seek, an episode jump, Play Now).
         state.panelModel = model
@@ -226,6 +234,7 @@ final class MPVPlayerPanelAdapter {
             }
         }
         if model.subtitles != subtitles { model.subtitles = subtitles }
+        model.setSelectedSubtitle(from: tracks)
         if model.subtitlesSearching != state.subtitleSearchInFlight { model.subtitlesSearching = state.subtitleSearchInFlight }
 
         let audio = state.audioTracks.map {
