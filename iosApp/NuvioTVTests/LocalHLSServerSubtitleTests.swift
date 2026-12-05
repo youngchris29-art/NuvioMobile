@@ -129,6 +129,17 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
         XCTAssertEqual(fetch.heldCount, count, "fetches held")
     }
 
+    #if DEBUG
+    /// Waits until the server's GET wire record for `index` is `expected` (it is written when the
+    /// body send completes, which can trail the client seeing the answer).
+    private func assertWire(_ s: LocalHLSServer, _ expected: String, index: Int = 0, timeout: TimeInterval = 3,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end, s.subtitleWireLog()[index] != expected { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertEqual(s.subtitleWireLog()[index], expected, "GET wire record", file: file, line: line)
+    }
+    #endif
+
     func testUnconvertibleGetAnswers200EmptyVTT() throws {
         let fetch = SubtitleFetchScript(results: [(200, assBody)])
         let (s, base) = try liveServer(fetch)
@@ -138,6 +149,9 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
         XCTAssertEqual(header(answer.headers, "Content-Type"), "text/vtt")
         XCTAssertEqual(answer.body, emptyVTT)
         XCTAssertEqual(header(answer.headers, "Content-Length"), "8")
+        #if DEBUG
+        assertWire(s, "GET:200:8:empty:unconvertible")
+        #endif
     }
 
     func testUnconvertibleHeadAnswers200NoBody() throws {
@@ -151,6 +165,21 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
         XCTAssertTrue(answer.body.isEmpty)
     }
 
+    #if DEBUG
+    /// A HEAD is recorded apart from the GETs: a HEAD followed by no GET leaves no GET record.
+    func testHeadWithoutGetLeavesNoGetRecord() throws {
+        let fetch = SubtitleFetchScript(results: [(200, assBody)])
+        let (s, base) = try liveServer(fetch)
+        defer { s.stop() }
+        XCTAssertEqual(try request(base, "sub-0.vtt", method: "HEAD").status, 200)
+        let end = Date().addingTimeInterval(3)
+        while Date() < end, s.subtitleHeadWireLog()[0] == nil { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertEqual(s.subtitleHeadWireLog()[0], "HEAD:200:8:empty:unconvertible")
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertNil(s.subtitleWireLog()[0], "a HEAD must never stand in for a GET record")
+    }
+    #endif
+
     func testTransportErrorAnswersEmpty() throws {
         let fetch = SubtitleFetchScript(results: [(0, nil)])
         let (s, base) = try liveServer(fetch)
@@ -158,6 +187,9 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
         let answer = try request(base, "sub-0.vtt")
         XCTAssertEqual(answer.status, 200)
         XCTAssertEqual(answer.body, emptyVTT)
+        #if DEBUG
+        assertWire(s, "GET:200:8:empty:transport")
+        #endif
     }
 
     func testHttp404SourceAnswersEmpty() throws {
@@ -167,6 +199,9 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
         let answer = try request(base, "sub-0.vtt")
         XCTAssertEqual(answer.status, 200)
         XCTAssertEqual(answer.body, emptyVTT)
+        #if DEBUG
+        assertWire(s, "GET:200:8:empty:http404")
+        #endif
     }
 
     func testLatchedFailureAnswersEmptyWithoutRefetch() throws {
@@ -228,6 +263,9 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
         XCTAssertEqual(answer.status, 200)
         XCTAssertEqual(answer.body, Data(expected.utf8))
         XCTAssertEqual(try request(base, "sub-0.vtt").body, Data(expected.utf8), "the cached body is the same bytes")
+        #if DEBUG
+        assertWire(s, "GET:200:\(Data(expected.utf8).count):vtt:ok")
+        #endif
     }
 
     /// Two concurrent first requests whose fetches complete success first, then failure: the
@@ -237,7 +275,10 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
         let (s, base) = try liveServer(fetch)
         defer { s.stop() }
         let expected = try XCTUnwrap(SubtitleVTT.webVTT(from: srtBody, stripSdh: false))
+        // Ordered: the second request starts only once the first one's fetch is held, so release(0)
+        // is always the first request's fetch.
         let (firstDone, first, _) = startRequest(base, "sub-0.vtt")
+        waitHeld(fetch, 1)
         let (secondDone, second, _) = startRequest(base, "sub-0.vtt")
         waitHeld(fetch, 2)
         fetch.release(0, status: 200, data: srtBody)
@@ -258,7 +299,10 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
         let (s, base) = try liveServer(fetch)
         defer { s.stop() }
         let expected = try XCTUnwrap(SubtitleVTT.webVTT(from: srtBody, stripSdh: false))
+        // Ordered: the second request starts only once the first one's fetch is held, so release(0)
+        // is always the first request's fetch.
         let (firstDone, first, _) = startRequest(base, "sub-0.vtt")
+        waitHeld(fetch, 1)
         let (secondDone, second, _) = startRequest(base, "sub-0.vtt")
         waitHeld(fetch, 2)
         fetch.release(0, status: 0, data: nil)

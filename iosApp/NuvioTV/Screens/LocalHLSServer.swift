@@ -88,8 +88,10 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
     private let subtitleFetch: @Sendable (URL, @escaping @Sendable (Int, Data?) -> Void) -> Void
     private static let emptyVTTData = Data(SubtitleBodyPlan.emptyVTT.utf8)
     #if DEBUG
-    /// S5 probe: the last completed send per subtitle body index, `<status>:<bytes>:<empty|vtt>`.
+    /// S5 probe: per subtitle body index, the last completed GET body send and, kept apart so it can
+    /// never stand in for a GET, the last completed HEAD (`subtitleWireRecord` has the format).
     private var _subtitleWire = [Int: String]()
+    private var _subtitleWireHead = [Int: String]()
     #endif
     /// Subtitle delay in milliseconds, applied to the addon VTT bodies this server renders.
     private var _subtitleDelayMs = 0
@@ -887,12 +889,14 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
         // full-size buffer, which on concurrent large-segment serves is a real transient-memory spike.
         let headData = Data(head.utf8)
         #if DEBUG
-        let wireNote = subtitleWireNote(requestPath: requestPath, status: status, body: body)
+        // A GET is recorded only when its body send completed; a HEAD only when its headers did. A
+        // GET with an empty body has no body send and is not recorded.
+        let wireNote = subtitleWireNote(requestPath: requestPath, status: status, body: body, isHead: isHead)
         #endif
         if isHead || body.isEmpty {
             connection.send(content: headData, completion: .contentProcessed { error in
                 #if DEBUG
-                if error == nil { wireNote?() }
+                if error == nil, isHead { wireNote?() }
                 #endif
                 connection.cancel()
             })
@@ -908,21 +912,53 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
     }
 
     #if DEBUG
-    /// S5 probe: for a subtitle body request, the note to record once its send completed; nil for
-    /// any other path.
-    private func subtitleWireNote(requestPath: String?, status: String, body: Data) -> (@Sendable () -> Void)? {
+    /// S5 probe: for a subtitle body request, the note that records it once its send completed (the
+    /// caller fires it from the right completion); nil for any other path. The record is decided
+    /// here, in one place: `subtitleWireRecord`, with the reason read from the latch at send time.
+    private func subtitleWireNote(requestPath: String?, status: String, body: Data,
+                                  isHead: Bool) -> (@Sendable () -> Void)? {
         guard let requestPath, let index = Self.parseSubtitleVTTName(requestPath)?.index else { return nil }
-        let record = "\(status.prefix(3)):\(body.count):\(body == Self.emptyVTTData ? "empty" : "vtt")"
+        lock.lock()
+        let latched = unavailable[index]
+        lock.unlock()
+        let record = Self.subtitleWireRecord(isHead: isHead, status: status, body: body, latched: latched)
         return { [weak self] in
             guard let self else { return }
-            self.lock.lock(); self._subtitleWire[index] = record; self.lock.unlock()
+            self.lock.lock()
+            if isHead { self._subtitleWireHead[index] = record } else { self._subtitleWire[index] = record }
+            self.lock.unlock()
         }
     }
 
-    /// S5 probe: the last completed send per subtitle body index, `<status>:<bytes>:<empty|vtt>`.
+    /// `<METHOD>:<status>:<bytes>:<kind>:<reason>`. kind = `empty` (the empty WebVTT track), `vtt` (any
+    /// other 2xx body) or `-` (not 2xx); reason = the latch's (`transport`, `http<code>`,
+    /// `unconvertible`) for the empty track, `ok` for a real body, `-` otherwise. bytes = the body
+    /// length (Content-Length for a HEAD).
+    static func subtitleWireRecord(isHead: Bool, status: String, body: Data,
+                                   latched: SubtitleBodyPlan.Reason?) -> String {
+        let code = String(status.prefix(3))
+        let kind: String, reason: String
+        if !code.hasPrefix("2") {
+            kind = "-"; reason = "-"
+        } else if body == emptyVTTData {
+            kind = "empty"
+            reason = latched.map { $0.logToken.replacingOccurrences(of: " ", with: "") } ?? "-"
+        } else {
+            kind = "vtt"; reason = "ok"
+        }
+        return "\(isHead ? "HEAD" : "GET"):\(code):\(body.count):\(kind):\(reason)"
+    }
+
+    /// S5 probe: the last completed GET body send per subtitle index (`subtitleWireRecord`).
     func subtitleWireLog() -> [Int: String] {
         lock.lock(); defer { lock.unlock() }
         return _subtitleWire
+    }
+
+    /// S5 probe: the last completed HEAD per subtitle index; never mixed into the GET log.
+    func subtitleHeadWireLog() -> [Int: String] {
+        lock.lock(); defer { lock.unlock() }
+        return _subtitleWireHead
     }
     #endif
 

@@ -275,6 +275,9 @@ class NativePlayerParityUITests: XCTestCase {
     /// existing converter rejects it), copied next to the smoke video.
     static let assFixtureRecipe = "cp \"docs/research/upstream-and-issues-2026-12-05/w0fix-fixture/test.ass\" NuvioMobile/iosApp/build/smoke/test.ass"
 
+    /// `sub0` for the ASS file: a completed GET, 200, the 8-byte empty track, reason unconvertible.
+    static let unconvertibleWire = "GET:200:8:empty:unconvertible"
+
     /// The native probe with its percent-encoded fields (`subsel`, `subdef`, `sub0`) decoded, so a
     /// name with a space reads `Smoke EN` and not `Smoke` (the parser splits on spaces).
     func decodedNativeProbe(_ app: XCUIApplication) -> [String: String] {
@@ -301,8 +304,10 @@ class NativePlayerParityUITests: XCTestCase {
         try XCTSkipUnless(Self.fixtureAnswers(ass), "\(ass) is missing; make it with: \(Self.assFixtureRecipe)")
         let app = try launchNative(extra: ["-debug.mpvSmokeSubtitleURL", ass,
                                            "-preferred_subtitle_language_1", "en", "-preferred_audio_language_1", "en"])
-        // (b) What was sent: a completed send of status 200 with the 8-byte empty body.
-        XCTAssertTrue(waitNative(app, timeout: 20) { $0["sub0"]?.removingPercentEncoding == "200:8:empty" },
+        // (b) What was sent: a completed GET body send of status 200 with the 8-byte empty body,
+        // answered because the converter rejected the ASS file. A failed fetch (`transport`,
+        // `http<code>`) carries another reason and fails the leg.
+        XCTAssertTrue(waitNative(app, timeout: 20) { $0["sub0"]?.removingPercentEncoding == Self.unconvertibleWire },
                       "sub-0.vtt never completed as the empty track: \(nativeProbeText(app))")
         var p = decodedNativeProbe(app)
         XCTAssertEqual(p["subs"], "1", "the side-loaded file is not the only rendition: \(nativeProbeText(app))")
@@ -319,7 +324,7 @@ class NativePlayerParityUITests: XCTestCase {
         XCTAssertGreaterThan(p1, p0 + 1, "playback stopped advancing: \(nativeProbeText(app))")
         XCTAssertTrue(app.otherElements["player.native"].exists, "the native player left")
         XCTAssertFalse(app.otherElements["player.mpv"].exists, "the item failed over to mpv")
-        XCTAssertEqual(p["sub0"], "200:8:empty", "a later body send was not the empty track: \(nativeProbeText(app))")
+        XCTAssertEqual(p["sub0"], Self.unconvertibleWire, "a later GET was not the unconvertible empty track: \(nativeProbeText(app))")
         print("[NativeParityLeg] unconvertible subtitle: \(nativeProbeText(app))")
     }
 

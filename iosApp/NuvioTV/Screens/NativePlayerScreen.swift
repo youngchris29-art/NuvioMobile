@@ -571,7 +571,8 @@ private struct NativeProbeLabel: View {
     }
 
     /// S5: `subsel=<selected rendition | off> subdef=<DEFAULT rendition of the served master | ->
-    /// sub0=<last completed send of sub-0's body, status:bytes:empty|vtt | ->`, percent-encoded.
+    /// sub0=<last completed GET body send of sub-0, METHOD:status:bytes:kind:reason | ->`
+    /// (`LocalHLSServer.subtitleWireRecord`; a HEAD never shows here), percent-encoded.
     private var subtitleFields: String {
         let selected = Self.encoded(coordinator.debugSubtitleSelection ?? "off")
         let masterDefault = Self.encoded(coordinator.debugMasterDefaultSubtitle ?? "-")

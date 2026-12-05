@@ -2242,7 +2242,7 @@ extension NativePlaybackCoordinator: NativeReturnHost {
             + " aud=\(aud) sub=\(sub) trail=\(runner.outcomeTrail.isEmpty ? "-" : runner.outcomeTrail.joined(separator: ","))"
     }
 
-    /// S5 probe: the loopback server's last completed send per subtitle body index.
+    /// S5 probe: the loopback server's last completed GET body send per subtitle index (HEADs excluded).
     var debugSubtitleWire: [Int: String] { server?.subtitleWireLog() ?? [:] }
 
     /// S5 probe: the current legible selection's canonical name (nil = Off).
