@@ -127,10 +127,11 @@ final class NativePlayerChromeTests: XCTestCase {
     private func inputs(episodes: [NativeTransportMenus.EpisodeRow] = [],
                         sources: NativeTransportMenus.SourcesState = .loading,
                         canSwitch: Bool = true, timing: Bool = false, delayMs: Int = 0,
+                        subtitleStyle: Bool = false,
                         syncLine: Bool = false, rememberAvailable: Bool = false,
                         remember: Bool = false) -> NativeTransportMenus.Inputs {
         NativeTransportMenus.Inputs(canSwitchStreams: canSwitch, episodes: episodes, sources: sources,
-                                    timing: timing, delayMs: delayMs, syncLine: syncLine,
+                                    timing: timing, delayMs: delayMs, subtitleStyle: subtitleStyle, syncLine: syncLine,
                                     rememberAvailable: rememberAvailable, remember: remember)
     }
 
@@ -194,10 +195,10 @@ final class NativePlayerChromeTests: XCTestCase {
     /// Review r3: every round button carries its localized name as its VoiceOver label (they draw
     /// image-only on the transport bar).
     func testEveryToolButtonHasAnAccessibilityLabel() {
-        let all = inputs(episodes: rows, sources: .empty, timing: true, syncLine: true,
+        let all = inputs(episodes: rows, sources: .empty, timing: true, subtitleStyle: true, syncLine: true,
                          rememberAvailable: true)
         let items = NativeTransportMenus.build(all, actions: .init())
-        XCTAssertEqual(items.count, 5, "Episodes, Sources, Timing, Sync Line, Remember")
+        XCTAssertEqual(items.count, 6, "Episodes, Sources, Timing, Subtitle Style, Sync Line, Remember")
         for item in items {
             let label = item.accessibilityLabel ?? ""
             XCTAssertFalse(label.isEmpty, "no accessibilityLabel on \(item.title)")
@@ -205,10 +206,69 @@ final class NativePlayerChromeTests: XCTestCase {
         }
         XCTAssertEqual(menu(items, .sources)?.accessibilityLabel, NativeTransportMenus.Item.sources.title)
         XCTAssertEqual(menu(items, .timing)?.accessibilityLabel, String(localized: "Subtitle Timing"))
-        XCTAssertEqual(items.compactMap { $0 as? UIAction }.first?.accessibilityLabel, String(localized: "Sync Line"))
+        XCTAssertEqual(items.compactMap { $0 as? UIAction }.map(\.accessibilityLabel),
+                       [String(localized: "Subtitle Style"), String(localized: "Sync Line")])
         for item in NativeTransportMenus.Item.allCases {
             XCTAssertFalse(item.title.isEmpty, item.rawValue)
         }
+    }
+
+    // MARK: Subtitle Style button (spec S5 3.2)
+
+    private func option(_ id: String, _ group: PlayerPanelOption.Group, selected: Bool = false) -> PlayerPanelOption {
+        PlayerPanelOption(id: id, title: id, group: group, isSelected: selected)
+    }
+
+    /// Offered when any track is listed (embedded or add-on, selected or not); not with only Off or
+    /// no rows.
+    func testSubtitleStyleIsOfferedWithAnyTextTrack() {
+        let off = option("off", .off, selected: true)
+        XCTAssertFalse(NativeTransportMenus.offersSubtitleStyle([]))
+        XCTAssertFalse(NativeTransportMenus.offersSubtitleStyle([off]))
+        XCTAssertTrue(NativeTransportMenus.offersSubtitleStyle([off, option("English", .embedded)]))
+        XCTAssertTrue(NativeTransportMenus.offersSubtitleStyle([option("off", .off), option("Smoke EN", .addon, selected: true)]))
+        XCTAssertTrue(NativeTransportMenus.offersSubtitleStyle([option("Late", .addon)]))
+    }
+
+    /// The button is a plain action next to Timing (after it, before Sync Line), labelled
+    /// "Subtitle Style", drawn only when offered, and its press reaches `onSubtitleStyle`.
+    func testSubtitleStyleButtonIsDrawnWhenOfferedAndOpensTheSheet() throws {
+        var opened = 0
+        var actions = NativeTransportMenus.Actions()
+        actions.onSubtitleStyle = { opened += 1 }
+        let on = inputs(timing: true, subtitleStyle: true, syncLine: true)
+        let items = NativeTransportMenus.build(on, actions: actions)
+        assertEager(items)
+        XCTAssertEqual(NativeTransportMenus.itemKinds(on), [.sources, .timing, .subtitleStyle, .syncLine])
+        XCTAssertEqual(items.map(\.title), NativeTransportMenus.itemKinds(on).map(\.title))
+        let style = try XCTUnwrap(items.compactMap { $0 as? UIAction }
+            .first { $0.identifier.rawValue == NativeTransportMenus.identifier(.subtitleStyle).rawValue })
+        XCTAssertEqual(style.title, String(localized: "Subtitle Style"))
+        XCTAssertEqual(style.accessibilityLabel, String(localized: "Subtitle Style"))
+        XCTAssertNotNil(style.image)
+        style.performWithSender(nil, target: nil)
+        XCTAssertEqual(opened, 1)
+        let off = inputs(timing: true, subtitleStyle: false, syncLine: true)
+        XCTAssertFalse(NativeTransportMenus.itemKinds(off).contains(.subtitleStyle))
+        XCTAssertFalse(NativeTransportMenus.build(off, actions: .init()).map(\.title).contains(String(localized: "Subtitle Style")))
+        // Without Timing (an embedded track: not re-timeable) the button is still drawn.
+        XCTAssertEqual(NativeTransportMenus.itemKinds(inputs(canSwitch: false, subtitleStyle: true)), [.subtitleStyle])
+    }
+
+    /// G3's rule: centred, at y 60, 1180 wide, never taller than 520, so it ends by y 580.
+    func testStyleSheetFrame() {
+        let f = NativeSubtitleStyleSheetLayout.frame(canvasWidth: 1920, contentHeight: 518)
+        XCTAssertEqual(f, CGRect(x: 370, y: 60, width: 1180, height: 518))
+        XCTAssertTrue(NativeSubtitleStyleSheetLayout.clearsCaptions(f))
+        let tall = NativeSubtitleStyleSheetLayout.frame(canvasWidth: 1920, contentHeight: 900)
+        XCTAssertEqual(tall.height, 520)
+        XCTAssertEqual(tall.maxY, 580)
+        XCTAssertTrue(NativeSubtitleStyleSheetLayout.clearsCaptions(tall))
+        XCTAssertFalse(NativeSubtitleStyleSheetLayout.clearsCaptions(CGRect(x: 370, y: 60, width: 1180, height: 521)))
+        XCTAssertEqual(NativeSubtitleStyleSheetLayout.frame(canvasWidth: 1920, contentHeight: -5).height, 0)
+        // The Style view's measured G1 height (486) plus the sheet's padding fits the budget.
+        XCTAssertLessThanOrEqual(486 + 2 * NativeSubtitleStyleSheetLayout.verticalPadding, NativeSubtitleStyleSheetLayout.maxHeight)
+        XCTAssertEqual(NativeSubtitleStyleSheetLayout.width - 2 * NativeSubtitleStyleSheetLayout.horizontalPadding, 1132)
     }
 
     /// C2: the button set (what AVKit counts positions by) changes only with the kinds drawn;

@@ -894,4 +894,125 @@ class NativePlayerParityUITests: XCTestCase {
         XCTAssertFalse(app.otherElements["player.mpv"].exists, "the restart handed off to mpv")
         assertNativePausedThenPlays(app, from: back)
     }
+
+    // MARK: S5 W3 B2 (the Apple player's Subtitle Style sheet)
+
+    /// The `debug_subtitleStyleProbe` label the sheet draws, parsed.
+    func styleProbe(_ app: XCUIApplication) -> [String: String] {
+        Self.parse(app.descendants(matching: .any)["debug_subtitleStyleProbe"].label)
+    }
+
+    /// `x,y,w,h` from the Style probe.
+    static func probeRect(_ s: String?) -> CGRect? {
+        guard let parts = s?.split(separator: ",").compactMap({ Double($0) }), parts.count == 4 else { return nil }
+        return CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
+    }
+
+    /// Spec S5 3.2 / G3: with "Smoke EN" (the generated SRT, a cue every 2 s) selected, the round
+    /// Subtitle Style button sits in the transport bar, Select opens the Style sheet over the playing
+    /// video, the sheet's laid-out frame (the DEBUG probe, never accessibility frames) ends by y 580,
+    /// a Size step changes the stored size and is stepped back, Menu closes the sheet, and the player
+    /// stays presented.
+    func testNativeSubtitleStyleSheet() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["PLAYER_NATIVE_PROBE"] == "1", "PLAYER_NATIVE_PROBE not set")
+        let srt = try requiredEnv("PLAYER_SMOKE_SUB_URL")
+        let app = try launchNative(extra: ["-debug.mpvSmokeSubtitleURL", srt,
+                                           "-preferred_subtitle_language_1", "en", "-preferred_audio_language_1", "en"])
+        XCTAssertTrue(waitNative(app, timeout: 20) { $0["subsel"]?.removingPercentEncoding == "Smoke EN" },
+                      "Smoke EN is not selected: \(nativeProbeText(app))")
+        waitBarSettled(app)
+        remote.press(.select)                       // raise the bar
+        XCTAssertTrue(waitNative(app, timeout: 4) { $0["bar"] == "1" }, "bar did not show: \(nativeProbeText(app))")
+        // On the simulator the Select that raises the bar also pauses AVKit; play again so the leg
+        // can show the sheet leaves playback running.
+        if nativeProbe(app)["paused"] == "1" {
+            remote.press(.playPause)
+            XCTAssertTrue(waitNative(app, timeout: 4) { $0["paused"] == "0" }, "did not resume: \(nativeProbeText(app))")
+        }
+        let button = app.cells["Subtitle Style"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5),
+                      "no Subtitle Style button: \(app.cells.allElementsBoundByIndex.map(\.label))")
+        for _ in 0..<4 where !button.hasFocus {
+            remote.press(.up)
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        XCTAssertTrue(button.hasFocus || focusWalk(app, to: button, maxSteps: 10), "focus never reached Subtitle Style")
+        remote.press(.select)
+        let back = element(app, "player.panel.style.back")
+        XCTAssertTrue(back.waitForExistence(timeout: 6), "the Style sheet did not open")
+        Thread.sleep(forTimeInterval: 1.0)          // the sheet's fade and the 0.35 s default focus
+        let s = styleProbe(app)
+        print("[StyleSheetLeg] opened: \(app.descendants(matching: .any)["debug_subtitleStyleProbe"].label)")
+        XCTAssertEqual(s["sub"], "style", "the panel model is not on the Style sub-view")
+        XCTAssertEqual(element(app, "player.panel.style.status").label,
+                       "Changes show now and are saved to this profile.", "wrong status line")
+        // G3: the laid-out sheet, in screen points on the 1920 × 1080 canvas.
+        let sheet = try XCTUnwrap(Self.probeRect(s["pop"]), "no sheet frame on the probe")
+        let view = try XCTUnwrap(Self.probeRect(s["view"]), "no Style view frame on the probe")
+        let last = Double(s["last"] ?? "") ?? -1
+        print("[StyleGeom] G3 native sheet=\(sheet) maxY=\(sheet.maxY) view=\(view) lastMaxY=\(last)")
+        XCTAssertEqual(sheet.minY, 60, accuracy: 0.5, "the sheet is not anchored at y 60")
+        XCTAssertEqual(sheet.width, 1180, accuracy: 0.5, "the sheet is not 1180 wide")
+        XCTAssertEqual(sheet.midX, 960, accuracy: 0.5, "the sheet is not centred")
+        XCTAssertLessThanOrEqual(sheet.maxY, 580, "G3: the sheet reaches below y 580")
+        XCTAssertLessThanOrEqual(last, Double(sheet.maxY) - 16 + 0.5, "the last row runs into the sheet's bottom padding")
+        XCTAssertTrue(app.otherElements["player.native"].exists, "the native player left when the sheet opened")
+        // The video keeps playing under the sheet.
+        let pos0 = Double(nativeProbe(app)["pos"] ?? "") ?? -1
+        Thread.sleep(forTimeInterval: 2.5)
+        let under = nativeProbe(app)
+        print("[StyleSheetLeg] under the sheet: \(nativeProbeText(app)) (pos was \(pos0))")
+        XCTAssertEqual(under["paused"], "0", "the video paused under the sheet")
+        XCTAssertGreaterThan(Double(under["pos"] ?? "") ?? -1, pos0 + 1.5, "the video stopped advancing under the sheet")
+        // One Size step up and back: the stored value follows.
+        let start = Int(s["sp"] ?? "") ?? -1
+        XCTAssertGreaterThan(start, 0, "no stored size on the probe")
+        let plus = element(app, "player.panel.style.size.plus")
+        XCTAssertTrue(focusWalk(app, to: plus, maxSteps: 8), "focus never reached Size +")
+        remote.press(.select)
+        XCTAssertTrue(wait(5) { Int(self.styleProbe(app)["sp"] ?? "") == start + 1 },
+                      "Size + did not store \(start + 1): \(styleProbe(app))")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "s5-b2-native-style-sheet"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let minus = element(app, "player.panel.style.size.minus")
+        XCTAssertTrue(focusWalk(app, to: minus, maxSteps: 6), "focus never reached Size −")
+        remote.press(.select)
+        XCTAssertTrue(wait(5) { Int(self.styleProbe(app)["sp"] ?? "") == start },
+                      "Size − did not restore \(start): \(styleProbe(app))")
+        // Menu closes the sheet and the player stays, still playing.
+        remote.press(.menu)
+        XCTAssertTrue(wait(4) { !back.exists }, "Menu did not close the Style sheet")
+        Thread.sleep(forTimeInterval: 1.0)
+        XCTAssertTrue(app.otherElements["player.native"].exists, "the native player left on Menu")
+        let after = nativeProbe(app)
+        XCTAssertEqual(after["paused"], "0", "playback paused on Menu: \(nativeProbeText(app))")
+        // Focus on return. With the bar still up, UIKit's own restore puts it back on the button
+        // (seen in the paused dev run). While the video plays AVKit hides its bar behind the sheet
+        // (it sees no presses), so after Menu the bar is hidden and the next Up raises it with focus
+        // on the row's first item, Sources: an open question for the coordinator, logged here, not
+        // patched with a focus write.
+        if after["bar"] == "1" {
+            XCTAssertTrue(button.hasFocus, "the bar is up but focus is not on Subtitle Style")
+            print("[StyleSheetLeg] after Menu: bar up, focus on Subtitle Style")
+        } else {
+            XCTAssertEqual(after["barHidden"], "1", "the bar is neither up nor hidden: \(nativeProbeText(app))")
+            remote.press(.up)
+            Thread.sleep(forTimeInterval: 1.2)
+            let focused = app.descendants(matching: .any).element(matching: NSPredicate(format: "hasFocus == true"))
+            print("[StyleSheetLeg] after Menu: bar hidden by AVKit while playing; Up raised it with focus on "
+                  + "\(focused.exists ? focused.label : "none")")
+        }
+    }
+
+    private func wait(_ timeout: TimeInterval, _ cond: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if cond() { return true }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        return cond()
+    }
 }

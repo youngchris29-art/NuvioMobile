@@ -6,7 +6,7 @@ import UIKit
 // Insights wave 1c: the native route's round tool buttons. Every `transportBarCustomMenuItems`
 // entry that is a `UIMenu` renders on tvOS 26 as a round transport-bar button opening a popover.
 // Subtitles, Audio and Speed stay the system's own buttons; these add Episodes, Sources, subtitle
-// Timing, Sync Line and Remember Speed.
+// Timing, Subtitle Style (spec S5 3.2), Sync Line and Remember Speed.
 //
 // Device fix (2026-11-01): `transportBarCustomMenuItems` takes `UIAction` and `UIMenu` only (one
 // inline level). A `UIDeferredMenuElement` is dropped there: Episodes and Sources (whose only
@@ -54,6 +54,9 @@ enum NativeTransportMenus {
         var timing: Bool
         /// `PlayerTopPanelModel.subtitleDelayMs`, shown as Timing's first row.
         var delayMs: Int
+        /// Spec S5 3.2: the item has text subtitle tracks or one is selected (every subtitle row the
+        /// native route lists is text), so the Subtitle Style button is drawn.
+        var subtitleStyle: Bool = false
         /// `PlayerTopPanelModel.syncLineAvailable`.
         var syncLine: Bool
         /// Series only: "Remember Speed for This Show" is offered.
@@ -68,12 +71,14 @@ enum NativeTransportMenus {
         var onDelayStep: (Int?) -> Void = { _ in }
         /// Sync Line pressed: the host captures the position and presents the sheet.
         var onSyncLine: () -> Void = {}
+        /// Subtitle Style pressed: the host presents the Style sheet.
+        var onSubtitleStyle: () -> Void = {}
         var onRemember: (Bool) -> Void = { _ in }
     }
 
     /// Accessibility / test identifiers of the round buttons.
     enum Item: String, CaseIterable {
-        case episodes, sources, timing, syncLine, rememberSpeed
+        case episodes, sources, timing, subtitleStyle, syncLine, rememberSpeed
 
         /// The button's localized name: its menu title and its VoiceOver label (review r3: the
         /// round buttons draw image-only, and AVKit read them as "" without an explicit label).
@@ -82,6 +87,7 @@ enum NativeTransportMenus {
             case .episodes: return String(localized: "Episodes")
             case .sources: return String(localized: "Sources")
             case .timing: return String(localized: "Subtitle Timing")
+            case .subtitleStyle: return String(localized: "Subtitle Style")
             case .syncLine: return String(localized: "Sync Line")
             case .rememberSpeed: return String(localized: "Remember Speed for This Show")
             }
@@ -113,6 +119,13 @@ enum NativeTransportMenus {
         if inputs.timing {
             items.append(timingMenu(delayMs: inputs.delayMs, onStep: actions.onDelayStep))
         }
+        if inputs.subtitleStyle {
+            // A plain action, like Sync Line: the sheet is app-drawn, so no system popover opens.
+            let open = actions.onSubtitleStyle
+            items.append(labelled(UIAction(title: Item.subtitleStyle.title, image: UIImage(systemName: "textformat.size"),
+                                           identifier: UIAction.Identifier(identifier(.subtitleStyle).rawValue)) { _ in open() },
+                                  .subtitleStyle))
+        }
         if inputs.syncLine {
             let syncLine = actions.onSyncLine
             items.append(labelled(UIAction(title: Item.syncLine.title,
@@ -133,9 +146,17 @@ enum NativeTransportMenus {
         if inputs.canSwitchStreams, !inputs.episodes.isEmpty { kinds.append(.episodes) }
         if inputs.canSwitchStreams { kinds.append(.sources) }
         if inputs.timing { kinds.append(.timing) }
+        if inputs.subtitleStyle { kinds.append(.subtitleStyle) }
         if inputs.syncLine { kinds.append(.syncLine) }
         if inputs.rememberAvailable { kinds.append(.rememberSpeed) }
         return kinds
+    }
+
+    /// Spec S5 3.2: the Subtitle Style button is drawn when the subtitle rows list any track (the
+    /// native route lists text renditions only, embedded and add-on alike), selected or not; with
+    /// only Off (or no rows) there is nothing to style.
+    static func offersSubtitleStyle(_ subtitles: [PlayerPanelOption]) -> Bool {
+        subtitles.contains { $0.group != .off }
     }
 
     static func identifier(_ item: Item) -> UIMenu.Identifier {
@@ -275,6 +296,8 @@ final class NativeTransportMenusInstaller {
 
     /// Sync Line pressed (the host captures the position and presents the sheet).
     var onSyncLine: () -> Void = {}
+    /// Subtitle Style pressed (the host presents the Style sheet).
+    var onSubtitleStyle: () -> Void = {}
 
     init(playerVC: AVPlayerViewController, engine: NextEpisodeEngine, model: PlayerTopPanelModel,
          speedModel: NativeSpeedModel, canSwitchStreams: Bool, isSeries: Bool) {
@@ -296,6 +319,7 @@ final class NativeTransportMenusInstaller {
             model.$subtitleDelayMs.map { _ in () }.eraseToAnyPublisher(),
             model.$supportsSubtitleDelay.map { _ in () }.eraseToAnyPublisher(),
             model.$syncLineAvailable.map { _ in () }.eraseToAnyPublisher(),
+            model.$subtitles.map { _ in () }.eraseToAnyPublisher(),
             speedModel.$remember.map { _ in () }.eraseToAnyPublisher(),
         ])
         .receive(on: DispatchQueue.main)
@@ -332,6 +356,7 @@ final class NativeTransportMenusInstaller {
             sources: sources,
             timing: model.supportsSubtitleDelay,
             delayMs: model.subtitleDelayMs,
+            subtitleStyle: NativeTransportMenus.offersSubtitleStyle(model.subtitles),
             syncLine: model.syncLineAvailable,
             rememberAvailable: speedModel.rememberAvailable,
             remember: speedModel.remember)
@@ -529,6 +554,7 @@ final class NativeTransportMenusInstaller {
                 self.model.onSubtitleDelayChange?(next)
             },
             onSyncLine: { [weak self] in self?.onSyncLine() },
+            onSubtitleStyle: { [weak self] in self?.onSubtitleStyle() },
             onRemember: { [weak self] on in
                 guard let self else { return }
                 print("[NativePlayer] tools: remember speed → \(on ? 1 : 0)")
@@ -549,6 +575,7 @@ final class NativeTransportMenusInstaller {
             }
         }
         if inputs.timing { parts.append("timing(\(inputs.delayMs))") }
+        if inputs.subtitleStyle { parts.append("style") }
         if inputs.syncLine { parts.append("syncLine") }
         if inputs.rememberAvailable { parts.append("remember(\(inputs.remember ? 1 : 0))") }
         return parts.isEmpty ? "-" : parts.joined(separator: ",")

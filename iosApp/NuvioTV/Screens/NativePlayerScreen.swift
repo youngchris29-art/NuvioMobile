@@ -722,6 +722,23 @@ private struct AVPlayerContainer: UIViewControllerRepresentable {
             }
         }
 
+        // Spec S5 3.2: the Subtitle Style button opens the Style sheet over the playing video, the
+        // way Sync Line opens its sheet (after the bar's popover is gone, open state published only
+        // for an accepted presentation). Menu closes it (the host controller); UIKit puts the focus
+        // back on the button that presented it.
+        tools.onSubtitleStyle = { [weak host, weak coordinator] in
+            guard let host else { return }
+            let box = WeakPanelBox()
+            let panel = PlayerPanelHostController(rootView: NativeSubtitleStyleSheet(
+                model: model, onDone: { box.panel?.close(animated: true) }))
+            box.panel = panel
+            host.presentWhenClear(panel: panel) { [weak coordinator] presented in
+                guard presented, let coordinator else { return }
+                coordinator.sheetOpen = true
+                openChanged(true)
+            }
+        }
+
         host.onPanelClosed = { [weak coordinator] in
             guard let coordinator else { return }
             coordinator.sheetOpen = false
@@ -769,6 +786,7 @@ private struct AVPlayerContainer: UIViewControllerRepresentable {
         MainActor.assumeIsolated {
             coordinator.pills?.onOpenChanged = nil
             coordinator.tools?.onSyncLine = {}
+            coordinator.tools?.onSubtitleStyle = {}
             coordinator.pills = nil
             coordinator.tools = nil
             coordinator.readyObserver?.invalidate()

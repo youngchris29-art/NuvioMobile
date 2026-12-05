@@ -43,6 +43,13 @@ final class NativePlayerPanelAdapter {
         // Sync Line (P5 B19): position captured at press time; cues from the server's cached VTT.
         model.syncLineCapturePositionMs = { [weak self] in self?.coordinator.currentPositionMs() ?? 0 }
         model.syncLineCues = { [weak self] in await self?.coordinator.selectedAddonSubtitleCues() }
+        // Spec S5 3.2: the Subtitle Style sheet. The Apple rule enables every control and says
+        // "Changes show now" (only text renditions are listed here); presses go through
+        // `SubtitleStyleEdits` like mpv and Aether, and the coordinator's style watcher applies the
+        // new value to the playing item (S5-H, wave W2).
+        model.styleEngine = .apple
+        model.watchSubtitleStyle()
+        model.onStyleEdit = { edit in SubtitleStyleEdits.apply(edit) }
 
         Publishers.MergeMany([
             coordinator.$legibleGroup.map { _ in () }.eraseToAnyPublisher(),
