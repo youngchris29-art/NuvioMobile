@@ -355,6 +355,24 @@ struct AetherSubtitleLine: View {
     }
 }
 
+/// Spec S5 3.1 and 7: the Aether sample line ("Subtitles will look like this"), drawn in the chosen
+/// style while the Style view is open, so a gap between cues still previews the style. Pure; wave W3
+/// part A defines the rule only (nothing publishes `requested` and nothing draws the line yet).
+///
+/// - `requested`: the Style view is the effective sub-view and the selected track is not a picture
+///   track. A picture track never requests it, so it stays off even in a gap between bitmap cues.
+/// - `drawn`: requested, and no cue of EITHER kind is on screen (a text cue or an `.image` bitmap cue):
+///   the sample is never drawn over a real subtitle.
+enum AetherSampleLineRule {
+    static func requested(effective: OverlaySubviewRule.Effective?, selectedKind: SubtitleTrackKind) -> Bool {
+        effective == .style && selectedKind != .image
+    }
+
+    static func drawn(requested: Bool, activeCues: [AetherCue]) -> Bool {
+        requested && activeCues.isEmpty
+    }
+}
+
 /// The active cues split into what the view draws, with the text already cleaned.
 struct AetherSubtitleOverlayItems {
     struct Line: Identifiable, Equatable {
