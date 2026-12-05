@@ -41844,6 +41844,40 @@
         }
       }
     },
+    "Sample text": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein Beispiel"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un ejemplo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un exemple"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un esempio"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Văn bản mẫu"
+          }
+        }
+      }
+    },
     "Save": {
       "localizations": {
         "de": {
@@ -52821,40 +52855,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nhà cung cấp trả về liên kết không phát được."
-          }
-        }
-      }
-    },
-    "The quick brown fox": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The quick brown fox"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El rápido zorro marrón"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Portez ce vieux whisky au juge blond qui fume"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La veloce volpe marrone"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Con cáo nâu nhanh nhẹn"
           }
         }
       }

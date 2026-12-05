@@ -104,10 +104,6 @@ private struct SubtitleAppearanceControls: View {
         ("White", 0xFFFFFFFF), ("Yellow", 0xFFFFFF00), ("Cyan", 0xFF00FFFF), ("Green", 0xFF00FF00)
     ]
 
-    /// Spec S5 4.1: a 16:9 frame at a third of the 1080-line screen, so the sample line is drawn at
-    /// the size the Aether overlay draws it on the TV, scaled by 360/1080.
-    static let previewSize = CGSize(width: 640, height: 360)
-
     var body: some View {
         preview
 
@@ -172,18 +168,17 @@ private struct SubtitleAppearanceControls: View {
     /// style resolved for a 360-point-tall area: font, outline width and bottom padding at true
     /// proportion (27.5 pt at Medium, 61 pt at 222 %), with the real background, outline and bold.
     private var preview: some View {
-        let resolved = AetherSubtitleStyle.resolve(AetherSubtitleStyle.input(from: style),
-                                                   height: Self.previewSize.height)
+        let resolved = SubtitleStylePreviewLayout.resolvedStyle(style)
         return ZStack(alignment: .bottom) {
             LinearGradient(
                 colors: [Color(white: 0.30), Color(white: 0.16), Color(white: 0.08)],
                 startPoint: .top, endPoint: .bottom
             )
-            AetherSubtitleLine(text: String(localized: "The quick brown fox"), style: resolved)
-                .padding(.horizontal, Theme.Spacing.md)
+            SubtitleStylePreviewLayout.sampleLine(style: resolved)
+                .padding(.horizontal, SubtitleStylePreviewLayout.horizontalInset)
                 .padding(.bottom, resolved.bottomPadding)
         }
-        .frame(width: Self.previewSize.width, height: Self.previewSize.height)
+        .frame(width: SubtitleStylePreviewLayout.size.width, height: SubtitleStylePreviewLayout.size.height)
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card))
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("subtitle_style_preview")
@@ -207,6 +202,36 @@ private struct SubtitleAppearanceControls: View {
             blue: Double(argb & 0xFF) / 255.0,
             opacity: Double((argb >> 24) & 0xFF) / 255.0
         )
+    }
+}
+
+/// The Settings subtitle preview's geometry and sample line (spec S5 4.1), shared by the pane and by
+/// `SubtitleStylePreviewFitTests`, which measures `sampleLine` in every language at the largest size.
+enum SubtitleStylePreviewLayout {
+    /// A 16:9 frame at a third of the 1080-line screen, so the sample line is drawn at the size the
+    /// Aether overlay draws it on the TV, scaled by 360/1080.
+    static let size = CGSize(width: 640, height: 360)
+    /// The inset on each side of the sample line inside the frame.
+    static let horizontalInset: CGFloat = Theme.Spacing.md
+    /// The width the sample line must fit in on one line.
+    static var innerWidth: CGFloat { size.width - 2 * horizontalInset }
+
+    /// The catalog key of the sample text: short in every language (about 12 characters) so it stays
+    /// on one line at 222 % with Bold and Background on.
+    static let sampleKey = "Sample text"
+
+    /// The sample text in the app language. The literal is the same as `sampleKey`, written out so the
+    /// compiler extracts it.
+    static var sampleText: String { String(localized: "Sample text") }
+
+    /// The style the preview draws: the Aether overlay's rule for a `size.height`-tall area.
+    static func resolvedStyle(_ style: SubtitleStyleState) -> AetherSubtitleStyle {
+        AetherSubtitleStyle.resolve(AetherSubtitleStyle.input(from: style), height: size.height)
+    }
+
+    /// The sample line exactly as the preview draws it (the Aether overlay's own line view).
+    static func sampleLine(style: AetherSubtitleStyle, text: String = sampleText) -> AetherSubtitleLine {
+        AetherSubtitleLine(text: text, style: style)
     }
 }
 
