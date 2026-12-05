@@ -56,7 +56,10 @@ class SubtitleFormatBadgeTest {
     fun addonUrlQueryStringsAndFragmentsAreIgnored() {
         assertEquals(SubtitleFormatBadge.ASS, subtitleFormatBadgeForAddonUrl("https://a.example/ep1.ass?token=abc&x=1"))
         assertEquals(SubtitleFormatBadge.ASS, subtitleFormatBadgeForAddonUrl("https://a.example/ep1.ssa#t=10"))
-        assertEquals(SubtitleFormatBadge.ASS, subtitleFormatBadgeForAddonUrl("https://a.example/ep1.ass/"))
+        // A trailing slash means the path does not end in the extension.
+        assertNull(subtitleFormatBadgeForAddonUrl("https://a.example/ep1.ass/"))
+        assertNull(subtitleFormatBadgeForAddonUrl("https://example.com/subtitles.ass/"))
+        assertNull(subtitleFormatBadgeForAddonUrl("https://a.example/ep1.ass/?x=1"))
         // The extension only in the query does not count.
         assertNull(subtitleFormatBadgeForAddonUrl("https://a.example/download?file=ep1.ass"))
         assertNull(subtitleFormatBadgeForAddonUrl("https://a.example/ep1.srt?fmt=.ass"))

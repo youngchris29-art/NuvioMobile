@@ -38,9 +38,12 @@ fun subtitleFormatBadgeForCodec(codec: String?): SubtitleFormatBadge? =
         else -> null
     }
 
-/** ASS when the URL's path (before any `#` fragment or `?` query) ends in `.ass` or `.ssa`, else null. */
+/**
+ * ASS when the URL's path (with only the `#` fragment and `?` query removed) ends in `.ass` or `.ssa`,
+ * case ignored, else null. A trailing slash is not trimmed: `…/subs.ass/` is not an ASS file path.
+ */
 fun subtitleFormatBadgeForAddonUrl(url: String?): SubtitleFormatBadge? {
-    val path = url?.substringBefore('#')?.substringBefore('?')?.trimEnd('/')?.lowercase() ?: return null
+    val path = url?.substringBefore('#')?.substringBefore('?')?.lowercase() ?: return null
     return if (path.endsWith(".ass") || path.endsWith(".ssa")) SubtitleFormatBadge.ASS else null
 }
 

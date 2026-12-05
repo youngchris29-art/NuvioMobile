@@ -69,6 +69,12 @@ object SubtitleSizeScale {
  * Background opacity, stored as the alpha byte of `subtitle_background_color` (`0xAARRGGBB`).
  * Steps are Off and 10 % … 100 %, each a fixed alpha mark `round(k × 255 / 10)`. No step ever
  * changes the RGB bytes.
+ *
+ * ARGB inputs: alpha and RGB are read from the low 32 bits whatever the sign, so a signed 32-bit
+ * value widened to Long (opaque white as `-1L`) means the same colour as its unsigned form
+ * (`0xFFFFFFFFL`). When a step leaves the alpha unchanged the INPUT value is returned unchanged
+ * (same number, sign included). When the alpha changes, the result is the non-negative unsigned
+ * form `0x00000000L…0xFFFFFFFFL`, the form `subtitleColorFromStorage` parses `#AARRGGBB` into.
  */
 object SubtitleBackgroundOpacity {
     const val MARK_COUNT: Int = 11
@@ -77,7 +83,7 @@ object SubtitleBackgroundOpacity {
     val marks: List<Int> = (0 until MARK_COUNT).map { k -> (k * 255.0 / 10).roundToInt() }
 
     /** The alpha byte of [argb]. */
-    fun alpha(argb: Long): Int = ((argb shr 24) and 0xFF).toInt()
+    fun alpha(argb: Long): Int = ((argb shr 24) and 0xFFL).toInt()
 
     /** The alpha of mark [k] (clamped to 0…10). */
     fun markAlpha(k: Int): Int = marks[k.coerceIn(0, MARK_COUNT - 1)]
@@ -95,7 +101,7 @@ object SubtitleBackgroundOpacity {
         return maxOf(1, (a * 100.0 / 255).roundToInt())
     }
 
-    /** [argb] with its alpha replaced by mark [k] (clamped to 0…10); RGB kept. */
+    /** [argb] with its alpha replaced by mark [k] (clamped to 0…10); RGB kept; [argb] itself when the alpha is already that mark. */
     fun withMark(argb: Long, k: Int): Long = withAlpha(argb, markAlpha(k))
 
     /**
@@ -121,8 +127,9 @@ object SubtitleBackgroundOpacity {
     /** True when "−" would change [argb]. */
     fun canDecrease(argb: Long): Boolean = step(argb, -1) != argb
 
+    /** [argb] itself when its alpha is already [a]; else the unsigned 32-bit form with alpha [a] and RGB kept. */
     private fun withAlpha(argb: Long, a: Int): Long =
-        (argb and 0x00FFFFFFL) or (a.toLong() shl 24)
+        if (alpha(argb) == a) argb else (argb and 0x00FFFFFFL) or (a.toLong() shl 24)
 }
 
 /** One press on a style control, from the Settings page or the in-player Style view. */
@@ -155,7 +162,13 @@ sealed class SubtitleStyleEdit {
     data object ResetFive : SubtitleStyleEdit()
 }
 
-/** The one pure reducer every style press goes through. */
+/**
+ * The one pure reducer every style press goes through.
+ *
+ * Colours compare on their low 32 bits (see [SubtitleBackgroundOpacity]): an edit that names the
+ * colour already stored, signed or unsigned, keeps the stored value; a changed colour is stored in
+ * the unsigned form `0x00000000L…0xFFFFFFFFL`.
+ */
 object SubtitleStyleReducer {
     /** The style after [edit]; an edit that changes nothing returns [style] itself. */
     fun reduce(style: SubtitleStyleState, edit: SubtitleStyleEdit): SubtitleStyleState {
@@ -176,15 +189,15 @@ object SubtitleStyleReducer {
                         SubtitleBackgroundOpacity.withMark(style.backgroundColor.argb, edit.k),
                     ),
                 )
-            is SubtitleStyleEdit.SetTextColor -> style.copy(textColor = SubtitleColor(edit.argb))
+            is SubtitleStyleEdit.SetTextColor -> style.copy(textColor = keepOrUnsigned(style.textColor, edit.argb))
             is SubtitleStyleEdit.SetBold -> style.copy(bold = edit.enabled)
             is SubtitleStyleEdit.SetOutline -> style.copy(outlineEnabled = edit.enabled)
             is SubtitleStyleEdit.SetStripSdh -> style.copy(stripSdh = edit.enabled)
             SubtitleStyleEdit.ResetFive -> {
                 val d = SubtitleStyleState.DEFAULT
                 style.copy(
-                    textColor = d.textColor,
-                    backgroundColor = d.backgroundColor,
+                    textColor = keepOrUnsigned(style.textColor, d.textColor.argb),
+                    backgroundColor = keepOrUnsigned(style.backgroundColor, d.backgroundColor.argb),
                     bold = d.bold,
                     fontSizeSp = d.fontSizeSp,
                     outlineEnabled = d.outlineEnabled,
@@ -192,6 +205,12 @@ object SubtitleStyleReducer {
             }
         }
         return if (next == style) style else next
+    }
+
+    /** [current] when [argb] is the same colour on the low 32 bits, else [argb] in unsigned 32-bit form. */
+    private fun keepOrUnsigned(current: SubtitleColor, argb: Long): SubtitleColor {
+        val low = argb and 0xFFFFFFFFL
+        return if ((current.argb and 0xFFFFFFFFL) == low) current else SubtitleColor(low)
     }
 }
 

@@ -158,4 +158,57 @@ class SubtitleBackgroundOpacityTest {
         assertEquals(black, SubtitleBackgroundOpacity.step(argb(0x8C), -9))
         assertEquals(argb(0x8C), SubtitleBackgroundOpacity.step(argb(0x8C), 0))
     }
+
+    // Signed ARGB: a 32-bit Int widened to Long (as a Swift Int32 -> Int64 bridge would) means the same colour.
+
+    @Test
+    fun signedOpaqueWhitePlusIsANoOpReturningTheInput() {
+        val white = -1L
+        assertEquals(255, SubtitleBackgroundOpacity.alpha(white))
+        assertEquals(100, SubtitleBackgroundOpacity.percent(white))
+        assertEquals(10, SubtitleBackgroundOpacity.markIndex(white))
+        assertEquals(-1L, SubtitleBackgroundOpacity.step(white, 1))
+        assertEquals(-1L, SubtitleBackgroundOpacity.withMark(white, 10))
+        assertFalse(SubtitleBackgroundOpacity.canIncrease(white))
+        assertTrue(SubtitleBackgroundOpacity.canDecrease(white))
+    }
+
+    @Test
+    fun signedOpaqueWhiteMinusReturnsTheUnsignedForm() {
+        assertEquals(0xE6FFFFFFL, SubtitleBackgroundOpacity.step(-1L, -1))
+    }
+
+    @Test
+    fun signedSemiBlackShowsFiftyAndStepsDownWithRgbKept() {
+        val semi = 0x80000000.toInt().toLong()
+        assertTrue(semi < 0)
+        assertEquals(50, SubtitleBackgroundOpacity.percent(semi))
+        assertEquals(5, SubtitleBackgroundOpacity.markIndex(semi))
+        assertEquals(0x66000000L, SubtitleBackgroundOpacity.step(semi, -1))
+        assertEquals(semi, SubtitleBackgroundOpacity.withMark(semi, 5))
+        assertEquals(0x99000000L, SubtitleBackgroundOpacity.step(semi, 1))
+    }
+
+    @Test
+    fun signedTintedRoundTripKeepsRgb() {
+        val tinted = 0xB3111827.toInt().toLong()
+        assertTrue(tinted < 0)
+        assertEquals(70, SubtitleBackgroundOpacity.percent(tinted))
+        val down = SubtitleBackgroundOpacity.step(tinted, -1)
+        assertEquals(0x99111827L, down)
+        val up = SubtitleBackgroundOpacity.step(down, 1)
+        assertEquals(0xB3111827L, up)
+        assertEquals(tinted and 0xFFFFFFFFL, up)
+        val off = SubtitleBackgroundOpacity.withMark(tinted, 0)
+        assertEquals(0x00111827L, off)
+        assertEquals(0x1A111827L, SubtitleBackgroundOpacity.step(off, 1))
+    }
+
+    @Test
+    fun signedFullAlphaLimitAndUnsignedOffLimitReturnTheInput() {
+        val full = 0xFF111827.toInt().toLong()
+        assertEquals(full, SubtitleBackgroundOpacity.step(full, 1))
+        assertFalse(SubtitleBackgroundOpacity.canIncrease(full))
+        assertEquals(0x00111827L, SubtitleBackgroundOpacity.step(0x00111827L, -1))
+    }
 }

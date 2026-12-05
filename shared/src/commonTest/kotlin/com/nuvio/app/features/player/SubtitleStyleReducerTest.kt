@@ -144,4 +144,48 @@ class SubtitleStyleReducerTest {
         val d = SubtitleStyleState.DEFAULT
         assertSame(d, reduce(d, SubtitleStyleEdit.ResetFive))
     }
+
+    // Signed ARGB inputs (a 32-bit Int widened to Long).
+
+    @Test
+    fun signedBackgroundAtFullReturnsTheSameInstanceOnPlus() {
+        val full = SubtitleStyleState.DEFAULT.copy(backgroundColor = SubtitleColor(-1L))
+        assertSame(full, reduce(full, SubtitleStyleEdit.OpacityStep(1)))
+        assertSame(full, reduce(full, SubtitleStyleEdit.SetOpacityMark(10)))
+    }
+
+    @Test
+    fun signedBackgroundAtOffReturnsTheSameInstanceOnMinus() {
+        // Off with a signed tint cannot be negative (alpha 0), so the low limit uses a signed-widened RGB.
+        val off = SubtitleStyleState.DEFAULT.copy(backgroundColor = SubtitleColor(0x00111827))
+        assertSame(off, reduce(off, SubtitleStyleEdit.OpacityStep(-1)))
+        assertSame(off, reduce(off, SubtitleStyleEdit.SetOpacityMark(0)))
+    }
+
+    @Test
+    fun signedBackgroundStepStoresTheUnsignedForm() {
+        val semi = SubtitleStyleState.DEFAULT.copy(backgroundColor = SubtitleColor(0x80000000.toInt().toLong()))
+        assertEquals(SubtitleColor(0x66000000L), reduce(semi, SubtitleStyleEdit.OpacityStep(-1)).backgroundColor)
+    }
+
+    @Test
+    fun signedTextColorNamingTheStoredColourIsANoOp() {
+        val white = SubtitleStyleState.DEFAULT
+        assertEquals(0xFFFFFFFFL, white.textColor.argb)
+        assertSame(white, reduce(white, SubtitleStyleEdit.SetTextColor(-1L)))
+        val signedWhite = white.copy(textColor = SubtitleColor(-1L))
+        assertSame(signedWhite, reduce(signedWhite, SubtitleStyleEdit.SetTextColor(0xFFFFFFFFL)))
+    }
+
+    @Test
+    fun signedTextColorChangeStoresTheUnsignedForm() {
+        val yellow = 0xFFFFFF00.toInt().toLong()
+        assertEquals(SubtitleColor(0xFFFFFF00L), reduce(SubtitleStyleState.DEFAULT, SubtitleStyleEdit.SetTextColor(yellow)).textColor)
+    }
+
+    @Test
+    fun resetFiveKeepsASignedStoredDefaultTextColor() {
+        val signedWhite = SubtitleStyleState.DEFAULT.copy(textColor = SubtitleColor(-1L))
+        assertSame(signedWhite, reduce(signedWhite, SubtitleStyleEdit.ResetFive))
+    }
 }
