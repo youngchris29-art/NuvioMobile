@@ -51,26 +51,75 @@ final class SubtitleStyleEditsTests: XCTestCase {
         XCTAssertEqual(writes, 0)
     }
 
-    /// The six Settings rows' edits, each through the seam: one write, only its own field changed.
-    func testEachSettingsEditChangesOnlyItsField() throws {
-        let base = style(sp: 18, background: 0x0011_1827)
-        func applied(_ edit: SubtitleStyleEdit) throws -> SubtitleStyleState {
-            try XCTUnwrap(SubtitleStyleEdits.apply(edit, read: { base }, write: { _ in }))
+    /// The eleven fields of a style, by name, as plain values.
+    private func fields(_ s: SubtitleStyleState) -> [String: AnyHashable] {
+        [
+            "textColor": s.textColor, "backgroundColor": s.backgroundColor, "outlineColor": s.outlineColor,
+            "outlineEnabled": s.outlineEnabled, "outlineWidth": s.outlineWidth, "bold": s.bold,
+            "fontSizeSp": s.fontSizeSp, "bottomOffset": s.bottomOffset, "stripSdh": s.stripSdh,
+            "useForcedSubtitles": s.useForcedSubtitles, "showOnlyPreferredLanguages": s.showOnlyPreferredLanguages,
+        ]
+    }
+
+    /// Applies `edit` to `base` through the seam and returns every write.
+    private func writes(_ edit: SubtitleStyleEdit, from base: SubtitleStyleState) -> [SubtitleStyleState] {
+        var out: [SubtitleStyleState] = []
+        SubtitleStyleEdits.apply(edit, read: { base }, write: { out.append($0) })
+        return out
+    }
+
+    /// The six Settings rows' edits, each through the seam: exactly one write, the changed field holds
+    /// the new value, and every one of the other ten fields equals the input. The base uses
+    /// non-default values in every field so no edit can match by accident.
+    func testEachSettingsEditWritesOnceAndChangesOnlyItsField() {
+        let base = SubtitleStyleState(textColor: 0xFF00_FFFF, backgroundColor: 0x0011_1827, outlineColor: 0xFF11_2233,
+                                      outlineEnabled: true, outlineWidth: 4, bold: false, fontSizeSp: 21,
+                                      bottomOffset: 120, stripSdh: false, useForcedSubtitles: true,
+                                      showOnlyPreferredLanguages: true)
+        XCTAssertEqual(fields(base).count, 11, "every field of SubtitleStyleState is listed")
+        let cases: [(name: String, edit: SubtitleStyleEdit, field: String, value: AnyHashable)] = [
+            ("text color", SubtitleStyleEdit.SetTextColor(argb: 0xFFFF_FF00), "textColor", Int64(0xFFFF_FF00)),
+            ("size", SubtitleStyleEdit.SetSize(sp: 24), "fontSizeSp", Int32(24)),
+            ("size above the band", SubtitleStyleEdit.SetSize(sp: 60), "fontSizeSp", Int32(40)),
+            ("background 10 %", SubtitleStyleEdit.SetOpacityMark(k: 1), "backgroundColor", Int64(0x1A11_1827)),
+            ("background 50 % (old Semi)", SubtitleStyleEdit.SetOpacityMark(k: 5), "backgroundColor", Int64(0x8011_1827)),
+            ("background 100 % (old Solid)", SubtitleStyleEdit.SetOpacityMark(k: 10), "backgroundColor", Int64(0xFF11_1827)),
+            ("bold", SubtitleStyleEdit.SetBold(enabled: true), "bold", true),
+            ("outline", SubtitleStyleEdit.SetOutline(enabled: false), "outlineEnabled", false),
+            ("strip SDH", SubtitleStyleEdit.SetStripSdh(enabled: true), "stripSdh", true),
+        ]
+        let input = fields(base)
+        for c in cases {
+            let written = writes(c.edit, from: base)
+            XCTAssertEqual(written.count, 1, "\(c.name): exactly one write")
+            guard let result = written.first else { continue }
+            var expected = input
+            expected[c.field] = c.value
+            XCTAssertEqual(fields(result), expected, "\(c.name): only \(c.field) changes")
         }
-        XCTAssertEqual(try applied(SubtitleStyleEdit.SetTextColor(argb: 0xFFFF_FF00)).textColor, 0xFFFF_FF00)
-        XCTAssertEqual(try applied(SubtitleStyleEdit.SetSize(sp: 24)).fontSizeSp, 24)
-        XCTAssertEqual(try applied(SubtitleStyleEdit.SetSize(sp: 60)).fontSizeSp, 40, "a list size is clamped to 12…40")
-        XCTAssertEqual(try applied(SubtitleStyleEdit.SetOpacityMark(k: 1)).backgroundColor, 0x1A11_1827, "10 % keeps the tint")
-        XCTAssertEqual(try applied(SubtitleStyleEdit.SetOpacityMark(k: 5)).backgroundColor, 0x8011_1827, "50 % is the old Semi alpha")
-        XCTAssertEqual(try applied(SubtitleStyleEdit.SetOpacityMark(k: 10)).backgroundColor, 0xFF11_1827, "100 % is the old Solid alpha")
-        XCTAssertTrue(try applied(SubtitleStyleEdit.SetBold(enabled: true)).bold)
-        XCTAssertFalse(try applied(SubtitleStyleEdit.SetOutline(enabled: false)).outlineEnabled)
-        XCTAssertTrue(try applied(SubtitleStyleEdit.SetStripSdh(enabled: true)).stripSdh)
-        let sized = try applied(SubtitleStyleEdit.SetSize(sp: 24))
-        XCTAssertEqual(sized.backgroundColor, base.backgroundColor)
-        XCTAssertEqual(sized.textColor, base.textColor)
-        XCTAssertEqual(sized.outlineEnabled, base.outlineEnabled)
-        XCTAssertEqual(sized.bottomOffset, base.bottomOffset)
+    }
+
+    /// A Settings edit that changes nothing writes nothing: a size or mark that is already stored, the
+    /// colour already stored (signed or unsigned), a toggle already in that state.
+    func testSettingsEditsThatChangeNothingWriteNothing() {
+        let base = SubtitleStyleState(textColor: 0xFFFF_FFFF, backgroundColor: 0x8000_0000, outlineColor: 0xFF00_0000,
+                                      outlineEnabled: true, outlineWidth: 2, bold: true, fontSizeSp: 40,
+                                      bottomOffset: 20, stripSdh: true, useForcedSubtitles: false,
+                                      showOnlyPreferredLanguages: false)
+        let noOps: [(String, SubtitleStyleEdit)] = [
+            ("same size", SubtitleStyleEdit.SetSize(sp: 40)),
+            ("size above the band, already at the top", SubtitleStyleEdit.SetSize(sp: 60)),
+            ("size +, at the top", SubtitleStyleEdit.SizeStep(delta: 1)),
+            ("same mark", SubtitleStyleEdit.SetOpacityMark(k: 5)),
+            ("same colour", SubtitleStyleEdit.SetTextColor(argb: 0xFFFF_FFFF)),
+            ("same colour, signed", SubtitleStyleEdit.SetTextColor(argb: -1)),
+            ("bold already on", SubtitleStyleEdit.SetBold(enabled: true)),
+            ("outline already on", SubtitleStyleEdit.SetOutline(enabled: true)),
+            ("strip SDH already on", SubtitleStyleEdit.SetStripSdh(enabled: true)),
+        ]
+        for (name, edit) in noOps {
+            XCTAssertEqual(writes(edit, from: base).count, 0, name)
+        }
     }
 
     // MARK: - Through the real repository (spec 8.2)
