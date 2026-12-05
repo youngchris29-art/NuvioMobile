@@ -755,23 +755,32 @@ struct PlayerTrack: Identifiable, Equatable {
     /// `AetherTrack.codec`), on SUBTITLE rows only; "" on audio rows, on the Off row, and while the
     /// engine has not named it. Read by `MPVSubtitleKind`; no label reads it.
     ///
-    /// Part of the synthesized equality on purpose: today's labels already end in " (codec)" whenever
-    /// the codec is non-empty, so on every subtitle row a codec change is already a label change and
-    /// the walks' `!=` publish decisions are the same as before this field. A `var` with a default so
-    /// the memberwise initialiser keeps today's three-argument form for every other row.
+    /// Part of the synthesized equality on purpose: a codec change publishes new rows through the
+    /// walks' `!=` checks (W5's kind comparison relies on a late codec publishing once W4 drops
+    /// " (codec)" from subtitle labels). With today's labels that coincides with a label change, except
+    /// when the title itself ends in the codec suffix (title "English (ass)" with no codec, then title
+    /// "English" with codec "ass": equal labels, one extra publish of rows with equal id, label and
+    /// selection, which every consumer handles idempotently). A `var` with a default so the memberwise
+    /// initialiser keeps today's three-argument form for every other row.
     var codec: String = ""
 }
 
-/// The mpv track walk's row label, pure so its exact output is pinned by tests (spec S5 8.2, the audio
-/// label test): "lang · title (codec)", each part trimmed by the caller and dropped when empty, "Track n"
+/// The mpv track walk's row label and codec from the RAW `track-list/<i>/lang`, `title` and `codec`
+/// reads, pure so its exact output is pinned by tests (spec S5 8.2, the audio label test). Each input
+/// is nil-coalesced to "" and trimmed of spaces and tabs (`.whitespaces`), exactly as the walk's
+/// `trackLabel` did before W3. The label is "lang · title (codec)", empty parts dropped, "Track n"
 /// when neither lang nor title names the track, " (codec)" only for a non-empty codec. Audio and
-/// subtitle rows both use it today; W4 moves only subtitle rows to their own label.
+/// subtitle rows both use the label today; the trimmed codec goes on subtitle rows only. W4 moves only
+/// subtitle rows to their own label.
 enum MPVTrackRows {
-    static func label(lang: String, title: String, codec: String, fallbackId: Int) -> String {
+    static func row(lang: String?, title: String?, codec: String?, fallbackId: Int) -> (label: String, codec: String) {
+        let lang = (lang ?? "").trimmingCharacters(in: .whitespaces)
+        let title = (title ?? "").trimmingCharacters(in: .whitespaces)
+        let codec = (codec ?? "").trimmingCharacters(in: .whitespaces)
         let parts = [lang, title].filter { !$0.isEmpty }
         var label = parts.isEmpty ? String(localized: "Track \(fallbackId)") : parts.joined(separator: " \u{00B7} ")
         if !codec.isEmpty { label += " (\(codec))" }
-        return label
+        return (label, codec)
     }
 }
 

@@ -1288,10 +1288,12 @@ final class MPVTVPlayerViewController: UIViewController {
             guard type == "audio" || type == "sub" else { continue }
             let id = getInt("track-list/\(i)/id")
             let selected = getFlag("track-list/\(i)/selected")
-            // Spec S5 W3: the codec is read once and feeds both the label (unchanged) and, on
-            // subtitle rows only, `PlayerTrack.codec`.
-            let codec = (getString("track-list/\(i)/codec") ?? "").trimmingCharacters(in: .whitespaces)
-            let label = trackLabel(index: i, fallbackId: id, codec: codec)
+            // Spec S5 W3: one pure seam turns the raw reads into the label (unchanged) and the
+            // trimmed codec, which goes on subtitle rows only (`PlayerTrack.codec`).
+            let (label, codec) = MPVTrackRows.row(lang: getString("track-list/\(i)/lang"),
+                                                  title: getString("track-list/\(i)/title"),
+                                                  codec: getString("track-list/\(i)/codec"),
+                                                  fallbackId: id)
             let info = TrackInfo(
                 id: id,
                 lang: getString("track-list/\(i)/lang") ?? "",
@@ -1568,13 +1570,6 @@ final class MPVTVPlayerViewController: UIViewController {
         case .done:
             didAutoSelectSubtitles = true
         }
-    }
-
-    /// `codec` is the walk's trimmed read of `track-list/<index>/codec` (read once per row).
-    private func trackLabel(index: Int, fallbackId: Int, codec: String) -> String {
-        let lang = (getString("track-list/\(index)/lang") ?? "").trimmingCharacters(in: .whitespaces)
-        let title = (getString("track-list/\(index)/title") ?? "").trimmingCharacters(in: .whitespaces)
-        return MPVTrackRows.label(lang: lang, title: title, codec: codec, fallbackId: fallbackId)
     }
 
     private func selectAudio(_ id: Int) {
