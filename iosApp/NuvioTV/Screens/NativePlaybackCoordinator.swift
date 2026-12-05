@@ -268,7 +268,7 @@ final class NativePlaybackCoordinator: ObservableObject {
         },
         applyToCurrentItem: { [weak self] input in
             guard let self, let item = self.playerItem else { return }
-            item.textStyleRules = NativeSubtitleStyle.rules(input)
+            NativeSubtitleStyleFollower.setRules(input, on: item)
             print(NativeSubtitleStyle.logLine(input) + " (live)")
         }
     )
@@ -1045,7 +1045,7 @@ final class NativePlaybackCoordinator: ObservableObject {
         // would otherwise race minutes past the ~realtime remux frontier and block on segments that
         // don't exist yet, tripping CFNetwork's request timeout.
         item.preferredForwardBufferDuration = 24
-        item.textStyleRules = NativeSubtitleStyle.rules(subtitleStyleInput)
+        styleFollower.decorate(item)
         item.externalMetadata = metadataTextItems + (artworkMetadata.map { [$0] } ?? [])
         // Device oracle (re-pass 2026-11-01: the system Info pill showed no genres): which items
         // the system got, and whether the launch path had genres at all.

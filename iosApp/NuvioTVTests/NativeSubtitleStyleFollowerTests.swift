@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreMedia
 import XCTest
 import SharedCore
 @testable import NuvioTV
@@ -53,15 +55,16 @@ final class NativeSubtitleStyleFollowerTests: XCTestCase {
     /// the repository when it runs and finds nothing new.
     func testAnOlderCallbackAfterANewerAdoptLeavesTheNewerValue() {
         let follower = makeFollower()
-        published = style(sp: 18)
-        follower.adoptLatest()
+        // 20 sp, not 18: the default snapshot is 18 sp, so adopting 18 would apply nothing.
+        published = style(sp: 20)
+        XCTAssertTrue(follower.adoptLatest())
         let generation = follower.generation
-        // The watcher emitted 20 (callback queued), then 26 was published and adopted directly.
+        // The watcher emitted 22 (callback queued), then 26 was published and adopted directly.
         published = style(sp: 26)
         XCTAssertTrue(follower.adoptLatest())
         XCTAssertFalse(follower.deliver(generation: generation), "the queued callback finds no change")
         XCTAssertEqual(follower.snapshot.fontSizeSp, 26)
-        XCTAssertEqual(applied.map(\.fontSizeSp), [18, 26])
+        XCTAssertEqual(applied.map(\.fontSizeSp), [20, 26])
     }
 
     /// Callbacks in any order converge on the latest published value.
@@ -86,18 +89,54 @@ final class NativeSubtitleStyleFollowerTests: XCTestCase {
         XCTAssertTrue(applied.isEmpty)
     }
 
-    /// A rebuild or retry item is decorated from the snapshot, which holds the latest adopted value,
-    /// including a finer background alpha and an off-menu size.
-    func testDecorationReadsTheLatestSnapshot() {
+    /// The default snapshot equals the shared default style, so tests that need a first apply start
+    /// from a different value (review r1 P2-1).
+    func testTheDefaultSnapshotIsTheDefaultStyle() {
+        XCTAssertEqual(NativeSubtitleStyle.input(from: SubtitleStyleState.companion.DEFAULT), .default)
         let follower = makeFollower()
-        published = style(sp: 18)
-        follower.adoptLatest()
+        published = SubtitleStyleState.companion.DEFAULT
+        XCTAssertFalse(follower.adoptLatest(), "adopting the default style changes nothing")
+        XCTAssertTrue(applied.isEmpty)
+    }
+
+    /// A rebuild or retry item goes through the coordinator's decoration step (`decorate(_:)`, which
+    /// `NativePlaybackCoordinator.decorate` calls for every item it creates) and gets the latest
+    /// adopted style, including a finer background alpha and an off-menu size; an item decorated
+    /// before the change keeps what it was given.
+    func testDecorationOfANewItemUsesTheLatestAdoptedStyle() throws {
+        let follower = makeFollower()
+        published = style(sp: 22)
+        XCTAssertTrue(follower.adoptLatest())
+        let before = AVPlayerItem(url: URL(string: "http://127.0.0.1:9/before.m3u8")!)
+        follower.decorate(before)
+
         published = style(sp: 37, background: 0x4D00_0000)
-        follower.deliver(generation: follower.generation)
-        let expected = NativeSubtitleStyle.input(from: style(sp: 37, background: 0x4D00_0000))
-        XCTAssertEqual(follower.snapshot, expected)
-        XCTAssertEqual(NativeSubtitleStyle.logLine(follower.snapshot),
-                       "[Subs] style rule fg=#FFFFFFFF bg=#4D000000 edge=uniform bold=0 size=206%")
-        XCTAssertEqual(NativeSubtitleStyle.rules(follower.snapshot).count, 1)
+        XCTAssertTrue(follower.deliver(generation: follower.generation))
+        let rebuilt = AVPlayerItem(url: URL(string: "http://127.0.0.1:9/rebuilt.m3u8")!)
+        follower.decorate(rebuilt)
+
+        let rebuiltAttributes = try XCTUnwrap(rebuilt.textStyleRules?.first?.textMarkupAttributes)
+        XCTAssertEqual(rebuilt.textStyleRules?.count, 1)
+        XCTAssertEqual(rebuiltAttributes[kCMTextMarkupAttribute_RelativeFontSize as String] as? Double, 206)
+        let box = try XCTUnwrap(rebuiltAttributes[kCMTextMarkupAttribute_CharacterBackgroundColorARGB as String] as? [Double])
+        XCTAssertEqual(box[0], 77.0 / 255.0, accuracy: 0.0001, "30 % box")
+
+        let beforeAttributes = try XCTUnwrap(before.textStyleRules?.first?.textMarkupAttributes)
+        XCTAssertEqual(beforeAttributes[kCMTextMarkupAttribute_RelativeFontSize as String] as? Double, 122)
+        XCTAssertNil(beforeAttributes[kCMTextMarkupAttribute_CharacterBackgroundColorARGB as String])
+    }
+
+    /// The live apply and decoration set the same rules for the same style.
+    func testLiveApplyAndDecorationAgree() throws {
+        let follower = makeFollower()
+        published = style(sp: 30, background: 0x8000_0000)
+        follower.adoptLatest()
+        let decorated = AVPlayerItem(url: URL(string: "http://127.0.0.1:9/a.m3u8")!)
+        follower.decorate(decorated)
+        let live = AVPlayerItem(url: URL(string: "http://127.0.0.1:9/b.m3u8")!)
+        NativeSubtitleStyleFollower.setRules(try XCTUnwrap(applied.last), on: live)
+        let a = try XCTUnwrap(decorated.textStyleRules?.first?.textMarkupAttributes)
+        let b = try XCTUnwrap(live.textStyleRules?.first?.textMarkupAttributes)
+        XCTAssertEqual(NSDictionary(dictionary: a), NSDictionary(dictionary: b))
     }
 }

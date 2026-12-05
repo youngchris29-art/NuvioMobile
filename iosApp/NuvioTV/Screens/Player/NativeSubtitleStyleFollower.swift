@@ -1,10 +1,11 @@
+import AVFoundation
 import SharedCore
 
 /// Spec S5 3.2 (S5-H): the Apple player's one subtitle style snapshot and its live apply, owned by
 /// `NativePlaybackCoordinator` and split out as the coordinator's test seam
 /// (`NativeSubtitleStyleFollowerTests`).
 ///
-/// - `snapshot` is what item decoration reads (`decorate`), so a retry or rebuild item gets the latest
+/// - `snapshot` is what item decoration reads (`decorate(_:)`), so a retry or rebuild item gets the latest
 ///   value; `adoptLatest()` is the only writer.
 /// - `adoptLatest()` reads the repository's published style WHEN IT RUNS (never a value carried by a
 ///   callback), returns if it maps to the snapshot, else stores it and applies it to the current item.
@@ -49,6 +50,18 @@ final class NativeSubtitleStyleFollower {
     func deliver(generation callbackGeneration: Int) -> Bool {
         guard !isStopped, callbackGeneration == generation else { return false }
         return adoptLatest()
+    }
+
+    /// Item decoration's style step (`NativePlaybackCoordinator.decorate`, for the first item, a retry
+    /// and a B17 rebuild): the item gets the CURRENT snapshot's rules.
+    func decorate(_ item: AVPlayerItem) {
+        Self.setRules(snapshot, on: item)
+    }
+
+    /// The one place an item's `textStyleRules` are set from a style, shared by decoration and the
+    /// live apply.
+    static func setRules(_ input: NativeSubtitleStyle.Input, on item: AVPlayerItem) {
+        item.textStyleRules = NativeSubtitleStyle.rules(input)
     }
 
     /// The end of the session: queued callbacks become no-ops.
