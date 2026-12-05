@@ -712,6 +712,16 @@ struct ReclaimsFocusAfterPop: ViewModifier {
 /// the transition took the first claim, so focus arrived through the re-claim, which then scrolled
 /// the end-clamped list a second time under it; review r1 P3-1 dropped that second scroll. Not yet
 /// re-checked: the device pass settles whether the jump is gone.
+///
+/// S5 W3 B1 fix round 1 (sim, 2026-12-05): a `scrollTo` issued as the page appears falls short in
+/// a lazy `List` (the rows below have estimated heights): with 222 % checked in the 29-row Size
+/// list, the `.bottom` scroll stopped about six rows early, the checked row was never on screen
+/// and focus landed on 139 %; 217 % landed on 133 %. A middle row centred a few rows short but
+/// stayed on screen, so it worked. The page now repeats the scroll, before any focus lands, until
+/// the checked row is laid out inside the list's visible bounds (`SettingsListPickerLanding`, at
+/// most `maxScrolls`), and only then claims focus. Every pushed list shares the page (Audio,
+/// Subtitles and both fallback languages, Metadata Language, Size, Background), so a checked row
+/// in the last half-screen of any of them had the same defect.
 struct SettingsListPickerPage: View {
     let title: String
     let selection: Binding<String>
@@ -723,6 +733,8 @@ struct SettingsListPickerPage: View {
     /// Whether the checked row's cell is realized (between its `onAppear` and `onDisappear`); only
     /// that one row writes it, so the page body is not re-evaluated as other rows scroll by.
     @State private var checkedRowOnScreen = false
+    /// Whether the checked row is laid out inside the list's visible bounds (not only realized).
+    @State private var checkedRowVisible = false
 
     /// About half a screen of rows (a kit row is ~93 pt of a 1080 pt screen).
     private static let edgeRows = 6
@@ -761,7 +773,19 @@ struct SettingsListPickerPage: View {
                     .focused($focused, equals: option)
                     .id(option)
                     .onAppear { if isChecked { checkedRowOnScreen = true } }
-                    .onDisappear { if isChecked { checkedRowOnScreen = false } }
+                    .onDisappear {
+                        if isChecked {
+                            checkedRowOnScreen = false
+                            checkedRowVisible = false
+                        }
+                    }
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        guard isChecked, let visible = proxy.bounds(of: .scrollView) else { return false }
+                        return SettingsListPickerLanding.isVisible(row: CGRect(origin: .zero, size: proxy.size),
+                                                                   in: visible)
+                    } action: { visible in
+                        if isChecked { checkedRowVisible = visible }
+                    }
                 }
             }
             .defaultFocus($focused, selection.wrappedValue, priority: .userInitiated)
@@ -781,8 +805,7 @@ struct SettingsListPickerPage: View {
     /// no longer realized.
     private func claimCheckedRow(_ proxy: ScrollViewProxy) {
         let current = selection.wrappedValue
-        scrollIntoView(current, proxy)
-        DispatchQueue.main.async { focused = current }
+        land(current, proxy, scrollsDone: 0)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
             // Re-claim only when focus sits on ANOTHER row of this page (the push transition's
             // pick). Nil means focus has left the page (Menu or Select inside the window, the page
@@ -797,12 +820,54 @@ struct SettingsListPickerPage: View {
         }
     }
 
+    /// Scrolls until the checked row is visible (`SettingsListPickerLanding`), then focuses it. Each
+    /// scroll waits one short beat so the list lays the newly realized rows out before the check.
+    private func land(_ value: String, _ proxy: ScrollViewProxy, scrollsDone: Int) {
+        let needsScroll = placement(of: value) != .top
+        switch SettingsListPickerLanding.next(needsScroll: needsScroll, checkedVisible: checkedRowVisible,
+                                              scrollsDone: scrollsDone) {
+        case .scroll:
+            scrollIntoView(value, proxy)
+            DispatchQueue.main.asyncAfter(deadline: .now() + SettingsListPickerLanding.beat) {
+                land(value, proxy, scrollsDone: scrollsDone + 1)
+            }
+        case .focus:
+            focused = value
+        }
+    }
+
     private func scrollIntoView(_ value: String, _ proxy: ScrollViewProxy) {
         switch placement(of: value) {
         case .top: break
         case .middle: proxy.scrollTo(value, anchor: .center)
         case .end: proxy.scrollTo(value, anchor: .bottom)
         }
+    }
+}
+
+/// The pushed list page's landing decision (`SettingsListPickerPage`), pure so
+/// `SettingsListPickerLandingTests` pins it: scroll (again) while the checked row is not visible,
+/// at least once for a row outside the first half-screen, never more than `maxScrolls` times; then
+/// focus.
+enum SettingsListPickerLanding {
+    enum Action: Equatable { case scroll, focus }
+
+    /// A lazy `List` can need a few passes before its estimated row heights settle (sim: one pass
+    /// fell six rows short at the end of 29 rows, the second landed).
+    static let maxScrolls = 4
+    /// The wait between a scroll and the next check.
+    static let beat: TimeInterval = 0.06
+
+    static func next(needsScroll: Bool, checkedVisible: Bool, scrollsDone: Int) -> Action {
+        if scrollsDone >= maxScrolls { return .focus }
+        if scrollsDone == 0 { return needsScroll ? .scroll : .focus }
+        return checkedVisible ? .focus : .scroll
+    }
+
+    /// The row (in its own coordinates) is wholly inside the scroll view's visible bounds (in the
+    /// row's coordinates), half a point of slack.
+    static func isVisible(row: CGRect, in visible: CGRect) -> Bool {
+        visible.insetBy(dx: -0.5, dy: -0.5).contains(row)
     }
 }
 

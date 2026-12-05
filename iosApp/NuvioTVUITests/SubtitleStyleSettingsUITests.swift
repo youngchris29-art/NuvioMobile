@@ -154,6 +154,34 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
         return CGSize(width: parts[0], height: parts[1])
     }
 
+    /// S5 W3 B1 fix round 1: with 222 % checked the pushed list opened focused on 139 % (the first
+    /// scroll of a lazy `List` fell short and the checked row was never on screen). The list must
+    /// open on the checked row at the far end (222 %, the last of 29 rows) and in the middle (150 %).
+    /// The size is given as a launch argument (argument domain, read by the app's own settings read),
+    /// so the leg opens the list and writes nothing: the fixture's stored size is left as it was. The
+    /// other 27 values were checked once the same way (batch research folder, `s5-b1-fix1-diag`).
+    func testSizeListOpensOnTheFarAndMiddleValues() throws {
+        for (sp, label) in [(40, "222%"), (27, "150%")] {
+            let app = XCUIApplication()
+            app.launchArguments += ["-home_layout", "classic", "-subtitle_font_size_sp_1", String(sp)]
+            app.launch()
+            let chris = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Chris")).firstMatch
+            XCTAssertTrue(chris.waitForExistence(timeout: 90), "the profile picker never appeared")
+            DetailEntryRoute.selectChrisTile(self, app, timeout: 5)
+            pause(8)
+            try openSubtitlesPane(app)
+            let walk = walkToExplainerRow(app, title: Self.rowTitle)
+            XCTAssertTrue(walk.reached, "never reached the Size row — rows seen: \(walk.rows)")
+            XCTAssertTrue(rowValue(app).hasPrefix(label), "the Size row reads '\(rowValue(app))' for \(sp) sp")
+            try selectIfFocused(app, "size_row_\(sp)") { explainerTitle(app) == Self.rowTitle }
+            XCTAssertTrue(waitForFocusedLabel(app, timeout: 3) { $0.hasPrefix(label) },
+                          "the Size list must open focused on \(label), focused: \(focusedLabels(app))")
+            shot(app, "size_list_opened_\(sp)")
+            app.terminate()
+        }
+    }
+
+
     // MARK: - Launch and navigation
 
     private func launch() -> XCUIApplication {
