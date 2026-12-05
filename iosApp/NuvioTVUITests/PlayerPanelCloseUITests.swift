@@ -6,8 +6,9 @@ import XCTest
 /// the surface left on screen, so every later Menu was swallowed and the player could not be left.
 /// In both legs the popover or shelf must be gone within 2 s, the player must still be on screen
 /// (Menu inside an overlay never exits), and the Menu ladder (bar hides, then exit) must still work
-/// afterwards. Skipped unless `PLAYER_BAR_PROBE=1` and `PLAYER_SMOKE_URL` are in the environment
-/// (pass them as `TEST_RUNNER_*`).
+/// afterwards. Spec S5 3.1 adds the Subtitles sub-views: inside the Style view or Sync Line, Menu backs
+/// out one level first. Skipped unless `PLAYER_BAR_PROBE=1` and `PLAYER_SMOKE_URL` are in the
+/// environment (pass them as `TEST_RUNNER_*`); the Sync Line leg also needs `PLAYER_SMOKE_SUB_URL`.
 final class PlayerPanelCloseUITests: XCTestCase {
     private let remote = XCUIRemote.shared
 
@@ -84,5 +85,71 @@ final class PlayerPanelCloseUITests: XCTestCase {
         let shelf = app.descendants(matching: .any)["player.shelf.info"]
         _ = shelf.waitForExistence(timeout: 0.5)
         assertClosesThenExits(app, overlay: shelf, "menu-during-shelf-present")
+    }
+
+    // MARK: Subtitles sub-views (spec S5 3.1): Menu backs out one level
+
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    /// The Style view: the first Menu returns to the track list with the popover still open, the next
+    /// closes the popover, and the Menu ladder still exits afterwards.
+    func testMenuBacksOutOfTheStyleViewOneLevel() throws {
+        let app = try launch()
+        Thread.sleep(forTimeInterval: 4)
+        let popover = PlayerChrome.openDisc(app, "subtitles")
+        let row = element(app, "player.panel.subtitleStyle")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "no Subtitle Style row")
+        XCTAssertTrue(PlayerChrome.focusWalk(app, to: row), "focus never reached the Subtitle Style row")
+        remote.press(.select)
+        let styleView = element(app, "player.panel.style.back")
+        XCTAssertTrue(styleView.waitForExistence(timeout: 5), "the Style view did not open")
+        Thread.sleep(forTimeInterval: 0.8)
+
+        remote.press(.menu)
+        XCTAssertTrue(waitGone(styleView, timeout: 2), "Menu did not back out of the Style view")
+        XCTAssertTrue(popover.exists, "Menu in the Style view closed the whole popover")
+        XCTAssertTrue(row.waitForExistence(timeout: 2), "the track list did not come back")
+        Thread.sleep(forTimeInterval: 1.0)
+        XCTAssertTrue(app.otherElements["player.mpv"].exists, "Menu in the Style view left the player")
+
+        remote.press(.menu)
+        assertClosesThenExits(app, overlay: popover, "style-view-one-level")
+    }
+
+    /// Sync Line: the first Menu cancels the cue list back to the track list (the delay unchanged) with
+    /// the popover still open, the next closes the popover. Needs `PLAYER_SMOKE_SUB_URL` (an external
+    /// SRT: Sync Line is offered only for one).
+    func testMenuBacksOutOfSyncLineOneLevel() throws {
+        let sub = try XCTUnwrap(ProcessInfo.processInfo.environment["PLAYER_SMOKE_SUB_URL"], "PLAYER_SMOKE_SUB_URL not set")
+        let app = try launch(extra: ["-debug.mpvSmokeSubtitleURL", sub])
+        Thread.sleep(forTimeInterval: 4)
+        let popover = PlayerChrome.openDisc(app, "subtitles")
+        let smoke = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Smoke EN'")).firstMatch
+        XCTAssertTrue(smoke.waitForExistence(timeout: 20), "no Smoke EN subtitle row")
+        XCTAssertTrue(PlayerChrome.focusWalk(app, to: smoke), "focus never reached the Smoke EN row")
+        remote.press(.select)
+        Thread.sleep(forTimeInterval: 2)
+        let syncLine = element(app, "player.panel.syncLine")
+        XCTAssertTrue(syncLine.waitForExistence(timeout: 10), "no Sync Line row with an external subtitle selected")
+        let delay = element(app, "player.panel.subtitleDelay.value")
+        let delayBefore = delay.label
+        XCTAssertTrue(PlayerChrome.focusWalk(app, to: syncLine), "focus never reached the Sync Line button")
+        remote.press(.select)
+        let cue0 = element(app, "player.panel.syncLine.cue.0")
+        XCTAssertTrue(cue0.waitForExistence(timeout: 12), "the cue list never appeared")
+        Thread.sleep(forTimeInterval: 1.0)
+
+        remote.press(.menu)
+        XCTAssertTrue(waitGone(cue0, timeout: 2), "Menu did not back out of Sync Line")
+        XCTAssertTrue(popover.exists, "Menu in Sync Line closed the whole popover")
+        XCTAssertTrue(syncLine.waitForExistence(timeout: 3), "the track list did not come back")
+        XCTAssertEqual(delay.label, delayBefore, "backing out of Sync Line changed the delay")
+        Thread.sleep(forTimeInterval: 1.0)
+        XCTAssertTrue(app.otherElements["player.mpv"].exists, "Menu in Sync Line left the player")
+
+        remote.press(.menu)
+        assertClosesThenExits(app, overlay: popover, "sync-line-one-level")
     }
 }

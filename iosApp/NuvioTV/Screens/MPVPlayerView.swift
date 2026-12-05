@@ -4807,6 +4807,12 @@ struct MPVPlayerScreen: View {
                 onOpenTitle: onOpenTitle
             )
         }
+        // Spec S5 3.1: the post-play cover ends the Subtitles sub-view (the Style view's chrome fade and,
+        // on Aether, its sample line), whether or not UIKit sends the engine controller
+        // `viewWillDisappear` for the cover.
+        .onChange(of: state.isEnded) { _, ended in
+            if ended { panelModel.closeSubtitlesSubview() }
+        }
         .onChange(of: upNext.episodes.isEmpty) { _, _ in
             // BUG-229: a launch with no episode list gains the Episodes pill once the engine's
             // own fetch lands.

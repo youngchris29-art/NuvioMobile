@@ -99,9 +99,23 @@ private struct SubtitleAppearanceControls: View {
     let onBold: (Bool) -> Void
     let onOutline: (Bool) -> Void
     let onStripSdh: (Bool) -> Void
+    #if DEBUG
+    /// Spec S5 G4: laid-out sizes for `debug_subtitlePreviewProbe` (never accessibility frames).
+    @State private var probeRowWidth: CGFloat = 0
+    @State private var probeBox: CGSize = .zero
+    @State private var probeLine: CGSize = .zero
+    @State private var probeOneLine: CGSize = .zero
+    #endif
 
     var body: some View {
+        // The preview's list row: full width, the frame leading (the row's own alignment), so the row's
+        // content width can be measured for G4 without moving the preview.
         preview
+            .frame(maxWidth: .infinity, alignment: .leading)
+            #if DEBUG
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { probeRowWidth = $0 }
+            .overlay(alignment: .topLeading) { previewProbe }
+            #endif
 
         controlRow(String(localized: "Text Color")) {
             ForEach(SubtitleTextColorSwatch.all) { swatch in
@@ -168,14 +182,43 @@ private struct SubtitleAppearanceControls: View {
                 startPoint: .top, endPoint: .bottom
             )
             SubtitleStylePreviewLayout.sampleLine(style: resolved)
+                #if DEBUG
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { probeLine = $0 }
+                // The same line unwrapped (its ideal one-line size), hidden: a background never
+                // changes the layout.
+                .background {
+                    SubtitleStylePreviewLayout.sampleLine(style: resolved)
+                        .fixedSize()
+                        .hidden()
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { probeOneLine = $0 }
+                }
+                #endif
                 .padding(.horizontal, SubtitleStylePreviewLayout.horizontalInset)
                 .padding(.bottom, resolved.bottomPadding)
         }
         .frame(width: SubtitleStylePreviewLayout.size.width, height: SubtitleStylePreviewLayout.size.height)
+        #if DEBUG
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { probeBox = $0 }
+        #endif
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card))
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("subtitle_style_preview")
     }
+
+    #if DEBUG
+    /// `row=` the list row's content width, `box=` the preview frame, `line=` the sample line as laid
+    /// out, `one=` the same line unwrapped, `sp=` the stored size. One line ⇔ `line` height equals
+    /// `one` height.
+    private var previewProbe: some View {
+        func size(_ s: CGSize) -> String { String(format: "%.1f,%.1f", s.width, s.height) }
+        return Text(verbatim: "row=\(String(format: "%.1f", probeRowWidth)) box=\(size(probeBox)) "
+                    + "line=\(size(probeLine)) one=\(size(probeOneLine)) sp=\(style.fontSizeSp)")
+            .font(.system(size: 8))
+            .opacity(0.011)
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("debug_subtitlePreviewProbe")
+    }
+    #endif
 
     @ViewBuilder
     private func controlRow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

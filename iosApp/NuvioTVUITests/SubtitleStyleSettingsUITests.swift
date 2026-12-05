@@ -66,6 +66,94 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
         shot(app, "ss5_restored")
     }
 
+    /// Spec S5 G4: the preview's 16:9 box (laid out) is no wider than the list row's content width, and
+    /// at 222 % the sample line stays on one line (its laid-out height equals its unwrapped one-line
+    /// height and its width fits the box's inner width). Read from `debug_subtitlePreviewProbe`; the
+    /// size is set to 222 % through the Size list and put back.
+    func testPreviewFitsTheRowAndTheLargestSizeStaysOnOneLine() throws {
+        let app = launch()
+        try openSubtitlesPane(app)
+        let probe = app.descendants(matching: .any)["debug_subtitlePreviewProbe"]
+        XCTAssertTrue(probe.waitForExistence(timeout: 5), "no preview probe in the Subtitles & Audio pane")
+        XCTAssertTrue(waitFor(timeout: 3) { (Double(previewProbe(app)["row"] ?? "") ?? 0) > 0 }, "the probe has no row width: \(probe.label)")
+        let first = previewProbe(app)
+        let row = Double(first["row"] ?? "") ?? 0
+        let box = size(first["box"])
+        print("[StyleGeom] G4 row=\(row) box=\(box) line=\(first["line"] ?? "-") one=\(first["one"] ?? "-") sp=\(first["sp"] ?? "-")")
+        XCTAssertEqual(box.width, 640, accuracy: 0.5, "the preview box is not 640 wide: \(probe.label)")
+        XCTAssertEqual(box.height, 360, accuracy: 0.5, "the preview box is not 360 tall: \(probe.label)")
+        XCTAssertLessThanOrEqual(box.width, row, "G4: the preview box is wider than the list row's content width")
+
+        let walk = walkToExplainerRow(app, title: Self.rowTitle)
+        XCTAssertTrue(walk.reached, "never reached the Size row — rows seen: \(walk.rows)")
+        let before = rowValue(app)
+        XCTAssertFalse(before.isEmpty, "the Size row shows no value — \(rowDump(app))")
+        if before != Self.largestLabel {
+            try selectIfFocused(app, "size_row_g4") { explainerTitle(app) == Self.rowTitle }
+            XCTAssertTrue(waitForFocusedLabel(app, timeout: 3) { $0 == before }, "the Size list did not open on '\(before)'")
+            for _ in 0..<30 where !focusedLabels(app).contains(Self.largestLabel) {
+                remote.press(.down)
+                pause(0.35)
+            }
+            try selectIfFocused(app, "size_largest") { focusedLabels(app).contains(Self.largestLabel) }
+            pause(1.5)
+            XCTAssertTrue(waitForRowValue(app, timeout: 3) { $0 == Self.largestLabel }, "the row reads '\(rowValue(app))' after picking 222%")
+        }
+        XCTAssertTrue(waitFor(timeout: 3) { previewProbe(app)["sp"] == "40" }, "the preview is not at 40 sp: \(probe.label)")
+        pause(0.5)
+        let largest = previewProbe(app)
+        let line = size(largest["line"])
+        let one = size(largest["one"])
+        print("[StyleGeom] G4 at 222%: row=\(largest["row"] ?? "-") box=\(largest["box"] ?? "-") line=\(line) one=\(one)")
+        shot(app, "g4_preview_222")
+        XCTAssertGreaterThan(one.height, 0, "no one-line measurement: \(probe.label)")
+        XCTAssertEqual(line.height, one.height, accuracy: 1, "G4: the sample line wraps at 222 % (laid out \(line), one line \(one))")
+        XCTAssertLessThanOrEqual(one.width, 640 - 2 * 16, "G4: the sample line at 222 % is wider than the preview's inner width")
+
+        // Put the original size back.
+        if before != Self.largestLabel {
+            XCTAssertTrue(waitFor(timeout: 3) { explainerTitle(app) == Self.rowTitle },
+                          "focus did not come back to the Size row, explainer: '\(explainerTitle(app))'")
+            try selectIfFocused(app, "size_row_restore") { explainerTitle(app) == Self.rowTitle }
+            pause(1.0)
+            // Walk toward the original by its percentage (the list's opening focus is the other leg's
+            // subject; this one only needs the size back).
+            let goal = percent(before) ?? 100
+            for _ in 0..<40 where !focusedLabels(app).contains(before) {
+                guard let here = focusedLabels(app).compactMap(percent).first else { remote.press(.up); pause(0.35); continue }
+                remote.press(here > goal ? .up : .down)
+                pause(0.35)
+            }
+            try selectIfFocused(app, "size_restore") { focusedLabels(app).contains(before) }
+            pause(1.5)
+            XCTAssertTrue(waitForRowValue(app, timeout: 3) { $0 == before }, "restoring '\(before)' failed, the row reads '\(rowValue(app))'")
+        }
+    }
+
+    /// "139%" or "100% · Medium" → 139 / 100.
+    private func percent(_ label: String) -> Int? {
+        guard let head = label.split(separator: "%").first, label.contains("%") else { return nil }
+        return Int(head.trimmingCharacters(in: .whitespaces))
+    }
+
+    private func previewProbe(_ app: XCUIApplication) -> [String: String] {
+        let el = app.descendants(matching: .any)["debug_subtitlePreviewProbe"]
+        guard el.exists else { return [:] }
+        var out: [String: String] = [:]
+        for part in el.label.split(separator: " ") {
+            let kv = part.split(separator: "=", maxSplits: 1).map(String.init)
+            if kv.count == 2 { out[kv[0]] = kv[1] }
+        }
+        return out
+    }
+
+    /// "w,h" → CGSize.
+    private func size(_ text: String?) -> CGSize {
+        let parts = text?.split(separator: ",").compactMap { Double($0) } ?? []
+        guard parts.count == 2 else { return .zero }
+        return CGSize(width: parts[0], height: parts[1])
+    }
+
     // MARK: - Launch and navigation
 
     private func launch() -> XCUIApplication {
