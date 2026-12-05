@@ -323,6 +323,59 @@ final class SubtitleStyleUITests: XCTestCase {
         shot("mpv_style_move_inside_default")
     }
 
+    /// The identifier of the focused Subtitles popover control (`player.panel.*`), or nil.
+    private func focusedPanelControl(_ app: XCUIApplication) -> String? {
+        guard let root = try? app.snapshot() else { return nil }
+        var found: String?
+        func walk(_ node: XCUIElementSnapshot) {
+            if found == nil, node.hasFocus, node.identifier.hasPrefix("player.panel.") { found = node.identifier }
+            node.children.forEach(walk)
+        }
+        walk(root)
+        return found
+    }
+
+    /// Review r3 P2-1: Menu out of the Style view, then a move inside the tab's return window, keeps
+    /// the focus where the user put it (the return to the Subtitle Style row stands down). The tab
+    /// is the same `PlayerSubtitlesTab` on mpv and Aether, so mpv alone covers the code path.
+    /// `-debug.focusLandingDelayScale 8` (DEBUG only) stretches the 0.35 s return to 2.8 s; the leg
+    /// checks the move landed inside it. Fail-without-fix log in the batch research folder.
+    func testMpvMoveInsideTheReturnWindowKeepsFocus() throws {
+        let window = 0.35 * 8
+        let app = try launchMpv(extra: ["-debug.focusLandingDelayScale", "8"])
+        let popover = PlayerChrome.openDisc(app, "subtitles")
+        let row = element(app, "player.panel.subtitleStyle")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "no Subtitle Style row")
+        XCTAssertTrue(PlayerChrome.focusWalk(app, to: row), "focus never reached the Subtitle Style row")
+        remote.press(.select)
+        XCTAssertTrue(element(app, "player.panel.style.back").waitForExistence(timeout: 5), "the Style view did not open")
+        Thread.sleep(forTimeInterval: 1.0)
+
+        remote.press(.menu)
+        let closed = Date()
+        XCTAssertTrue(row.waitForExistence(timeout: 2), "the track list did not come back")
+        XCTAssertTrue(popover.exists, "Menu in the Style view closed the whole popover")
+        let landed = focusedPanelControl(app)
+        // Down until the focus is on a track row (not where it landed, not the Subtitle Style row
+        // the return would write), all inside the window.
+        var moved = landed
+        while Date().timeIntervalSince(closed) < window - 0.8 {
+            remote.press(.down)
+            Thread.sleep(forTimeInterval: 0.3)
+            moved = focusedPanelControl(app)
+            if moved != landed && moved != "player.panel.subtitleStyle" { break }
+        }
+        let movedAt = Date().timeIntervalSince(closed)
+        print("[ReturnLeg] tab return: landed=\(landed ?? "-") moved=\(moved ?? "-") at \(String(format: "%.2f", movedAt)) s of \(window) s")
+        XCTAssertLessThan(movedAt, window - 0.4, "the move did not land inside the return window")
+        let target = try XCTUnwrap(moved, "no popover control reports focus after the move")
+        XCTAssertNotEqual(target, landed, "Down did not move the focus inside the window")
+        XCTAssertNotEqual(target, "player.panel.subtitleStyle", "the move ended on the return target, the leg proves nothing")
+        Thread.sleep(forTimeInterval: window - movedAt + 1.5)   // past the deadline
+        XCTAssertEqual(focusedPanelControl(app), target, "the return to the Subtitle Style row took the focus back from the user")
+        shot("mpv_style_move_inside_return")
+    }
+
     /// mpv: the same two levels with Menu delivered through the controller's press path.
     func testMpvControllerMenuBacksOutOneLevel() throws {
         let app = try launchMpv()

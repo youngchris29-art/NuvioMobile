@@ -123,4 +123,101 @@ final class FocusLandingTests: XCTestCase {
         XCTAssertFalse(session.userActed)
         session.end()
     }
+
+    // MARK: - extend (review r3 P2-1: the Sync Line list's second step)
+
+    /// `extend` adds one step to the SAME landing: it acts while the user has not moved or picked.
+    func testExtendAddsOneStepToAnUntouchedLanding() async {
+        let session = FocusLandingSession(budget: 1)
+        var first: Bool?, second: Bool?, third: Bool?
+        let one = expectation(description: "first")
+        session.start { s in first = s.mayAct(); one.fulfill() }
+        await fulfillment(of: [one], timeout: 2)
+        let two = expectation(description: "second")
+        session.extend { s in second = s.mayAct(); third = s.mayAct(); two.fulfill() }
+        await fulfillment(of: [two], timeout: 2)
+        XCTAssertEqual(first, true)
+        XCTAssertEqual(second, true, "extend grants one more step")
+        XCTAssertEqual(third, false, "and only one")
+        session.end()
+    }
+
+    /// After the user's move, a pick or `end`, or before any `start`, `extend` never runs its body.
+    func testExtendDoesNothingOnceTheLandingHasEnded() async {
+        for stop in ["move", "pick", "end", "never started"] {
+            let session = FocusLandingSession(budget: 1)
+            if stop != "never started" {
+                let one = expectation(description: "first \(stop)")
+                session.start { _ in one.fulfill() }
+                await fulfillment(of: [one], timeout: 2)
+            }
+            switch stop {
+            case "move": session.noteFocusUpdate(heading: .up)
+            case "pick": session.userPicked()
+            case "end": session.end()
+            default: break
+            }
+            var ran = false
+            session.extend { _ in ran = true }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            XCTAssertFalse(ran, stop)
+        }
+    }
+
+    /// A user move while the extended step waits cancels it.
+    func testUserMoveCancelsTheExtendedStep() async {
+        let session = FocusLandingSession(budget: 1)
+        let one = expectation(description: "first")
+        session.start { _ in one.fulfill() }
+        await fulfillment(of: [one], timeout: 2)
+        var acted: Bool?
+        let two = expectation(description: "extended")
+        session.extend { s in
+            let alive = await s.wait(0.2)
+            acted = alive && s.mayAct()
+            two.fulfill()
+        }
+        session.noteFocusUpdate(heading: .right)
+        await fulfillment(of: [two], timeout: 2)
+        XCTAssertEqual(acted, false)
+    }
+
+    /// `start` after `extend` resets the extra steps to the base budget.
+    func testStartResetsTheExtraSteps() async {
+        let session = FocusLandingSession(budget: 1)
+        let one = expectation(description: "first")
+        session.start { _ in one.fulfill() }
+        await fulfillment(of: [one], timeout: 2)
+        let two = expectation(description: "extended")
+        session.extend { _ in two.fulfill() }
+        await fulfillment(of: [two], timeout: 2)
+        var steps: [Bool] = []
+        let three = expectation(description: "restart")
+        session.start { s in steps = [s.mayAct(), s.mayAct()]; three.fulfill() }
+        await fulfillment(of: [three], timeout: 2)
+        XCTAssertEqual(steps, [true, false])
+        session.end()
+    }
+
+    // MARK: - SubtitlesTabLanding (review r3 P2-1)
+
+    /// Every (old, new) sub-view pair: where the Subtitles tab lands, or nil (no landing; the pending
+    /// one ends).
+    func testSubtitlesTabLandingForEveryChange() {
+        let kinds: [SubtitlesSubviewKind?] = [nil, .style, .syncLine]
+        for old in kinds {
+            for new in kinds {
+                let expected: SubtitlesTabLanding?
+                switch (old, new) {
+                case (.style?, nil): expected = .styleRow
+                case (.syncLine?, nil): expected = .syncLineButton
+                case (nil, .syncLine?), (.style?, .syncLine?): expected = .syncLineCancel
+                default: expected = nil
+                }
+                XCTAssertEqual(SubtitlesTabLanding.target(from: old, to: new), expected,
+                               "\(String(describing: old)) -> \(String(describing: new))")
+            }
+        }
+        XCTAssertEqual(SubtitlesTabLanding.delaySec, 0.35)
+    }
 }

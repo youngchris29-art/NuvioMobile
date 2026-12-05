@@ -4,7 +4,8 @@ import UIKit
 
 /// A delayed focus landing: a screen that scrolls or writes focus some time after it appears (the
 /// Style view's 0.35 s default on Size +, the pushed Settings list's scroll-then-focus and its
-/// 0.45 s re-claim after the push transition). S5 W3 B1 review r2 P2-1: every such delayed step
+/// 0.45 s re-claim after the push transition, the Subtitles tab's return to the row that opened a
+/// sub-view and its Sync Line focus). S5 W3 B1 review r2 P2-1 and r3 P2-1: every such delayed step
 /// must stand down once the screen has gone, once the user has moved or picked something, or once
 /// its step budget is spent. `FocusLandingRule` is that ONE decision, pure; `FocusLandingSession`
 /// runs one cancellable landing per screen and asks the rule before every step.
@@ -47,6 +48,8 @@ enum FocusLandingRule {
 @MainActor
 final class FocusLandingSession: ObservableObject {
     let budget: Int
+    /// Steps granted by `extend` on top of `budget`, reset by `start`.
+    private var extraSteps = 0
     private(set) var shown = false
     private(set) var userActed = false
     private(set) var stepsDone = 0
@@ -67,6 +70,7 @@ final class FocusLandingSession: ObservableObject {
         shown = true
         userActed = false
         stepsDone = 0
+        extraSteps = 0
         observer = NotificationCenter.default.addObserver(
             forName: UIFocusSystem.didUpdateNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -74,6 +78,22 @@ final class FocusLandingSession: ObservableObject {
                 .focusHeading ?? []
             MainActor.assumeIsolated { self?.noteFocusUpdate(heading: heading) }
         }
+        let started = generation
+        task = Task { @MainActor [weak self] in
+            guard let self, self.generation == started else { return }
+            await body(self)
+        }
+    }
+
+    /// One more step in the SAME landing (the Sync Line list's jump to the anchored cue once the cues
+    /// load): it runs only while the screen is shown and the user has not moved or picked since
+    /// `start`, and it replaces any step still waiting. Nothing happens after `end()`, a user move or
+    /// a pick, or when no landing was started.
+    func extend(_ body: @escaping @MainActor (FocusLandingSession) async -> Void) {
+        guard shown, !userActed, observer != nil else { return }
+        task?.cancel()
+        generation += 1
+        extraSteps += 1
         let started = generation
         task = Task { @MainActor [weak self] in
             guard let self, self.generation == started else { return }
@@ -103,7 +123,8 @@ final class FocusLandingSession: ObservableObject {
     /// Asked right before each step: true means act now (and counts the step).
     func mayAct() -> Bool {
         guard !Task.isCancelled,
-              FocusLandingRule.mayAct(shown: shown, userActed: userActed, stepsDone: stepsDone, budget: budget)
+              FocusLandingRule.mayAct(shown: shown, userActed: userActed, stepsDone: stepsDone,
+                                      budget: budget + extraSteps)
         else { return false }
         stepsDone += 1
         return true

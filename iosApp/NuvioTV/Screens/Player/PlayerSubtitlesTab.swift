@@ -1,6 +1,26 @@
 import SharedCore
 import SwiftUI
 
+/// Where the Subtitles tab parks the focus when its sub-view changes (review r3 P2-1), pure: back from
+/// the Style view on the Subtitle Style row, back from Sync Line on the Sync Line button, into Sync
+/// Line on its Cancel. nil: nothing to land (the Style view lands its own default), and the tab's
+/// pending landing ends.
+enum SubtitlesTabLanding: Equatable {
+    case styleRow, syncLineButton, syncLineCancel
+
+    static func target(from old: SubtitlesSubviewKind?, to new: SubtitlesSubviewKind?) -> SubtitlesTabLanding? {
+        switch (old, new) {
+        case (.style?, nil): return .styleRow
+        case (.syncLine?, nil): return .syncLineButton
+        case (_, .syncLine?) where old != .syncLine: return .syncLineCancel
+        default: return nil
+        }
+    }
+
+    /// How long after the change the focus is written: the list (or Cancel) must be drawn first.
+    static let delaySec: TimeInterval = 0.35
+}
+
 /// Subtitles tab: Off, then the file's embedded text tracks, then addon-fetched subtitles — one
 /// checkmark row each, plus (when the engine supports it) a "Timing" row to nudge subtitle sync.
 /// Sections are labelled only when both embedded and addon rows exist.
@@ -13,9 +33,15 @@ struct PlayerSubtitlesTab: View {
     private enum TabFocus: Hashable { case styleRow, row, cancel, cue(Int) }
 
     @FocusState private var syncFocus: TabFocus?
+    /// The tab's one delayed focus landing (`FocusLandingSession`): the return to the row that opened
+    /// a sub-view, Sync Line's Cancel and its anchored cue. It ends when the tab goes, when a sub-view
+    /// opens or closes again, on a pick and on the user's first move (review r3 P2-1).
+    @StateObject private var landing = FocusLandingSession(budget: 1)
 
     var body: some View {
-        Group {
+        // A stack, not a Group: a Group's modifiers would apply to the switched branch, whose
+        // `onDisappear` fires on every sub-view change and would end the landing just started.
+        VStack(alignment: .leading, spacing: 0) {
             switch model.subtitlesSubview {
             case .style:
                 PlayerSubtitleStyleView(model: model)
@@ -26,11 +52,40 @@ struct PlayerSubtitlesTab: View {
             }
         }
         // Back from a sub-view (Menu, its Back target, a picked cue): the focus goes to the row that
-        // opened it, once the list is drawn again.
+        // opened it, once the list is drawn again. Into Sync Line: Cancel. Every change first ends
+        // the landing still pending from the previous one.
         .onChange(of: model.subtitlesSubview?.kind) { old, new in
-            guard new == nil, let old else { return }
-            focusAfterDelay(old == .style ? .styleRow : .row)
+            guard let target = SubtitlesTabLanding.target(from: old, to: new) else {
+                landing.end()
+                return
+            }
+            land(on: target)
         }
+        .onDisappear { landing.end() }
+    }
+
+    private func focus(for target: SubtitlesTabLanding) -> TabFocus {
+        switch target {
+        case .styleRow: return .styleRow
+        case .syncLineButton: return .row
+        case .syncLineCancel: return .cancel
+        }
+    }
+
+    /// Starts the tab's landing on `target` (any earlier one ends).
+    private func land(on target: SubtitlesTabLanding) {
+        let focusTarget = focus(for: target)
+        landing.start { session in
+            guard await session.wait(SubtitlesTabLanding.delaySec), session.mayAct() else { return }
+            syncFocus = focusTarget
+        }
+    }
+
+    /// A press on one of the tab's own controls: the pending landing must not move the focus away
+    /// from what the user is using.
+    private func picked(_ action: () -> Void) {
+        landing.userPicked()
+        action()
     }
 
     @ViewBuilder
@@ -79,7 +134,7 @@ struct PlayerSubtitlesTab: View {
     /// Spec S5 3.1: the entry to the Style view, above the track list, with a one-line summary of the
     /// current style. The popover still opens on the selected track; Up reaches this row.
     private var styleRow: some View {
-        Button { model.openStyleView() } label: {
+        Button { picked { model.openStyleView() } } label: {
             HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.md) {
                 Image(systemName: "textformat.size")
                     .font(Theme.Font.body.weight(.semibold))
@@ -108,7 +163,7 @@ struct PlayerSubtitlesTab: View {
 
     private func row(_ option: PlayerPanelOption) -> some View {
         PlayerPanelOptionRow(option: option, identifierPrefix: "player.panel.subtitle") {
-            model.onSelectSubtitle?(option.group == .off ? nil : option)
+            picked { model.onSelectSubtitle?(option.group == .off ? nil : option) }
         }
     }
 
@@ -153,13 +208,13 @@ struct PlayerSubtitlesTab: View {
                 .accessibilityIdentifier("player.panel.subtitleDelay.plus1")
             // Always mounted: removing Reset when it reached 0 took the focused control away and
             // the engine dropped focus somewhere else in the panel. At 0 it is a no-op.
-            Button { if delayMs != 0 { applyDelay(0) } } label: { Text(String(localized: "Reset")).font(Theme.Font.meta).lineLimit(1).fixedSize() }
+            Button { picked { if delayMs != 0 { applyDelay(0) } } } label: { Text(String(localized: "Reset")).font(Theme.Font.meta).lineLimit(1).fixedSize() }
                 .accessibilityIdentifier("player.panel.subtitleDelay.reset")
             // P5 device pass (2026-10-20): a Sync Line button on its own row below the chips was
             // unreachable on hardware (Down from any chip went nowhere; the focus engine never
             // crossed into it). In the same HStack it is one Right past Reset.
             if model.syncLineAvailable {
-                Button(action: startSyncLine) { Text(String(localized: "Sync Line")).font(Theme.Font.meta).lineLimit(1).fixedSize() }
+                Button { picked(startSyncLine) } label: { Text(String(localized: "Sync Line")).font(Theme.Font.meta).lineLimit(1).fixedSize() }
                     .focused($syncFocus, equals: .row)
                     .accessibilityIdentifier("player.panel.syncLine")
             }
@@ -167,7 +222,7 @@ struct PlayerSubtitlesTab: View {
     }
 
     private func delayButton(_ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(label).font(Theme.Font.meta).lineLimit(1).fixedSize() }
+        Button { picked(action) } label: { Text(label).font(Theme.Font.meta).lineLimit(1).fixedSize() }
     }
 
     private func applyDelay(_ ms: Int) {
@@ -191,10 +246,10 @@ struct PlayerSubtitlesTab: View {
         let delayAtCapture = model.subtitleDelayMs
         let session = SyncLineSession(capturedMs: captured, delayAtCaptureMs: delayAtCapture)
         let sessionID = session.id
+        // Cancel exists as soon as the list does; the tab's landing parks focus there (`body`'s
+        // `onChange`) so the engine never falls back to the tab row (which selects on focus) while
+        // the cues load.
         model.startSyncLine(session)
-        // Cancel exists as soon as the list does; park focus there so the engine never falls back
-        // to the tab row (which selects on focus) while the cues load.
-        focusAfterDelay(.cancel)
         Task { @MainActor in
             let loaded = await Self.loadSyncLineCues(model.syncLineCues, deadlineSeconds: Self.syncLineDeadlineSeconds)
             guard case .syncLine(let open) = model.subtitlesSubview, open.id == sessionID else { return }
@@ -205,10 +260,10 @@ struct PlayerSubtitlesTab: View {
                 let anchor = SubtitleSyncLine.shared.anchorIndex(windowed: windowed, capturedPositionMs: captured,
                                                                  currentDelayMs: Int32(delayAtCapture))
                 print("[SyncLine] captured=\(captured)ms delay=\(delayAtCapture)ms cues=\(loaded.count) window=\(windowed.count) anchor=\(anchor.map { "\($0)" } ?? "-")")
-                focusAfterDelay(anchor.map { .cue(Int(truncating: $0)) } ?? .cancel)
+                landOnSyncLineStep(anchor.map { .cue(Int(truncating: $0)) } ?? .cancel)
             } else {
                 model.updateSyncLine(id: sessionID) { $0.failed = true }
-                focusAfterDelay(.cancel)
+                landOnSyncLineStep(.cancel)
             }
         }
     }
@@ -225,9 +280,14 @@ struct PlayerSubtitlesTab: View {
         return await SyncLineDeadline.value(within: deadlineSeconds) { await loader() }
     }
 
-    private func focusAfterDelay(_ target: TabFocus) {
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 350_000_000)
+    /// The Sync Line list's second step, once the cues are in (or failed): the anchored cue or
+    /// Cancel, in the SAME landing as the first, so it stands down if the user moved or picked since
+    /// the list opened, or the list closed.
+    private func landOnSyncLineStep(_ target: TabFocus) {
+        landing.extend { session in
+            guard await session.wait(SubtitlesTabLanding.delaySec),
+                  model.subtitlesSubview?.kind == .syncLine, session.mayAct()
+            else { return }
             syncFocus = target
         }
     }
