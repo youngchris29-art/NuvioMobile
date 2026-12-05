@@ -182,6 +182,50 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
     }
 
 
+    /// Review r2 P2-1 / P3-2: a move inside the pushed list's landing keeps the focus where the user
+    /// put it. 222 % checked (the far end: scrolls, the claim and the 0.45 s re-claim all run);
+    /// `-debug.focusLandingDelayScale 8` (DEBUG only) stretches the re-claim to 3.6 s so the Up press
+    /// lands inside the landing; the leg checks it did. Without the guard the re-claim pulls the
+    /// focus back to 222 % (fail-without-fix log in the batch research folder). Nothing is written.
+    func testSizeListMoveInsideTheLandingKeepsFocus() throws {
+        let window = 0.45 * 8
+        let app = XCUIApplication()
+        app.launchArguments += ["-home_layout", "classic", "-subtitle_font_size_sp_1", "40",
+                                "-debug.focusLandingDelayScale", "8"]
+        app.launch()
+        let chris = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Chris")).firstMatch
+        XCTAssertTrue(chris.waitForExistence(timeout: 90), "the profile picker never appeared")
+        DetailEntryRoute.selectChrisTile(self, app, timeout: 5)
+        pause(8)
+        try openSubtitlesPane(app)
+        let walk = walkToExplainerRow(app, title: Self.rowTitle)
+        XCTAssertTrue(walk.reached, "never reached the Size row — rows seen: \(walk.rows)")
+        try selectIfFocused(app, "size_row_move") { explainerTitle(app) == Self.rowTitle }
+        let opened = Date()
+        // Press only once a row of the list has the focus (a press with nothing focused moves nothing).
+        XCTAssertTrue(waitFor(timeout: 2.5) { focusedLabels(app).contains(where: isSizeOption) },
+                      "no size row took the focus: \(focusedLabels(app))")
+        let landed = focusedLabels(app).first(where: isSizeOption) ?? ""
+        remote.press(.up)
+        pause(0.3)
+        let moved = focusedLabels(app).first(where: isSizeOption) ?? ""
+        let movedAt = Date().timeIntervalSince(opened)
+        print("[SizeLeg] landing: landed=\(landed) moved=\(moved) at \(String(format: "%.2f", movedAt)) s of \(window) s")
+        XCTAssertLessThan(movedAt, window - 0.4, "the Up press did not land inside the landing")
+        XCTAssertFalse(moved.isEmpty, "no size row reports focus after Up")
+        XCTAssertNotEqual(moved, landed, "Up did not move the focus")
+        XCTAssertFalse(moved.hasPrefix("222%"), "the move ended on the checked row, the leg proves nothing")
+        pause(window - movedAt + 1.5)   // past the re-claim
+        XCTAssertEqual(focusedLabels(app).first(where: isSizeOption), moved, "the landing took the focus back from the user")
+        shot(app, "size_list_move_inside_landing")
+        app.terminate()
+    }
+
+    /// A row of the pushed Size list: its label starts with the percentage ("222%", "100% · Medium").
+    private func isSizeOption(_ label: String) -> Bool {
+        (label.first?.isNumber ?? false) && label.contains("%")
+    }
+
     // MARK: - Launch and navigation
 
     private func launch() -> XCUIApplication {

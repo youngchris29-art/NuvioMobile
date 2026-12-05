@@ -187,7 +187,7 @@ final class SubtitleStyleUITests: XCTestCase {
 
     // MARK: - mpv
 
-    private func launchMpv(resumeSec: Double? = nil) throws -> XCUIApplication {
+    private func launchMpv(resumeSec: Double? = nil, extra: [String] = []) throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["PLAYER_BAR_PROBE"] == "1", "PLAYER_BAR_PROBE not set")
         let url = try XCTUnwrap(env["PLAYER_SMOKE_URL"], "PLAYER_SMOKE_URL not set")
@@ -201,6 +201,7 @@ final class SubtitleStyleUITests: XCTestCase {
         } else {
             app.launchArguments += ["-debug.mpvSmokeStartOver", "YES"]
         }
+        app.launchArguments += extra
         app.launch()
         XCTAssertTrue(app.otherElements["player.mpv"].waitForExistence(timeout: 40), "player did not appear")
         let floor = (resumeSec ?? 0) + 1
@@ -272,6 +273,54 @@ final class SubtitleStyleUITests: XCTestCase {
         remote.press(.menu)
         XCTAssertTrue(waitGone(popover), "the second Menu did not close the popover")
         assertPlayerStillPresented(app, "player.mpv", "Menu in a popover must not exit the player")
+    }
+
+    /// The identifier of the focused Style view control, or nil.
+    private func focusedStyleControl(_ app: XCUIApplication) -> String? {
+        guard let root = try? app.snapshot() else { return nil }
+        var found: String?
+        func walk(_ node: XCUIElementSnapshot) {
+            if found == nil, node.hasFocus, node.identifier.hasPrefix("player.panel.style.") { found = node.identifier }
+            node.children.forEach(walk)
+        }
+        walk(root)
+        return found
+    }
+
+    /// Review r2 P3-2: a move inside the delayed default's window keeps the focus where the user put
+    /// it. `-debug.focusLandingDelayScale 8` (DEBUG only) stretches the 0.35 s default to 2.8 s so the
+    /// Down presses land inside it through XCUITest's latency; the leg checks they did. Without
+    /// the guard the default pulls the focus back to Size + at 2.8 s (fail-without-fix log in the
+    /// batch research folder).
+    func testMpvMoveInsideTheDelayedDefaultKeepsFocus() throws {
+        let window = 0.35 * 8
+        let app = try launchMpv(extra: ["-debug.focusLandingDelayScale", "8"])
+        PlayerChrome.openDisc(app, "subtitles")
+        let row = element(app, "player.panel.subtitleStyle")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "no Subtitle Style row")
+        XCTAssertTrue(PlayerChrome.focusWalk(app, to: row), "focus never reached the Subtitle Style row")
+        remote.press(.select)
+        let opened = Date()
+        XCTAssertTrue(element(app, "player.panel.style.back").waitForExistence(timeout: 2), "the Style view did not open")
+        let landed = focusedStyleControl(app)
+        // Down until the focus leaves where it landed (the first press can be taken by the popover's
+        // own focus request), and once more if that is Size + itself; all inside the window.
+        var moved = landed
+        while Date().timeIntervalSince(opened) < window - 0.8 {
+            remote.press(.down)
+            Thread.sleep(forTimeInterval: 0.3)
+            moved = focusedStyleControl(app)
+            if moved != landed && moved != "player.panel.style.size.plus" { break }
+        }
+        let movedAt = Date().timeIntervalSince(opened)
+        print("[StyleLeg] delayed default: landed=\(landed ?? "-") moved=\(moved ?? "-") at \(String(format: "%.2f", movedAt)) s of \(window) s")
+        XCTAssertLessThan(movedAt, window - 0.4, "the move did not land inside the delayed default's window")
+        let target = try XCTUnwrap(moved, "no Style control reports focus after the move")
+        XCTAssertNotEqual(target, landed, "Down did not move the focus inside the window")
+        XCTAssertNotEqual(target, "player.panel.style.size.plus", "the move ended on the default target, the leg proves nothing")
+        Thread.sleep(forTimeInterval: window - movedAt + 1.5)   // past the deadline
+        XCTAssertEqual(focusedStyleControl(app), target, "the delayed default took the focus back from the user")
+        shot("mpv_style_move_inside_default")
     }
 
     /// mpv: the same two levels with Menu delivered through the controller's press path.
