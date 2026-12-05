@@ -45,6 +45,35 @@ final class NativeSubtitleStyleTests: XCTestCase {
         XCTAssertEqual((a[bold] as AnyObject) as? NSNumber, kCFBooleanTrue as NSNumber)
     }
 
+    /// Spec S5 2.2, 8.2: a finer background opacity reaches the per-glyph box with its alpha and tint.
+    func testBackgroundAlphaIsCarriedAtThirtyPercent() throws {
+        let a = NativeSubtitleStyle.attributes(input(bg: 0x4D11_1827))
+        let c = try XCTUnwrap(a[cbg] as? [Double])
+        XCTAssertEqual(c[0], 77.0 / 255.0, accuracy: 0.0001, "30 % is alpha 77")
+        XCTAssertEqual(c[1], 0x11 / 255.0, accuracy: 0.0001)
+        XCTAssertEqual(c[2], 0x18 / 255.0, accuracy: 0.0001)
+        XCTAssertEqual(c[3], 0x27 / 255.0, accuracy: 0.0001)
+        let ten = try XCTUnwrap(NativeSubtitleStyle.attributes(input(bg: 0x1A00_0000))[cbg] as? [Double])
+        XCTAssertEqual(ten[0], 26.0 / 255.0, accuracy: 0.0001, "10 % is alpha 26")
+        XCTAssertNil(NativeSubtitleStyle.attributes(input(bg: 0x0011_1827))[cbg], "alpha 0 is Off whatever the tint")
+    }
+
+    /// Spec S5 2.1: every size on the 12…40 scale gives its own relative size, 67 % to 222 %, and the
+    /// four named sizes keep theirs.
+    func testEverySizeOnTheScaleIsDistinct() {
+        let sizes = (12...40).map { NativeSubtitleStyle.relativeSize(sp: $0) }
+        XCTAssertEqual(sizes.first, 67)
+        XCTAssertEqual(sizes.last, 222)
+        for (a, b) in zip(sizes, sizes.dropFirst()) { XCTAssertLessThan(a, b) }
+        XCTAssertEqual(NativeSubtitleStyle.attributes(input(sp: 40))[size] as? Double, 222)
+        XCTAssertEqual(NativeSubtitleStyle.attributes(input(sp: 19))[size] as? Double, 106)
+        XCTAssertEqual(NativeSubtitleStyle.relativeSize(sp: 14), 78)
+        XCTAssertEqual(NativeSubtitleStyle.relativeSize(sp: 24), 133)
+        XCTAssertEqual(NativeSubtitleStyle.relativeSize(sp: 30), 167)
+        XCTAssertEqual(NativeSubtitleStyle.logLine(input(bg: 0x4D00_0000, sp: 40)),
+                       "[Subs] style rule fg=#FFFFFFFF bg=#4D000000 edge=uniform bold=0 size=222%")
+    }
+
     func testRulesAndLog() {
         XCTAssertEqual(NativeSubtitleStyle.rules(input()).count, 1)
         XCTAssertEqual(NativeSubtitleStyle.logLine(input(text: 0xFFFF_FF00, bold: true, sp: 24)),

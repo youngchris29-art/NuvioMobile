@@ -100,6 +100,32 @@ final class AetherSubtitleStyleTests: XCTestCase {
 
     private let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
 
+    /// Spec S5 2.2, 8.2: a 10 % box is drawn, with its alpha and tint, outline on or off.
+    func testTenPercentBoxIsDrawn() {
+        for outline in [true, false] {
+            let s = AetherSubtitleStyle.resolve(input(bg: 0x1A11_1827, outline: outline), height: 1080)
+            XCTAssertTrue(s.showsBackground, "outline \(outline)")
+            XCTAssertEqual(s.backgroundARGB, 0x1A11_1827)
+            XCTAssertEqual(AetherSubtitleStyle.alpha(s.backgroundARGB), 26)
+        }
+        XCTAssertFalse(AetherSubtitleStyle.resolve(input(bg: 0x0011_1827), height: 1080).showsBackground,
+                       "alpha 0 is Off whatever the tint")
+    }
+
+    /// Spec S5 2.4: the 12…40 scale is 55…183 pt at 1080, every step distinct; the Settings preview
+    /// draws the same rule at 360 points tall (27.5 pt at Medium, 61 pt at 222 %).
+    func testSizeScaleAt1080AndInThePreview() {
+        let points = (12...40).map { AetherSubtitleStyle.fontPoints(sp: $0, height: 1080) }
+        XCTAssertEqual(points.first ?? 0, 55.275, accuracy: 0.001, "67 %")
+        XCTAssertEqual(points.last ?? 0, 183.15, accuracy: 0.001, "222 %")
+        for (a, b) in zip(points, points.dropFirst()) { XCTAssertLessThan(a, b) }
+        XCTAssertEqual(AetherSubtitleStyle.fontPoints(sp: 18, height: 360), 27.5, accuracy: 0.001)
+        XCTAssertEqual(AetherSubtitleStyle.fontPoints(sp: 40, height: 360), 61.05, accuracy: 0.001)
+        XCTAssertEqual(AetherSubtitleStyle.fontPoints(sp: 40, height: 360),
+                       AetherSubtitleStyle.fontPoints(sp: 40, height: 1080) * 360 / 1080, accuracy: 0.001,
+                       "true proportion")
+    }
+
     func testVideoRectPerAspectMode() {
         let scope = CGSize(width: 1920, height: 800)
         let fit = AetherSubtitleLayout.videoRect(container: screen, presentationSize: scope, mode: .fit)

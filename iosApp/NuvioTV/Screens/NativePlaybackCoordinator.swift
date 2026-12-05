@@ -258,9 +258,23 @@ final class NativePlaybackCoordinator: ObservableObject {
 
     // MARK: - Item decoration (P4)
 
-    /// The app subtitle style snapshot (A9), read once in `resolveLanguagePlan`; a Settings change
-    /// applies from the next playback, like `stripSdh`.
-    private var subtitleStyleInput = NativeSubtitleStyle.Input.default
+    /// The app subtitle style snapshot (A9) and its live apply (spec S5 3.2): `decorate` reads the
+    /// snapshot, so a retry or rebuild item gets the latest value; `adoptLatestStyle()` (start, audio
+    /// selection, and the style watcher) is its only writer and re-sets the playing item's rules.
+    private lazy var styleFollower = NativeSubtitleStyleFollower(
+        read: {
+            PlayerSettingsRepository.shared.ensureLoaded()
+            return (PlayerSettingsRepository.shared.uiState.value_ as? PlayerSettingsUiState)?.subtitleStyle
+        },
+        applyToCurrentItem: { [weak self] input in
+            guard let self, let item = self.playerItem else { return }
+            item.textStyleRules = NativeSubtitleStyle.rules(input)
+            print(NativeSubtitleStyle.logLine(input) + " (live)")
+        }
+    )
+    private var subtitleStyleInput: NativeSubtitleStyle.Input { styleFollower.snapshot }
+    /// Follows the published player settings while the session runs (spec S5 3.2); cancelled in `stop()`.
+    private var styleWatcher: FlowWatcher?
     /// `externalMetadata` for every item (A8): the text items, plus the artwork once it lands.
     private lazy var metadataTextItems = NativeNowPlayingMetadata.textItems(context: context)
     private var artworkMetadata: AVMetadataItem?
@@ -411,6 +425,7 @@ final class NativePlaybackCoordinator: ObservableObject {
                 self.checkLateSubtitles()
             }
         }
+        startStyleWatcher()
         // With the stream's file extras, plus the lazily computed OpenSubtitles hash (it re-queries
         // in place once ready; completion stays keyed on `subsRequestKey`).
         context.fetchAddonSubtitlesForPlayback()
@@ -421,6 +436,26 @@ final class NativePlaybackCoordinator: ObservableObject {
         launchRemux()
     }
 
+    /// Spec S5 3.2: reads the published subtitle style now; when it changed, the snapshot takes it and
+    /// the playing item (if any) gets the new `textStyleRules`. Whether the cue already on screen
+    /// repaints is a device check; otherwise the change shows from the next cue.
+    private func adoptLatestStyle() {
+        styleFollower.adoptLatest()
+    }
+
+    /// The style watcher (spec S5 3.2). Its callback hops to the main actor and adopts the latest style
+    /// only while this session runs and the watcher's generation is current; a mid-play restart keeps
+    /// it (the new item is decorated from the snapshot).
+    private func startStyleWatcher() {
+        guard styleWatcher == nil else { return }
+        let generation = styleFollower.generation
+        styleWatcher = FlowWatcherKt.watch(PlayerSettingsRepository.shared.uiState) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.styleFollower.deliver(generation: generation)
+            }
+        }
+    }
+
     /// Resolve the language plan from the shared player settings (same helpers + semantics as the
     /// mpv screen's `autoSelectPreferredTracks`). Called at start (audio unknown) and again once
     /// the remux has picked the audio track, because the forced-only decision depends on it.
@@ -428,7 +463,7 @@ final class NativePlaybackCoordinator: ObservableObject {
         PlayerSettingsRepository.shared.ensureLoaded()
         guard let settings = PlayerSettingsRepository.shared.uiState.value_ as? PlayerSettingsUiState else { return }
         playerSettings = settings
-        subtitleStyleInput = NativeSubtitleStyle.input(from: settings.subtitleStyle)
+        adoptLatestStyle()
         let deviceLanguages = DeviceLanguagePreferences.shared.preferredLanguageCodes()
         let audioTargets = PlayerLanguagePreferencesKt.resolvePreferredAudioLanguageTargets(
             preferredAudioLanguage: settings.preferredAudioLanguage,
@@ -607,6 +642,8 @@ final class NativePlaybackCoordinator: ObservableObject {
         restartToken = nil
         artworkTask?.cancel(); artworkTask = nil
         addonSubsWatcher?.cancel(); addonSubsWatcher = nil
+        styleWatcher?.cancel(); styleWatcher = nil
+        styleFollower.stop()
         if let held = heldPositionSec { lastPositionSec = held }
         if lastDurationSec > 0 {
             recorder.record(positionSec: lastPositionSec, durationSec: lastDurationSec, isPaused: true, speed: 1,
