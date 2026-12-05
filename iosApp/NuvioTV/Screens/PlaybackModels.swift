@@ -751,6 +751,28 @@ struct PlayerTrack: Identifiable, Equatable {
     let id: Int          // mpv track id; -1 means "off" (subtitles)
     let label: String
     let isSelected: Bool
+    /// Spec S5 W3: the engine's codec name, trimmed (mpv `track-list/<i>/codec`, Aether
+    /// `AetherTrack.codec`), on SUBTITLE rows only; "" on audio rows, on the Off row, and while the
+    /// engine has not named it. Read by `MPVSubtitleKind`; no label reads it.
+    ///
+    /// Part of the synthesized equality on purpose: today's labels already end in " (codec)" whenever
+    /// the codec is non-empty, so on every subtitle row a codec change is already a label change and
+    /// the walks' `!=` publish decisions are the same as before this field. A `var` with a default so
+    /// the memberwise initialiser keeps today's three-argument form for every other row.
+    var codec: String = ""
+}
+
+/// The mpv track walk's row label, pure so its exact output is pinned by tests (spec S5 8.2, the audio
+/// label test): "lang · title (codec)", each part trimmed by the caller and dropped when empty, "Track n"
+/// when neither lang nor title names the track, " (codec)" only for a non-empty codec. Audio and
+/// subtitle rows both use it today; W4 moves only subtitle rows to their own label.
+enum MPVTrackRows {
+    static func label(lang: String, title: String, codec: String, fallbackId: Int) -> String {
+        let parts = [lang, title].filter { !$0.isEmpty }
+        var label = parts.isEmpty ? String(localized: "Track \(fallbackId)") : parts.joined(separator: " \u{00B7} ")
+        if !codec.isEmpty { label += " (\(codec))" }
+        return label
+    }
 }
 
 /// A skippable segment (intro/recap/outro) resolved from `SkipIntroRepository`.

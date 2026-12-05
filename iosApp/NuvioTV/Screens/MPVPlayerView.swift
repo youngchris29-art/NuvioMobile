@@ -1288,7 +1288,10 @@ final class MPVTVPlayerViewController: UIViewController {
             guard type == "audio" || type == "sub" else { continue }
             let id = getInt("track-list/\(i)/id")
             let selected = getFlag("track-list/\(i)/selected")
-            let label = trackLabel(index: i, fallbackId: id)
+            // Spec S5 W3: the codec is read once and feeds both the label (unchanged) and, on
+            // subtitle rows only, `PlayerTrack.codec`.
+            let codec = (getString("track-list/\(i)/codec") ?? "").trimmingCharacters(in: .whitespaces)
+            let label = trackLabel(index: i, fallbackId: id, codec: codec)
             let info = TrackInfo(
                 id: id,
                 lang: getString("track-list/\(i)/lang") ?? "",
@@ -1301,7 +1304,7 @@ final class MPVTVPlayerViewController: UIViewController {
                 audioInfos.append(info)
                 if badgesInPlayer { badgeAudio[id] = readBadgeAudio(trackIndex: i, lang: info.lang, selected: selected) }
             } else {
-                subs.append(PlayerTrack(id: id, label: label, isSelected: selected))
+                subs.append(PlayerTrack(id: id, label: label, isSelected: selected, codec: codec))
                 subInfos.append(info)
                 if selected, getFlag("track-list/\(i)/external") {
                     externalSource = getString("track-list/\(i)/external-filename")
@@ -1567,14 +1570,11 @@ final class MPVTVPlayerViewController: UIViewController {
         }
     }
 
-    private func trackLabel(index: Int, fallbackId: Int) -> String {
+    /// `codec` is the walk's trimmed read of `track-list/<index>/codec` (read once per row).
+    private func trackLabel(index: Int, fallbackId: Int, codec: String) -> String {
         let lang = (getString("track-list/\(index)/lang") ?? "").trimmingCharacters(in: .whitespaces)
         let title = (getString("track-list/\(index)/title") ?? "").trimmingCharacters(in: .whitespaces)
-        let codec = (getString("track-list/\(index)/codec") ?? "").trimmingCharacters(in: .whitespaces)
-        var parts = [lang, title].filter { !$0.isEmpty }
-        var label = parts.isEmpty ? String(localized: "Track \(fallbackId)") : parts.joined(separator: " \u{00B7} ")
-        if !codec.isEmpty { label += " (\(codec))" }
-        return label
+        return MPVTrackRows.label(lang: lang, title: title, codec: codec, fallbackId: fallbackId)
     }
 
     private func selectAudio(_ id: Int) {
@@ -1966,11 +1966,13 @@ final class MPVTVPlayerViewController: UIViewController {
     /// (this controller is `@MainActor`); it reads the settings watcher's latest style when it runs
     /// and sets every property of `MPVSubtitleStyleProps` for it, so overlapping triggers (the
     /// watcher, file load) apply in order and the last one leaves the set for the latest style.
-    /// Callers: the settings watcher (live, once the file is loaded) and file load. W2 passes no
-    /// track input (`.unknown`): every kind gives the same set. Does nothing after `destroyPlayer`.
+    /// Callers: the settings watcher (live, once the file is loaded) and file load. W3 passes the
+    /// selected kind from the last published track snapshot (`MPVSubtitleKind`); until W5 adds the ASS
+    /// branch every kind gives the same set, and no track change triggers an apply yet. Does nothing
+    /// after `destroyPlayer`.
     private func applySubtitleStyle() {
         guard mpv != nil, let style = playerSettings?.subtitleStyle else { return }
-        let props = MPVSubtitleStyleProps.resolve(style, kind: .unknown)
+        let props = MPVSubtitleStyleProps.resolve(style, kind: MPVSubtitleKind.selected(in: state.subtitleTracks))
         for (name, value) in props.properties {
             switch value {
             case .string(let text): setMpvString(name, text)

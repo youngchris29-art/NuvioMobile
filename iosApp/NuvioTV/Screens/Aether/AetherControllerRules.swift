@@ -278,10 +278,15 @@ enum AetherTrackRows {
     }
 
     /// The mpv list shape: an "Off" row (id -1) first whenever there is anything to pick, else empty.
+    /// Spec S5 W3: each track row carries the engine's codec, trimmed as the label trims it (the Off
+    /// row and audio rows carry none).
     static func subtitles(_ tracks: [AetherTrack], activeID: Int?) -> [PlayerTrack] {
         guard !tracks.isEmpty else { return [] }
         let off = PlayerTrack(id: -1, label: String(localized: "Off"), isSelected: activeID == nil)
-        return [off] + tracks.map { PlayerTrack(id: $0.id, label: label($0), isSelected: $0.id == activeID) }
+        return [off] + tracks.map {
+            PlayerTrack(id: $0.id, label: label($0), isSelected: $0.id == activeID,
+                        codec: $0.codec.trimmingCharacters(in: .whitespaces))
+        }
     }
 }
 
