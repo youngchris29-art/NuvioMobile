@@ -44,6 +44,13 @@ final class SettingsListPickerLandingTests: XCTestCase {
         XCTAssertEqual(Landing.next(needsScroll: true, checkedVisible: true, scrollsDone: 2), .focus)
     }
 
+    /// The budget covers every scroll, the claim and the re-claim (a scroll and a claim); the
+    /// re-claim waits for the push transition (0.45 s, FEAT-84).
+    func testStepBudgetAndReclaimDelay() {
+        XCTAssertEqual(Landing.stepBudget, Landing.maxScrolls + 3)
+        XCTAssertEqual(Landing.reclaimAfter, 0.45, accuracy: 0.0001)
+    }
+
     func testVisibility() {
         let row = CGRect(x: 0, y: 0, width: 800, height: 89)
         // The scroll view's visible bounds in the row's coordinates.

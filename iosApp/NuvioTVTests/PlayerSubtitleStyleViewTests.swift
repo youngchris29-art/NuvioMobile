@@ -149,30 +149,10 @@ final class PlayerSubtitleStyleViewTests: XCTestCase {
 
     // MARK: - Delayed default focus
 
-    /// Exhaustive: the delayed default applies only while the view is open and the user has not moved.
-    func testDelayedDefaultFocusAppliesOnlyBeforeTheUserMoves() {
-        for open in [false, true] {
-            for moved in [false, true] {
-                XCTAssertEqual(Rules.delayedDefaultApplies(viewStillOpen: open, userMoved: moved), open && !moved,
-                               "open=\(open) moved=\(moved)")
-            }
-        }
-    }
-
-    /// Exhaustive over every pair of controls (and nil): a move is a change from a landing to a
-    /// different control. The engine's first landing (no landing yet), losing focus (nil) and staying
-    /// on the landing are not moves. The sim case: the engine lands on Back, the default moves on.
-    func testUserMoveIsAChangeFromTheLandingToAnotherControl() {
-        let values: [Rules.Focus?] = [nil] + allControls.map { Optional($0) }
-        for landing in values {
-            for now in values {
-                let expected = landing != nil && now != nil && now != landing
-                XCTAssertEqual(Rules.isUserMove(landing: landing, now: now), expected,
-                               "landing=\(String(describing: landing)) now=\(String(describing: now))")
-            }
-        }
-        XCTAssertFalse(Rules.isUserMove(landing: .back, now: .back), "still on the engine's pick")
-        XCTAssertTrue(Rules.isUserMove(landing: .sizePlus, now: .backgroundPlus), "Size to Background")
+    /// One step, 0.35 s after the view opens; whether it may act is the shared `FocusLandingRule`
+    /// (`FocusLandingTests`).
+    func testDelayedDefaultIsOneStepAfter350ms() {
+        XCTAssertEqual(Rules.delayedDefaultSec, 0.35, accuracy: 0.0001)
     }
 
     // MARK: - Status line per engine and kind

@@ -735,6 +735,10 @@ struct SettingsListPickerPage: View {
     @State private var checkedRowOnScreen = false
     /// Whether the checked row is laid out inside the list's visible bounds (not only realized).
     @State private var checkedRowVisible = false
+    /// The landing (scrolls, the focus claim, the re-claim after the push transition) as one
+    /// cancellable sequence; it ends on the user's first move, on a pick and when the page goes
+    /// (`FocusLandingRule`, review r2 P2-1).
+    @StateObject private var landing = FocusLandingSession(budget: SettingsListPickerLanding.stepBudget)
 
     /// About half a screen of rows (a kit row is ~93 pt of a 1080 pt screen).
     private static let edgeRows = 6
@@ -755,6 +759,7 @@ struct SettingsListPickerPage: View {
                 ForEach(options, id: \.self) { option in
                     let isChecked = option == selection.wrappedValue
                     Button {
+                        landing.userPicked()
                         if !isChecked { selection.wrappedValue = option }
                         dismiss()
                     } label: {
@@ -790,6 +795,7 @@ struct SettingsListPickerPage: View {
             }
             .defaultFocus($focused, selection.wrappedValue, priority: .userInitiated)
             .onAppear { claimCheckedRow(proxy) }
+            .onDisappear { landing.end() }
         }
         // Pushed stack destinations do not inherit the root's background (`SettingsView`), so the
         // page draws its own: OLED True Black and the theme background reach it (review r1 P2-1,
@@ -798,41 +804,54 @@ struct SettingsListPickerPage: View {
         .navigationTitle(title)
     }
 
-    /// Scrolls the checked row into view, then focuses it one runloop later. After the push
-    /// transition (0.45 s) it looks once more: nothing to do when the checked row has focus or
-    /// when focus has left the page (nil, the page is closing); when focus sits on another row it
-    /// moves to the checked row WITHOUT a second scroll (see the type comment), unless that row is
-    /// no longer realized.
+    /// The landing, one cancellable sequence (`FocusLandingSession`); every step asks
+    /// `session.mayAct()` first, so nothing scrolls or writes focus once the user has moved or
+    /// picked a row, or the page has gone.
+    ///
+    /// 1. Scroll until the checked row is visible (`SettingsListPickerLanding.next`), one short beat
+    ///    after each scroll so the list lays the newly realized rows out before the check.
+    /// 2. Focus the checked row one turn later.
+    /// 3. After the push transition (0.45 s from the start; the re-claim predates this wave, FEAT-84
+    ///    2026-10-21) look once more: nothing to do when the checked row has focus or when focus has
+    ///    left the page (nil, the page is closing; review r2 P3-1 of that batch); when focus sits on
+    ///    another row (the transition's own pick, which arrives with no heading and so is not a user
+    ///    move) it moves to the checked row WITHOUT a second scroll (see the type comment), unless
+    ///    that row is no longer realized.
     private func claimCheckedRow(_ proxy: ScrollViewProxy) {
         let current = selection.wrappedValue
-        land(current, proxy, scrollsDone: 0)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-            // Re-claim only when focus sits on ANOTHER row of this page (the push transition's
-            // pick). Nil means focus has left the page (Menu or Select inside the window, the page
-            // is closing): never write focus into a page that is being popped (review r2 P3-1).
-            guard let now = focused, now != current else { return }
+        let needsScroll = placement(of: current) != .top
+        landing.start { session in
+            let clock = ContinuousClock()
+            let started = clock.now
+            var scrolls = 0
+            landingLoop: while true {
+                switch SettingsListPickerLanding.next(needsScroll: needsScroll, checkedVisible: checkedRowVisible,
+                                                      scrollsDone: scrolls) {
+                case .scroll:
+                    guard session.mayAct() else { return }
+                    scrollIntoView(current, proxy)
+                    scrolls += 1
+                    guard await session.wait(SettingsListPickerLanding.beat) else { return }
+                case .focus:
+                    break landingLoop
+                }
+            }
+            guard await session.wait(0), session.mayAct() else { return }
+            focused = current
+
+            // `wait` scales its argument (DEBUG), so the time already spent is unscaled first.
+            let elapsed = started.duration(to: clock.now)
+            let elapsedSec = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+            let left = SettingsListPickerLanding.reclaimAfter - elapsedSec / FocusLandingRule.delayScale
+            guard await session.wait(max(left, 0)) else { return }
+            guard let now = focused, now != current, session.mayAct() else { return }
             if checkedRowOnScreen {
                 focused = current
             } else {
                 scrollIntoView(current, proxy)
-                DispatchQueue.main.async { focused = current }
+                guard await session.wait(0), session.mayAct() else { return }
+                focused = current
             }
-        }
-    }
-
-    /// Scrolls until the checked row is visible (`SettingsListPickerLanding`), then focuses it. Each
-    /// scroll waits one short beat so the list lays the newly realized rows out before the check.
-    private func land(_ value: String, _ proxy: ScrollViewProxy, scrollsDone: Int) {
-        let needsScroll = placement(of: value) != .top
-        switch SettingsListPickerLanding.next(needsScroll: needsScroll, checkedVisible: checkedRowVisible,
-                                              scrollsDone: scrollsDone) {
-        case .scroll:
-            scrollIntoView(value, proxy)
-            DispatchQueue.main.asyncAfter(deadline: .now() + SettingsListPickerLanding.beat) {
-                land(value, proxy, scrollsDone: scrollsDone + 1)
-            }
-        case .focus:
-            focused = value
         }
     }
 
@@ -855,6 +874,10 @@ enum SettingsListPickerLanding {
     /// A lazy `List` can need a few passes before its estimated row heights settle (sim: one pass
     /// fell six rows short at the end of 29 rows, the second landed).
     static let maxScrolls = 4
+    /// The re-claim after the push transition, from the start of the landing.
+    static let reclaimAfter: TimeInterval = 0.45
+    /// Steps one landing may take: every scroll, the claim, and the re-claim (a scroll and a claim).
+    static let stepBudget = maxScrolls + 3
     /// The wait between a scroll and the next check.
     static let beat: TimeInterval = 0.06
 

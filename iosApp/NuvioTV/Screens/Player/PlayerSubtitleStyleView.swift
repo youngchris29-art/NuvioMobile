@@ -46,20 +46,10 @@ enum PlayerSubtitleStyleRules {
         return enabled(row, capability)
     }
 
-    /// The delayed default focus (0.35 s after the view opens) applies only while the view is still
-    /// open and the user has not moved: focus unset, or still where the focus engine first put it
-    /// (sim: the engine's own pick is the header's Back target, which is why the delayed default
-    /// exists). A user who already moved (Size to Background) keeps the control they are on.
-    static func delayedDefaultApplies(viewStillOpen: Bool, userMoved: Bool) -> Bool {
-        viewStillOpen && !userMoved
-    }
-
-    /// Whether a focus change is the user's move rather than the engine's first landing: there was a
-    /// landing, the focus is on a control, and it is a different one. Pure; the view latches it.
-    static func isUserMove(landing: Focus?, now: Focus?) -> Bool {
-        guard let landing, let now else { return false }
-        return now != landing
-    }
+    /// The delayed default focus: 0.35 s after the view opens, one step (sim: the focus engine's own
+    /// pick is the header's Back target, which is why the default exists). Whether it may still act
+    /// is `FocusLandingRule` (shared with the pushed Settings lists, review r2 P2-1).
+    static let delayedDefaultSec: TimeInterval = 0.35
 
     /// Whether `row` is enabled for `capability` (the shared rule decides; this only reads it).
     static func enabled(_ row: Row, _ capability: SubtitleStyleCapability) -> Bool {
@@ -136,12 +126,8 @@ enum PlayerSubtitleStyleRules {
 struct PlayerSubtitleStyleView: View {
     @ObservedObject var model: PlayerTopPanelModel
     @FocusState private var focus: PlayerSubtitleStyleRules.Focus?
-    /// The delayed default focus; cancelled when the view closes.
-    @State private var defaultFocusTask: Task<Void, Never>?
-    /// The first control the focus landed on after the view opened (the engine's pick), and whether
-    /// the focus has since moved to another one (latched).
-    @State private var focusLanding: PlayerSubtitleStyleRules.Focus?
-    @State private var focusMoved = false
+    /// The delayed default focus (one step); ends on the user's first move or when the view closes.
+    @StateObject private var landing = FocusLandingSession(budget: 1)
     #if DEBUG
     @Environment(\.subtitleStyleProbe) private var probe
     #endif
@@ -156,14 +142,20 @@ struct PlayerSubtitleStyleView: View {
         let style = model.subtitleStyle ?? SubtitleStyleState.companion.DEFAULT
         VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
             header(capability, style: style)
-            sizeRow(capability, style: style)
-            backgroundRow(capability, style: style)
-            colorRow(capability, style: style)
-            toggleRow(capability, style: style)
-            resetRow(capability)
-                #if DEBUG
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { probe?.lastRowMaxY = $0 }
-                #endif
+            // The rows are one focus section: the header's Back target sits left of every control
+            // (the 240 pt label column), so without it Down from Back found nothing below (sim,
+            // review r2 P3-2) and a user on Back could not reach the rows.
+            VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+                sizeRow(capability, style: style)
+                backgroundRow(capability, style: style)
+                colorRow(capability, style: style)
+                toggleRow(capability, style: style)
+                resetRow(capability)
+                    #if DEBUG
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { probe?.lastRowMaxY = $0 }
+                    #endif
+            }
+            .focusSection()
         }
         .frame(maxWidth: 1100, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -177,28 +169,15 @@ struct PlayerSubtitleStyleView: View {
             // default control once SwiftUI has drawn it (the Sync Line list's pattern), unless the
             // user has already moved inside the view.
             let target = PlayerSubtitleStyleRules.defaultFocus(capability)
-            focusLanding = focus
-            focusMoved = false
-            defaultFocusTask?.cancel()
-            defaultFocusTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                guard !Task.isCancelled,
-                      PlayerSubtitleStyleRules.delayedDefaultApplies(
-                          viewStillOpen: model.subtitlesSubview?.kind == .style, userMoved: focusMoved)
+            landing.start { session in
+                guard await session.wait(PlayerSubtitleStyleRules.delayedDefaultSec),
+                      model.subtitlesSubview?.kind == .style, session.mayAct()
                 else { return }
                 focus = target
             }
         }
-        .onChange(of: focus) { _, now in
-            if focusLanding == nil {
-                focusLanding = now
-            } else if PlayerSubtitleStyleRules.isUserMove(landing: focusLanding, now: now) {
-                focusMoved = true
-            }
-        }
         .onDisappear {
-            defaultFocusTask?.cancel()
-            defaultFocusTask = nil
+            landing.end()
             #if DEBUG
             probe?.styleView = nil
             probe?.lastRowMaxY = nil
