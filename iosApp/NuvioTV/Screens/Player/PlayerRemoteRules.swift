@@ -1,8 +1,47 @@
 import Foundation
 
+/// The Subtitles popover's sub-views (spec S5 3.1): the Style view and Sync Line. Only the kind is
+/// defined in wave W3 part A, for `OverlaySubviewRule`; nothing stores or publishes one yet (Sync Line
+/// is still the Subtitles tab's own `@State`). The stored `SubtitlesSubview` on the panel model, with
+/// Sync Line's session, comes with the Style view and maps to this kind.
+enum SubtitlesSubviewKind: Equatable {
+    case style
+    case syncLine
+}
+
+/// Spec S5 3.1: the ONE decision for which sub-view Menu backs out of. A stored sub-view counts only
+/// while its owner is the open overlay, so a sub-view left set by a missed clearing path never takes
+/// Menu: the Cast actor view only with the Cast shelf open, a Subtitles sub-view only with the
+/// Subtitles popover open. Pure.
+enum OverlaySubviewRule {
+    enum Effective: Equatable {
+        case actor      // the Cast shelf's compact actor view
+        case style      // the Subtitles popover's Style view
+        case syncLine   // the Subtitles popover's Sync Line view
+    }
+
+    /// The sub-view Menu backs out of, or nil.
+    static func effective(openPopover: PillKind?, openInfoPill: PlayerInfoPill?,
+                          actorViewOpen: Bool, subtitlesSubview: SubtitlesSubviewKind?) -> Effective? {
+        if openInfoPill == .cast, actorViewOpen { return .actor }
+        if openPopover == .subtitles, let subtitlesSubview {
+            switch subtitlesSubview {
+            case .style: return .style
+            case .syncLine: return .syncLine
+            }
+        }
+        return nil
+    }
+
+    /// The bar's chrome fades while the Style view is effective (derived, never stored; spec S5 3.1).
+    static func chromeFaded(_ effective: Effective?) -> Bool { effective == .style }
+}
+
 /// What Menu does on the mpv player, highest precedence first (P1 spec, Insights levels added
-/// 2026-11-01): a presented controller takes it, then inside an open shelf or popover one level per
-/// press (the Cast actor view back to the cards, then the shelf or popover closes back to its pill),
+/// 2026-11-01, spec S5 3.1): a presented controller takes it, then inside an open shelf or popover one
+/// level per press (an effective sub-view (`OverlaySubviewRule`) backs out first: the Cast actor view
+/// back to the cards, the Style view or Sync Line back to the track list; then the shelf or popover
+/// closes back to its pill),
 /// then an active step/scan is cancelled, then the up-next chip is dismissed, then a focused disc
 /// hides the bar, a focused text pill only loses its focus (the bar stays: device pass 2026-11-01,
 /// the approved levels are shelf → pill row → bar → exit), then the bar hides, and only then the
@@ -10,7 +49,7 @@ import Foundation
 enum MenuPrecedence {
     enum Action: Equatable {
         case panel           // a presented controller handles it (it never reaches the player)
-        case actorBack       // the Cast shelf's actor view closes back to the card row
+        case subviewBack     // the effective sub-view closes back one level (`menuBack()`)
         case closeOverlay    // the open shelf or popover closes; its pill keeps the focus
         case cancelMode      // stepping / scrubbing: nothing committed; scanning: back to the scan origin
         case dismissUpNext
@@ -20,12 +59,13 @@ enum MenuPrecedence {
         case exit
     }
 
-    static func resolve(panelOpen: Bool, actorViewOpen: Bool = false, overlayOpen: Bool = false,
+    /// `subview` is `OverlaySubviewRule.effective(…)`; it counts only while an overlay is open.
+    static func resolve(panelOpen: Bool, subview: OverlaySubviewRule.Effective? = nil, overlayOpen: Bool = false,
                         modeActive: Bool, upNextShowing: Bool,
                         pillFocused: Bool, infoPillFocused: Bool = false, barUp: Bool) -> Action {
         if panelOpen { return .panel }
         if overlayOpen {
-            return actorViewOpen ? .actorBack : .closeOverlay
+            return subview != nil ? .subviewBack : .closeOverlay
         }
         if modeActive { return .cancelMode }
         if upNextShowing { return .dismissUpNext }

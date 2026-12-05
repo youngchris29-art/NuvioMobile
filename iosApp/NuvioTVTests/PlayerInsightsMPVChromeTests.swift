@@ -186,7 +186,7 @@ final class PlayerInsightsMPVChromeTests: XCTestCase {
     private func menu(panel: Bool = false, actor: Bool = false, overlay: Bool = false, mode: Bool = false,
                       upNext: Bool = false, pill: Bool = false, infoPill: Bool = false,
                       bar: Bool = false) -> MenuPrecedence.Action {
-        MenuPrecedence.resolve(panelOpen: panel, actorViewOpen: actor, overlayOpen: overlay, modeActive: mode,
+        MenuPrecedence.resolve(panelOpen: panel, subview: actor ? .actor : nil, overlayOpen: overlay, modeActive: mode,
                                upNextShowing: upNext, pillFocused: pill, infoPillFocused: infoPill, barUp: bar)
     }
 
@@ -196,7 +196,7 @@ final class PlayerInsightsMPVChromeTests: XCTestCase {
     }
 
     func testActorViewBacksOutFirstInsideTheShelf() {
-        XCTAssertEqual(menu(actor: true, overlay: true, upNext: true, infoPill: true, bar: true), .actorBack)
+        XCTAssertEqual(menu(actor: true, overlay: true, upNext: true, infoPill: true, bar: true), .subviewBack)
     }
 
     func testActorViewWithoutAnOpenShelfIsIgnored() {
@@ -226,7 +226,7 @@ final class PlayerInsightsMPVChromeTests: XCTestCase {
 
     func testOneLevelPerPressSequence() {
         // actor view → shelf → pill row unfocused (bar stays) → bar hidden → exit
-        XCTAssertEqual(menu(actor: true, overlay: true, infoPill: true, bar: true), .actorBack)
+        XCTAssertEqual(menu(actor: true, overlay: true, infoPill: true, bar: true), .subviewBack)
         XCTAssertEqual(menu(overlay: true, infoPill: true, bar: true), .closeOverlay)
         XCTAssertEqual(menu(infoPill: true, bar: true), .unfocusInfoPill)
         XCTAssertEqual(menu(bar: true), .hideBar)
@@ -249,7 +249,7 @@ final class PlayerInsightsMPVChromeTests: XCTestCase {
     }
 
     func testNewLevelsSwallowTheirRelease() {
-        XCTAssertTrue(MenuPrecedence.swallowsRelease(.actorBack))
+        XCTAssertTrue(MenuPrecedence.swallowsRelease(.subviewBack))
         XCTAssertTrue(MenuPrecedence.swallowsRelease(.closeOverlay))
         XCTAssertTrue(MenuPrecedence.swallowsRelease(.unfocusInfoPill))
     }

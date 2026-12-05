@@ -341,7 +341,7 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
             // the bar stays (back on the track), the next Menu hides it, the one after exits.
             state.transport.focusedInfoPill = nil
             flashControls()
-        case .actorBack:
+        case .subviewBack:
             // Insights: the Cast actor view backs out to the card row; the shelf stays.
             _ = state.panelModel?.menuBack()
         case .closeOverlay:
@@ -358,7 +358,11 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
         return MenuPrecedence.resolve(
             // A presented controller takes its own presses.
             panelOpen: host?.presentedViewController != nil,
-            actorViewOpen: t.openInfoPill == .cast && state.panelModel?.actorView != nil,
+            // Spec S5 3.1: one rule for every sub-view. No Subtitles sub-view is stored yet (W3
+            // part A), so this is today's Cast actor view rule exactly.
+            subview: OverlaySubviewRule.effective(openPopover: t.openPopover, openInfoPill: t.openInfoPill,
+                                                  actorViewOpen: state.panelModel?.actorView != nil,
+                                                  subtitlesSubview: nil),
             overlayOpen: t.overlayOpen,
             modeActive: transport.mode.isActive,
             upNextShowing: state.upNextVisible?() ?? false,
@@ -373,7 +377,7 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
         let action = currentMenuAction()
         NSLog("[MenuProbe] overlay menu action=%@", String(describing: action))
         switch action {
-        case .actorBack:
+        case .subviewBack:
             _ = state.panelModel?.menuBack()
         case .closeOverlay:
             closeOverlay()
@@ -675,7 +679,7 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
                     MenuProbe.dumpResponderChain(from: host, tag: "exit")
                     #endif
                     host.exitPlayer()
-                case .actorBack, .closeOverlay, .cancelMode, .dismissUpNext, .hidePill, .unfocusInfoPill, .hideBar:
+                case .subviewBack, .closeOverlay, .cancelMode, .dismissUpNext, .hidePill, .unfocusInfoPill, .hideBar:
                     // Consumed, but PERFORMED ON RELEASE (`pressesEnded`). Acting here changed the
                     // view tree while the press was still down (the bar leaving, the chip leaving),
                     // and the system then treated the half-finished Menu as unhandled and dismissed
