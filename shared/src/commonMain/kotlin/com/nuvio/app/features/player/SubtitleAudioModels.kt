@@ -17,6 +17,33 @@ data class SubtitleTrack(
     val isForced: Boolean = false,
 )
 
+/**
+ * The subtitle formats worth a badge next to the track title (upstream `6c7386681`): ASS for styled
+ * text, PGS, VobSub and DVB for picture subtitles. [label] is the badge text, shown verbatim.
+ */
+enum class SubtitleFormatBadge(val label: String) {
+    ASS("ASS"),
+    PGS("PGS"),
+    VOBSUB("VobSub"),
+    DVB("DVB"),
+}
+
+/** The badge for an engine codec name (libmpv / FFmpeg names), case and surrounding space ignored. */
+fun subtitleFormatBadgeForCodec(codec: String?): SubtitleFormatBadge? =
+    when (codec?.trim()?.lowercase()) {
+        "ass", "ssa" -> SubtitleFormatBadge.ASS
+        "hdmv_pgs_subtitle", "pgssub" -> SubtitleFormatBadge.PGS
+        "dvd_subtitle", "dvdsub" -> SubtitleFormatBadge.VOBSUB
+        "dvb_subtitle", "dvbsub" -> SubtitleFormatBadge.DVB
+        else -> null
+    }
+
+/** ASS when the URL's path (before any `#` fragment or `?` query) ends in `.ass` or `.ssa`, else null. */
+fun subtitleFormatBadgeForAddonUrl(url: String?): SubtitleFormatBadge? {
+    val path = url?.substringBefore('#')?.substringBefore('?')?.trimEnd('/')?.lowercase() ?: return null
+    return if (path.endsWith(".ass") || path.endsWith(".ssa")) SubtitleFormatBadge.ASS else null
+}
+
 data class AddonSubtitle(
     val id: String,
     val url: String,
@@ -24,7 +51,11 @@ data class AddonSubtitle(
     val display: String,
     val addonName: String? = null,
     val isSelected: Boolean = false,
-)
+) {
+    /** Derived from [url]; not part of equality or the constructor. */
+    val formatBadge: SubtitleFormatBadge?
+        get() = subtitleFormatBadgeForAddonUrl(url)
+}
 
 const val SUBTITLE_DELAY_MIN_MS = -60_000
 const val SUBTITLE_DELAY_MAX_MS = 60_000
