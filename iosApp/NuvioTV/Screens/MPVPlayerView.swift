@@ -1962,45 +1962,22 @@ final class MPVTVPlayerViewController: UIViewController {
 
     // MARK: - Subtitle appearance (mirrors the mobile libmpv mapping)
 
-    /// Push the user's subtitle style into libmpv. Colors are `SubtitleColor` argb longs (0xAARRGGBB);
-    /// the size/outline/border-style formulas match `PlayerEngine.android`'s `applySubtitleStyle`.
+    /// Spec S5 3.3: the ONE function that pushes the subtitle style into libmpv. Main thread only
+    /// (this controller is `@MainActor`); it reads the settings watcher's latest style when it runs
+    /// and sets every property of `MPVSubtitleStyleProps` for it, so overlapping triggers (the
+    /// watcher, file load) apply in order and the last one leaves the set for the latest style.
+    /// Callers: the settings watcher (live, once the file is loaded) and file load. W2 passes no
+    /// track input (`.unknown`): every kind gives the same set. Does nothing after `destroyPlayer`.
     private func applySubtitleStyle() {
         guard mpv != nil, let style = playerSettings?.subtitleStyle else { return }
-        setMpvString("sub-ass-override", "no")
-        setMpvString("sub-color", mpvColorString(style.textColor))
-        setMpvString("sub-back-color", mpvColorString(style.backgroundColor))
-        setMpvString("sub-outline-color", mpvColorString(style.outlineColor))
-        setMpvString("sub-border-color", mpvColorString(style.outlineColor))
-        setMpvString("sub-border-style", subtitleBorderStyle(style))
-        setMpvString("sub-bold", style.bold ? "yes" : "no")
-        setMpvInt("sub-font-size", subtitleFontSize(style))
-        let outline = subtitleOutlineSize(style)
-        setMpvInt("sub-outline-size", outline)
-        setMpvInt("sub-border-size", outline)
-        setMpvInt("sub-pos", Int64(max(0, min(100, 100 - Int(style.bottomOffset) / 10))))
-        setMpvString("sub-filter-sdh", style.stripSdh ? "yes" : "no")
-        setMpvString("sub-filter-sdh-harder", style.stripSdh ? "yes" : "no")
-    }
-
-    private func mpvColorString(_ argb: Int64) -> String {
-        let a = (argb >> 24) & 0xFF, r = (argb >> 16) & 0xFF, g = (argb >> 8) & 0xFF, b = argb & 0xFF
-        return String(format: "#%02X%02X%02X%02X", a, r, g, b)
-    }
-
-    private func subtitleFontSize(_ s: SubtitleStyleState) -> Int64 {
-        let scaled = Int(Double(s.fontSizeSp) * (55.0 / 18.0))
-        return Int64(max(36, min(122, scaled)))
-    }
-
-    private func subtitleOutlineSize(_ s: SubtitleStyleState) -> Int64 {
-        guard s.outlineEnabled else { return 0 }
-        return Int64(max(1, Int(Double(s.outlineWidth) * 1.5)))
-    }
-
-    private func subtitleBorderStyle(_ s: SubtitleStyleState) -> String {
-        if s.outlineEnabled { return "outline-and-shadow" }
-        let backgroundAlpha = (s.backgroundColor >> 24) & 0xFF
-        return backgroundAlpha > 0 ? "opaque-box" : "outline-and-shadow"
+        let props = MPVSubtitleStyleProps.resolve(style, kind: .unknown)
+        for (name, value) in props.properties {
+            switch value {
+            case .string(let text): setMpvString(name, text)
+            case .int(let number): setMpvInt(name, number)
+            case .double(let number): setMpvDouble(name, number)
+            }
+        }
     }
 
     #if DEBUG
