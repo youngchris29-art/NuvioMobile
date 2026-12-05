@@ -20,9 +20,9 @@ struct SubtitlesAudioSettingsPane: View {
                     onTextColor: { model.setSubtitleTextColor($0) },
                     onSize: { model.setSubtitleFontSize($0) },
                     onBackgroundMark: { model.setSubtitleBackgroundMark($0) },
-                    onBold: { model.setSubtitleBold($0) },
-                    onOutline: { model.setSubtitleOutline($0) },
-                    onStripSdh: { model.setSubtitleStripSdh($0) }
+                    onBold: { model.toggleSubtitleBold() },
+                    onOutline: { model.toggleSubtitleOutline() },
+                    onStripSdh: { model.toggleSubtitleStripSdh() }
                 )
             } else {
                 Text("Loading subtitle settings\u{2026}")
@@ -96,9 +96,11 @@ private struct SubtitleAppearanceControls: View {
     let onSize: (Int32) -> Void
     /// A background opacity mark, 0 (Off) … 10 (100 %).
     let onBackgroundMark: (Int32) -> Void
-    let onBold: (Bool) -> Void
-    let onOutline: (Bool) -> Void
-    let onStripSdh: (Bool) -> Void
+    /// A switch press: flips the stored value (the row's own `isOn` is ignored, see
+    /// `SettingsViewModel.toggleSubtitleBold`).
+    let onBold: () -> Void
+    let onOutline: () -> Void
+    let onStripSdh: () -> Void
     #if DEBUG
     /// Spec S5 G4: laid-out sizes for `debug_subtitlePreviewProbe` (never accessibility frames).
     @State private var probeRowWidth: CGFloat = 0
@@ -154,19 +156,19 @@ private struct SubtitleAppearanceControls: View {
         SettingsToggleRow(
             title: String(localized: "Bold"),
             subtitle: String(localized: "Use a heavier subtitle font"),
-            isOn: Binding(get: { style.bold }, set: { onBold($0) }),
+            isOn: Binding(get: { style.bold }, set: { _ in onBold() }),
             descriptionID: .subtitlesBold
         )
         SettingsToggleRow(
             title: String(localized: "Outline"),
             subtitle: String(localized: "Draw an outline around text for readability"),
-            isOn: Binding(get: { style.outlineEnabled }, set: { onOutline($0) }),
+            isOn: Binding(get: { style.outlineEnabled }, set: { _ in onOutline() }),
             descriptionID: .subtitlesOutline
         )
         SettingsToggleRow(
             title: String(localized: "Strip SDH Subtitles"),
             subtitle: String(localized: "Hide sound descriptions and speaker labels from text subtitles."),
-            isOn: Binding(get: { style.stripSdh }, set: { onStripSdh($0) }),
+            isOn: Binding(get: { style.stripSdh }, set: { _ in onStripSdh() }),
             descriptionID: .subtitlesStripSdh
         )
     }

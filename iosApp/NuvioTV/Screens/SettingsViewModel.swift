@@ -832,11 +832,14 @@ final class SettingsViewModel: ObservableObject {
     /// A background opacity mark from the Background list: 0 = Off, 1…10 = 10 %…100 %. RGB is kept.
     func setSubtitleBackgroundMark(_ mark: Int32) { SubtitleStyleEdits.apply(SubtitleStyleEdit.SetOpacityMark(k: mark)) }
 
-    func setSubtitleBold(_ bold: Bool) { SubtitleStyleEdits.apply(SubtitleStyleEdit.SetBold(enabled: bold)) }
+    /// The three switches send a flip of the value stored when the press runs, not the value the
+    /// row last drew: two presses before the row redraws would otherwise name the same value and the
+    /// second would be lost (S5 W3 B2, the Settings side of review r3 P2-2).
+    func toggleSubtitleBold() { SubtitleStyleEdits.apply(SubtitleStyleEdit.ToggleBold()) }
 
-    func setSubtitleOutline(_ enabled: Bool) { SubtitleStyleEdits.apply(SubtitleStyleEdit.SetOutline(enabled: enabled)) }
+    func toggleSubtitleOutline() { SubtitleStyleEdits.apply(SubtitleStyleEdit.ToggleOutline()) }
 
-    func setSubtitleStripSdh(_ enabled: Bool) { SubtitleStyleEdits.apply(SubtitleStyleEdit.SetStripSdh(enabled: enabled)) }
+    func toggleSubtitleStripSdh() { SubtitleStyleEdits.apply(SubtitleStyleEdit.ToggleStripSdh()) }
 
     // MARK: - Track languages
 

@@ -51,6 +51,22 @@ final class SubtitleStyleEditsTests: XCTestCase {
         }
     }
 
+    /// S5 W3 B2: the Settings page's Strip SDH switch sends the same kind of toggle. Two presses
+    /// with no row redraw in between restore the original value; neither is lost.
+    func testTwoStripSdhTogglesWithNoViewUpdateInBetweenRestoreTheOriginal() {
+        for strip in [false, true] {
+            let original = style(stripSdh: strip)
+            var stored = original
+            var writes: [Bool] = []
+            for _ in 0..<2 {
+                SubtitleStyleEdits.apply(SubtitleStyleEdit.ToggleStripSdh(), read: { stored },
+                                         write: { stored = $0; writes.append($0.stripSdh) })
+            }
+            XCTAssertEqual(stored, original)
+            XCTAssertEqual(writes, [!strip, strip])
+        }
+    }
+
     func testNoWriteWhenThePressChangesNothing() {
         var writes = 0
         let atMax = style(sp: 40)

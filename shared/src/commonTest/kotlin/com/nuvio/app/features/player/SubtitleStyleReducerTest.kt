@@ -146,6 +146,15 @@ class SubtitleStyleReducerTest {
         assertSame(custom, reduce(custom, SubtitleStyleEdit.SetStripSdh(true)))
     }
 
+    /** The Settings page's Strip SDH switch: a flip of the stored value, two in a row restore it. */
+    @Test
+    fun toggleStripSdhFlipsOnlyItsOwnField() {
+        for (start in listOf(custom, custom.copy(stripSdh = !custom.stripSdh), SubtitleStyleState.DEFAULT)) {
+            assertEquals(start.copy(stripSdh = !start.stripSdh), reduce(start, SubtitleStyleEdit.ToggleStripSdh))
+            assertEquals(start, reduce(reduce(start, SubtitleStyleEdit.ToggleStripSdh), SubtitleStyleEdit.ToggleStripSdh))
+        }
+    }
+
     @Test
     fun resetFiveResetsTheFiveControls() {
         val reset = reduce(custom, SubtitleStyleEdit.ResetFive)

@@ -165,6 +165,9 @@ sealed class SubtitleStyleEdit {
 
     data class SetStripSdh(val enabled: Boolean) : SubtitleStyleEdit()
 
+    /** Strip SDH flipped from the value stored when the press is applied (see [ToggleBold]). */
+    data object ToggleStripSdh : SubtitleStyleEdit()
+
     /**
      * Reset to Default for the five controls (Text Color, Size, Background, Bold, Outline on/off).
      * Strip SDH, forced subtitles, preferred-only, outline colour and width, and bottom offset are kept.
@@ -205,6 +208,7 @@ object SubtitleStyleReducer {
             SubtitleStyleEdit.ToggleBold -> style.copy(bold = !style.bold)
             SubtitleStyleEdit.ToggleOutline -> style.copy(outlineEnabled = !style.outlineEnabled)
             is SubtitleStyleEdit.SetStripSdh -> style.copy(stripSdh = edit.enabled)
+            SubtitleStyleEdit.ToggleStripSdh -> style.copy(stripSdh = !style.stripSdh)
             SubtitleStyleEdit.ResetFive -> {
                 val d = SubtitleStyleState.DEFAULT
                 style.copy(
