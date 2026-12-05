@@ -561,12 +561,28 @@ private struct NativeProbeLabel: View {
         let pos = player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
         let rate: Float = player.map { $0.timeControlStatus == .paused ? $0.defaultRate : $0.rate } ?? 0
         let bar = barVisible.map { $0 ? "1" : "0" } ?? "u"
-        return "pos=\(String(format: "%.1f", pos.isFinite ? pos : 0)) speed=\(String(format: "%g", rate))"
+        let core = "pos=\(String(format: "%.1f", pos.isFinite ? pos : 0)) speed=\(String(format: "%g", rate))"
             + " paused=\(coordinator.isPaused ? 1 : 0) bar=\(bar) card=\(card ? 1 : 0)"
             + " stage=\(coordinator.loadingStage.logToken) chapters=\(coordinator.chapters.count)"
             + " subs=\(coordinator.subtitleRenditionsByName.count) late=\(coordinator.lateState)"
             + " panel=\(panel ? 1 : 0) barHidden=\(barHidden ? 1 : 0) since=\(pausedSince == nil ? 0 : 1)"
             + " rebuilding=\(coordinator.isRebuildingItem ? 1 : 0) \(coordinator.returnProbeText)"
+        return core + " " + subtitleFields
+    }
+
+    /// S5: `subsel=<selected rendition | off> subdef=<DEFAULT rendition of the served master | ->
+    /// sub0=<last completed send of sub-0's body, status:bytes:empty|vtt | ->`, percent-encoded.
+    private var subtitleFields: String {
+        let selected = Self.encoded(coordinator.debugSubtitleSelection ?? "off")
+        let masterDefault = Self.encoded(coordinator.debugMasterDefaultSubtitle ?? "-")
+        let wire = Self.encoded(coordinator.debugSubtitleWire[0] ?? "-")
+        return "subsel=\(selected) subdef=\(masterDefault) sub0=\(wire)"
+    }
+
+    /// S5: probe values that may carry spaces or colons are percent-encoded (alphanumerics kept),
+    /// so the legs' space-split parser sees one token per field; the legs decode them.
+    private static func encoded(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "-"
     }
 }
 #endif

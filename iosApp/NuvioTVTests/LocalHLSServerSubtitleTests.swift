@@ -64,4 +64,279 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
         XCTAssertTrue(unknown.first { $0.contains("NAME=\"English\"") }?.contains("DEFAULT=YES") == true)
         XCTAssertTrue(unknown.first { $0.contains("NAME=\"French\"") }?.contains("DEFAULT=NO") == true)
     }
+
+    // MARK: - S5: a known subtitle body never answers 404 (live loopback)
+
+    /// An ASS file: the existing converter rejects it (no `-->` line).
+    private let assBody = Data("[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello\n".utf8)
+    /// A real body longer than 21 bytes, so `bytes=20-` is a valid range on it.
+    private let srtBody = Data("1\n00:00:01,000 --> 00:00:02,000\nHello there\n".utf8)
+    private let tabSettingsVTT = Data("WEBVTT\n\n00:01.000 --> 00:02.000\talign:start\nHello\n".utf8)
+    private let emptyVTT = Data("WEBVTT\n\n".utf8)
+
+    /// A live server with the English rendition (index 0) whose subtitle fetch is `fetch`.
+    private func liveServer(_ fetch: SubtitleFetchScript) throws -> (LocalHLSServer, URL) {
+        let s = LocalHLSServer(rootDir: FileManager.default.temporaryDirectory, map: try map(), signaling: sig,
+                               bandwidth: 8_000_000, subtitles: [english], subtitleFlags: [.legacy],
+                               producingInfo: { (1, nil) }, requestReposition: { _ in },
+                               subtitleFetch: fetch.fetch)
+        let started = expectation(description: "server up")
+        var master: URL?
+        s.start(masterName: "master.m3u8") { url in master = url; started.fulfill() }
+        wait(for: [started], timeout: 5)
+        return (s, try XCTUnwrap(master).deletingLastPathComponent())
+    }
+
+    /// One request against the loopback server; waits for the answer.
+    private func request(_ base: URL, _ name: String, method: String = "GET", range: String? = nil,
+                         timeout: TimeInterval = 8) throws -> (status: Int, headers: [AnyHashable: Any], body: Data) {
+        var req = URLRequest(url: base.appendingPathComponent(name), timeoutInterval: timeout)
+        req.httpMethod = method
+        if let range { req.setValue(range, forHTTPHeaderField: "Range") }
+        let box = AnswerBox()
+        let done = expectation(description: "\(method) \(name)")
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            box.set(response as? HTTPURLResponse, data)
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: timeout + 2)
+        let (response, data) = box.get()
+        let http = try XCTUnwrap(response, "no HTTP answer for \(method) \(name)")
+        return (http.statusCode, http.allHeaderFields, data ?? Data())
+    }
+
+    /// Starts a GET in the background (for held fetches); the returned expectation fulfils when it
+    /// is answered, and the box holds the answer.
+    private func startRequest(_ base: URL, _ name: String) -> (XCTestExpectation, AnswerBox, URLSessionDataTask) {
+        let box = AnswerBox()
+        let done = expectation(description: "GET \(name)")
+        let task = URLSession.shared.dataTask(with: URLRequest(url: base.appendingPathComponent(name), timeoutInterval: 8)) { data, response, _ in
+            box.set(response as? HTTPURLResponse, data)
+            done.fulfill()
+        }
+        task.resume()
+        return (done, box, task)
+    }
+
+    private func header(_ headers: [AnyHashable: Any], _ key: String) -> String? {
+        headers.first { ($0.key as? String)?.lowercased() == key.lowercased() }?.value as? String
+    }
+
+    /// Waits until the script holds `count` fetches.
+    private func waitHeld(_ fetch: SubtitleFetchScript, _ count: Int, timeout: TimeInterval = 5) {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end, fetch.heldCount < count { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertEqual(fetch.heldCount, count, "fetches held")
+    }
+
+    func testUnconvertibleGetAnswers200EmptyVTT() throws {
+        let fetch = SubtitleFetchScript(results: [(200, assBody)])
+        let (s, base) = try liveServer(fetch)
+        defer { s.stop() }
+        let answer = try request(base, "sub-0.vtt")
+        XCTAssertEqual(answer.status, 200)
+        XCTAssertEqual(header(answer.headers, "Content-Type"), "text/vtt")
+        XCTAssertEqual(answer.body, emptyVTT)
+        XCTAssertEqual(header(answer.headers, "Content-Length"), "8")
+    }
+
+    func testUnconvertibleHeadAnswers200NoBody() throws {
+        let fetch = SubtitleFetchScript(results: [(200, assBody)])
+        let (s, base) = try liveServer(fetch)
+        defer { s.stop() }
+        let answer = try request(base, "sub-0.vtt", method: "HEAD")
+        XCTAssertEqual(answer.status, 200)
+        XCTAssertEqual(header(answer.headers, "Content-Type"), "text/vtt")
+        XCTAssertEqual(header(answer.headers, "Content-Length"), "8")
+        XCTAssertTrue(answer.body.isEmpty)
+    }
+
+    func testTransportErrorAnswersEmpty() throws {
+        let fetch = SubtitleFetchScript(results: [(0, nil)])
+        let (s, base) = try liveServer(fetch)
+        defer { s.stop() }
+        let answer = try request(base, "sub-0.vtt")
+        XCTAssertEqual(answer.status, 200)
+        XCTAssertEqual(answer.body, emptyVTT)
+    }
+
+    func testHttp404SourceAnswersEmpty() throws {
+        let fetch = SubtitleFetchScript(results: [(404, Data("Not found".utf8))])
+        let (s, base) = try liveServer(fetch)
+        defer { s.stop() }
+        let answer = try request(base, "sub-0.vtt")
+        XCTAssertEqual(answer.status, 200)
+        XCTAssertEqual(answer.body, emptyVTT)
+    }
+
+    func testLatchedFailureAnswersEmptyWithoutRefetch() throws {
+        let fetch = SubtitleFetchScript(results: [(200, assBody), (200, srtBody)])
+        let (s, base) = try liveServer(fetch)
+        defer { s.stop() }
+        XCTAssertEqual(try request(base, "sub-0.vtt").body, emptyVTT)
+        let second = try request(base, "sub-0-g3.vtt")
+        XCTAssertEqual(second.status, 200)
+        XCTAssertEqual(second.body, emptyVTT)
+        XCTAssertEqual(fetch.fetchCount, 1, "a latched failure never refetches")
+    }
+
+    func testUnknownIndexStill404() throws {
+        let fetch = SubtitleFetchScript(results: [(200, srtBody)])
+        let (s, base) = try liveServer(fetch)
+        defer { s.stop() }
+        XCTAssertEqual(try request(base, "sub-7.vtt").status, 404)
+        XCTAssertEqual(try request(base, "sub-x.vtt").status, 404)
+        XCTAssertEqual(fetch.fetchCount, 0)
+    }
+
+    /// The empty answer follows the same response rules as a real body: the 200/206 choice and
+    /// Content-Range follow the body's own length.
+    func testRangeAgainstBothLengths() throws {
+        let realVTT = try XCTUnwrap(SubtitleVTT.webVTT(from: srtBody, stripSdh: false))
+        XCTAssertGreaterThanOrEqual(Data(realVTT.utf8).count, 21, "fixture premise: the real body is at least 21 bytes")
+
+        let failing = SubtitleFetchScript(results: [(200, assBody)])
+        let (s1, base1) = try liveServer(failing)
+        let emptyHead = try request(base1, "sub-0.vtt", range: "bytes=0-3")
+        XCTAssertEqual(emptyHead.status, 206)
+        XCTAssertEqual(emptyHead.body, Data("WEBV".utf8))
+        XCTAssertEqual(header(emptyHead.headers, "Content-Range"), "bytes 0-3/8")
+        let emptyTail = try request(base1, "sub-0.vtt", range: "bytes=20-")
+        XCTAssertEqual(emptyTail.status, 200, "a range past the 8-byte body gets the whole body")
+        XCTAssertEqual(emptyTail.body, emptyVTT)
+        s1.stop()
+
+        let working = SubtitleFetchScript(results: [(200, srtBody)])
+        let (s2, base2) = try liveServer(working)
+        defer { s2.stop() }
+        let realBytes = Data(realVTT.utf8)
+        let realHead = try request(base2, "sub-0.vtt", range: "bytes=0-3")
+        XCTAssertEqual(realHead.status, 206)
+        XCTAssertEqual(realHead.body, realBytes.subdata(in: 0..<4))
+        let realTail = try request(base2, "sub-0.vtt", range: "bytes=20-")
+        XCTAssertEqual(realTail.status, 206)
+        XCTAssertEqual(realTail.body, realBytes.subdata(in: 20..<realBytes.count))
+        XCTAssertEqual(header(realTail.headers, "Content-Range"), "bytes 20-\(realBytes.count - 1)/\(realBytes.count)")
+    }
+
+    func testTabSettingsVTTServedUnchanged() throws {
+        let fetch = SubtitleFetchScript(results: [(200, tabSettingsVTT)])
+        let (s, base) = try liveServer(fetch)
+        defer { s.stop() }
+        let expected = try XCTUnwrap(SubtitleVTT.webVTT(from: tabSettingsVTT))
+        let answer = try request(base, "sub-0.vtt")
+        XCTAssertEqual(answer.status, 200)
+        XCTAssertEqual(answer.body, Data(expected.utf8))
+        XCTAssertEqual(try request(base, "sub-0.vtt").body, Data(expected.utf8), "the cached body is the same bytes")
+    }
+
+    /// Two concurrent first requests whose fetches complete success first, then failure: the
+    /// failure never replaces the cached body.
+    func testSuccessThenFailureKeepsBody() throws {
+        let fetch = SubtitleFetchScript(hold: true)
+        let (s, base) = try liveServer(fetch)
+        defer { s.stop() }
+        let expected = try XCTUnwrap(SubtitleVTT.webVTT(from: srtBody, stripSdh: false))
+        let (firstDone, first, _) = startRequest(base, "sub-0.vtt")
+        let (secondDone, second, _) = startRequest(base, "sub-0.vtt")
+        waitHeld(fetch, 2)
+        fetch.release(0, status: 200, data: srtBody)
+        wait(for: [firstDone], timeout: 5)
+        fetch.release(1, status: 200, data: assBody)
+        wait(for: [secondDone], timeout: 5)
+        XCTAssertEqual(first.get().1, Data(expected.utf8))
+        XCTAssertEqual(second.get().1, Data(expected.utf8), "a later failure answers the cached body")
+        let third = try request(base, "sub-0.vtt")
+        XCTAssertEqual(third.body, Data(expected.utf8))
+        XCTAssertEqual(fetch.fetchCount, 2)
+    }
+
+    /// The same two fetches completing failure first, then success: the success caches and every
+    /// later request gets the real body.
+    func testFailureThenSuccessServesBody() throws {
+        let fetch = SubtitleFetchScript(hold: true)
+        let (s, base) = try liveServer(fetch)
+        defer { s.stop() }
+        let expected = try XCTUnwrap(SubtitleVTT.webVTT(from: srtBody, stripSdh: false))
+        let (firstDone, first, _) = startRequest(base, "sub-0.vtt")
+        let (secondDone, second, _) = startRequest(base, "sub-0.vtt")
+        waitHeld(fetch, 2)
+        fetch.release(0, status: 0, data: nil)
+        wait(for: [firstDone], timeout: 5)
+        fetch.release(1, status: 200, data: srtBody)
+        wait(for: [secondDone], timeout: 5)
+        XCTAssertEqual(first.get().1, emptyVTT)
+        XCTAssertEqual(second.get().1, Data(expected.utf8))
+        let third = try request(base, "sub-0.vtt")
+        XCTAssertEqual(third.status, 200)
+        XCTAssertEqual(third.body, Data(expected.utf8))
+        XCTAssertEqual(fetch.fetchCount, 2, "the success cleared the latch; nothing refetched")
+    }
+
+    func testCompletionAfterStopDoesNotCrash() throws {
+        let fetch = SubtitleFetchScript(hold: true)
+        let (s, base) = try liveServer(fetch)
+        let (cancelled, _, task) = startRequest(base, "sub-0.vtt")
+        waitHeld(fetch, 1)
+        task.cancel()
+        wait(for: [cancelled], timeout: 5)       // URLSession reports the cancellation
+        s.stop()
+        Thread.sleep(forTimeInterval: 0.2)
+        fetch.release(0, status: 200, data: srtBody)
+        Thread.sleep(forTimeInterval: 0.3)
+        // Reaching here without a crash is the assertion.
+        XCTAssertEqual(fetch.fetchCount, 1)
+    }
+}
+
+/// S5: a scripted subtitle fetch. Scripted results answer in order (asynchronously, as URLSession
+/// does); with `hold` every completion is kept until `release(_:status:data:)`.
+private final class SubtitleFetchScript: @unchecked Sendable {
+    private let lock = NSLock()
+    private var results: [(Int, Data?)]
+    private let hold: Bool
+    private var held: [@Sendable (Int, Data?) -> Void] = []
+    private var count = 0
+
+    init(results: [(Int, Data?)] = [], hold: Bool = false) {
+        self.results = results
+        self.hold = hold
+    }
+
+    var fetch: @Sendable (URL, @escaping @Sendable (Int, Data?) -> Void) -> Void {
+        { [self] _, done in self.handle(done) }
+    }
+
+    var fetchCount: Int { lock.lock(); defer { lock.unlock() }; return count }
+    var heldCount: Int { lock.lock(); defer { lock.unlock() }; return held.count }
+
+    private func handle(_ done: @escaping @Sendable (Int, Data?) -> Void) {
+        lock.lock()
+        count += 1
+        if hold {
+            held.append(done)
+            lock.unlock()
+            return
+        }
+        let next: (Int, Data?) = results.isEmpty ? (0, nil) : results.removeFirst()
+        lock.unlock()
+        let status = next.0, data = next.1
+        DispatchQueue.global().async { done(status, data) }
+    }
+
+    func release(_ index: Int, status: Int, data: Data?) {
+        lock.lock()
+        let done = held[index]
+        lock.unlock()
+        done(status, data)
+    }
+}
+
+/// One loopback answer, written from URLSession's queue and read by the test.
+private final class AnswerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var response: HTTPURLResponse?
+    private var data: Data?
+    func set(_ response: HTTPURLResponse?, _ data: Data?) { lock.lock(); self.response = response; self.data = data; lock.unlock() }
+    func get() -> (HTTPURLResponse?, Data?) { lock.lock(); defer { lock.unlock() }; return (response, data) }
 }

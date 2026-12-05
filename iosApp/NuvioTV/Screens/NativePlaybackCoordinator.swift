@@ -2241,6 +2241,29 @@ extension NativePlaybackCoordinator: NativeReturnHost {
             + " picture=\(returnPictureReady ? 1 : 0) nudged=\(runner.nudged ? 1 : 0) health=\(runner.lastHealth)"
             + " aud=\(aud) sub=\(sub) trail=\(runner.outcomeTrail.isEmpty ? "-" : runner.outcomeTrail.joined(separator: ","))"
     }
+
+    /// S5 probe: the loopback server's last completed send per subtitle body index.
+    var debugSubtitleWire: [Int: String] { server?.subtitleWireLog() ?? [:] }
+
+    /// S5 probe: the current legible selection's canonical name (nil = Off).
+    var debugSubtitleSelection: String? { currentLegibleName }
+
+    /// S5 probe: the NAME of the `TYPE=SUBTITLES … DEFAULT=YES` line of the master the server
+    /// renders right now (the same render AVPlayer is served), nil when none is DEFAULT.
+    var debugMasterDefaultSubtitle: String? {
+        guard let master = server?.renderedMasterPlaylist() else { return nil }
+        return Self.defaultSubtitleName(inMaster: master)
+    }
+
+    nonisolated static func defaultSubtitleName(inMaster master: String) -> String? {
+        for line in master.components(separatedBy: "\n")
+        where line.hasPrefix("#EXT-X-MEDIA:TYPE=SUBTITLES") && line.contains("DEFAULT=YES") {
+            guard let start = line.range(of: "NAME=\""),
+                  let end = line.range(of: "\"", range: start.upperBound..<line.endIndex) else { continue }
+            return String(line[start.upperBound..<end.lowerBound])
+        }
+        return nil
+    }
     #endif
 
     /// The one fallback of a return (spec 5.2.2): `.local`, at the authoritative position, from

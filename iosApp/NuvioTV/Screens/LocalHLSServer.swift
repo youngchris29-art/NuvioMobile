@@ -80,7 +80,17 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
     /// Converted addon VTT at offset zero, cached per rendition index. Delay variants are shifted
     /// from this base on demand (cheap — a few thousand timing lines).
     private var vttBase = [Int: String]()
-    private var vttFailed = Set<Int>()
+    /// S5: renditions whose body could not be fetched or converted, latched for the server's life
+    /// (as the old failure set was); they answer the empty WebVTT track, never 404.
+    private var unavailable = [Int: SubtitleBodyPlan.Reason]()
+    /// Downloads an add-on subtitle source: (HTTP status, 0 when there was no HTTP response; body).
+    /// Injected by the tests; the app uses `urlSessionSubtitleFetch`.
+    private let subtitleFetch: @Sendable (URL, @escaping @Sendable (Int, Data?) -> Void) -> Void
+    private static let emptyVTTData = Data(SubtitleBodyPlan.emptyVTT.utf8)
+    #if DEBUG
+    /// S5 probe: the last completed send per subtitle body index, `<status>:<bytes>:<empty|vtt>`.
+    private var _subtitleWire = [Int: String]()
+    #endif
     /// Subtitle delay in milliseconds, applied to the addon VTT bodies this server renders.
     private var _subtitleDelayMs = 0
     /// Bumped on every delay change; the media playlist names `sub-N-g<gen>.vtt`, so a refetched
@@ -142,8 +152,11 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
          iFrames: Bool = false,
          producingInfo: @escaping @Sendable () -> (producing: Int, pending: Int?),
          requestReposition: @escaping @Sendable (Int) -> Void,
-         noteSegmentRequest: @escaping @Sendable (Int) -> Void = { _ in }) {
+         noteSegmentRequest: @escaping @Sendable (Int) -> Void = { _ in },
+         subtitleFetch: @escaping @Sendable (URL, @escaping @Sendable (Int, Data?) -> Void) -> Void
+             = LocalHLSServer.urlSessionSubtitleFetch) {
         self.rootDir = rootDir
+        self.subtitleFetch = subtitleFetch
         self.map = map
         self._signaling = signaling
         self.audioRenditions = audioRenditions
@@ -173,6 +186,17 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
         self.requestReposition = requestReposition
         self.noteSegmentRequest = noteSegmentRequest
         self.token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    }
+
+    /// The app's subtitle download: one `URLSession.shared` data task with a 10 s timeout; the status
+    /// is the HTTP status code, or 0 when there was no HTTP response.
+    static let urlSessionSubtitleFetch: @Sendable (URL, @escaping @Sendable (Int, Data?) -> Void) -> Void = { url, done in
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            done(status, data)
+        }.resume()
     }
 
     private func subtitleSnapshot() -> ([SubtitleRendition], [SubtitleRenditionFlags]) {
@@ -604,7 +628,7 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
         // an embedded track's per-segment file, is produced by the remux like a video segment and
         // falls through to the JIT path below.)
         if name.hasSuffix(".vtt"), SubtitleRendition.parseEmbeddedSegmentName(name) == nil {
-            serveSubtitle(name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection)
+            serveSubtitle(name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection, live: live)
             return
         }
 
@@ -648,9 +672,13 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
     }
 
     /// Serve a subtitle rendition: cached VTT if present, else download the addon file, convert
-    /// SRT→WebVTT and cache. Failures 404 — a missing subtitle track must never disturb playback
-    /// (AVPlayer keeps playing; the menu entry just doesn't render cues).
-    private func serveSubtitle(name: String, rangeHeader: String?, isHead: Bool, on connection: NWConnection) {
+    /// SRT→WebVTT and cache. S5: a body the server knows never answers 404 — AVPlayer fails the
+    /// whole item on a 404 for a DEFAULT rendition. A transport failure, a non-2xx source or a body
+    /// the converter rejects is answered with an empty WebVTT track (`SubtitleBodyPlan.emptyVTT`),
+    /// served under the same response rules as a real body (`serveBytes`: length, range, HEAD).
+    /// Only an unknown or unparseable name answers 404; AVPlayer was never offered it.
+    private func serveSubtitle(name: String, rangeHeader: String?, isHead: Bool, on connection: NWConnection,
+                               live: ConnLive) {
         guard let index = Self.parseSubtitleVTTName(name)?.index,
               let rendition = subtitleSnapshot().0.first(where: { !$0.isEmbedded && $0.index == index }),
               let sourceURL = rendition.sourceURL else {
@@ -660,7 +688,7 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
         }
         lock.lock()
         let cached = vttBase[rendition.index]
-        let failed = vttFailed.contains(rendition.index)
+        let latched = unavailable[rendition.index] != nil
         // ALWAYS the current delay, whatever generation the requesting playlist named: AVPlayer
         // caches a rendition's media playlist for the life of the item but re-fetches the VTT body
         // on every (re)selection, so the body request is the one place the new timing can land.
@@ -672,37 +700,42 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
             serveBytes(Data(shifted.utf8), name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection)
             return
         }
-        if failed {
-            send(status: "404 Not Found", contentType: "text/plain", body: Data("Unavailable".utf8),
-                 on: connection, requestPath: name)
+        if latched {
+            serveBytes(Self.emptyVTTData, name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection)
             return
         }
 
-        var request = URLRequest(url: sourceURL)
-        request.timeoutInterval = 10
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+        subtitleFetch(sourceURL) { [weak self] status, data in
             guard let self else { connection.cancel(); return }
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            let vtt = (200..<300).contains(status) ? data.flatMap { SubtitleVTT.webVTT(from: $0, stripSdh: self.stripSdh) } : nil
-            if let vtt {
-                // Re-read the delay AFTER the (up to 10 s) download: the user may have adjusted
-                // it while the fetch was in flight, and the captured offsetMs would serve the
-                // freshly selected subtitle with stale timing (Codex, final branch review).
-                self.lock.lock()
+            guard live.alive else { connection.cancel(); return }   // client gave up during the download
+            let outcome = SubtitleBodyPlan.outcome(status: status, data: data, stripSdh: self.stripSdh)
+            // Re-read the delay AFTER the (up to 10 s) download: the user may have adjusted
+            // it while the fetch was in flight, and the captured offsetMs would serve the
+            // freshly selected subtitle with stale timing (Codex, final branch review).
+            // A cached body wins over any failure, whichever completion lands first.
+            self.lock.lock()
+            switch outcome {
+            case .vtt(let vtt):
                 self.vttBase[rendition.index] = vtt
-                let currentOffsetMs = self._subtitleDelayMs
-                self.lock.unlock()
-                let shifted = currentOffsetMs == 0 ? vtt : SubtitleVTT.shift(vtt, offsetMs: currentOffsetMs)
+                self.unavailable[rendition.index] = nil
+            case .empty(let reason):
+                if self.vttBase[rendition.index] == nil { self.unavailable[rendition.index] = reason }
+            }
+            let base = self.vttBase[rendition.index]
+            let currentOffsetMs = self._subtitleDelayMs
+            self.lock.unlock()
+            if let base {
+                let shifted = currentOffsetMs == 0 ? base : SubtitleVTT.shift(base, offsetMs: currentOffsetMs)
                 let body = Data(shifted.utf8)
                 print("[HLS] subtitle \(rendition.index) ready (\(body.count)b, \(rendition.name), delay \(currentOffsetMs)ms)")
                 self.serveBytes(body, name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection)
             } else {
-                self.lock.lock(); self.vttFailed.insert(rendition.index); self.lock.unlock()
-                print("[HLS] subtitle \(rendition.index) failed (http \(status), \(sourceURL.host ?? "?"))")
-                self.send(status: "404 Not Found", contentType: "text/plain", body: Data("Unavailable".utf8),
-                          on: connection, requestPath: name)
+                let reason: String
+                if case .empty(let r) = outcome { reason = r.logToken } else { reason = "?" }
+                print("[HLS] subtitle \(rendition.index) empty (\(reason), \(sourceURL.host ?? "?"))")
+                self.serveBytes(Self.emptyVTTData, name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection)
             }
-        }.resume()
+        }
     }
 
     /// How a JIT request decided to wait, fixed on FIRST evaluation. A `.poll` request (in-window when
@@ -853,13 +886,45 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
         // concatenating — that keeps the (memory-mapped) segment body from being copied into a second
         // full-size buffer, which on concurrent large-segment serves is a real transient-memory spike.
         let headData = Data(head.utf8)
+        #if DEBUG
+        let wireNote = subtitleWireNote(requestPath: requestPath, status: status, body: body)
+        #endif
         if isHead || body.isEmpty {
-            connection.send(content: headData, completion: .contentProcessed { _ in connection.cancel() })
+            connection.send(content: headData, completion: .contentProcessed { error in
+                #if DEBUG
+                if error == nil { wireNote?() }
+                #endif
+                connection.cancel()
+            })
         } else {
             connection.send(content: headData, completion: .contentProcessed { _ in })
-            connection.send(content: body, completion: .contentProcessed { _ in connection.cancel() })
+            connection.send(content: body, completion: .contentProcessed { error in
+                #if DEBUG
+                if error == nil { wireNote?() }
+                #endif
+                connection.cancel()
+            })
         }
     }
+
+    #if DEBUG
+    /// S5 probe: for a subtitle body request, the note to record once its send completed; nil for
+    /// any other path.
+    private func subtitleWireNote(requestPath: String?, status: String, body: Data) -> (@Sendable () -> Void)? {
+        guard let requestPath, let index = Self.parseSubtitleVTTName(requestPath)?.index else { return nil }
+        let record = "\(status.prefix(3)):\(body.count):\(body == Self.emptyVTTData ? "empty" : "vtt")"
+        return { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); self._subtitleWire[index] = record; self.lock.unlock()
+        }
+    }
+
+    /// S5 probe: the last completed send per subtitle body index, `<status>:<bytes>:<empty|vtt>`.
+    func subtitleWireLog() -> [Int: String] {
+        lock.lock(); defer { lock.unlock() }
+        return _subtitleWire
+    }
+    #endif
 
     private static func contentType(for name: String) -> String {
         if name.hasSuffix(".m3u8") { return "application/vnd.apple.mpegurl" }

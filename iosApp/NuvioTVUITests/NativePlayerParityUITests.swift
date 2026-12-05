@@ -269,6 +269,60 @@ class NativePlayerParityUITests: XCTestCase {
         print("[NativeParityLeg] late: \(nativeProbeText(app))")
     }
 
+    // MARK: S5 (an unconvertible add-on subtitle keeps the Apple player item)
+
+    /// Where `test.ass` comes from: a minimal ASS file (one Dialogue line, no `-->` line, so the
+    /// existing converter rejects it), copied next to the smoke video.
+    static let assFixtureRecipe = "cp \"docs/research/upstream-and-issues-2026-12-05/w0fix-fixture/test.ass\" NuvioMobile/iosApp/build/smoke/test.ass"
+
+    /// The native probe with its percent-encoded fields (`subsel`, `subdef`, `sub0`) decoded, so a
+    /// name with a space reads `Smoke EN` and not `Smoke` (the parser splits on spaces).
+    func decodedNativeProbe(_ app: XCUIApplication) -> [String: String] {
+        nativeProbe(app).mapValues { $0.removingPercentEncoding ?? $0 }
+    }
+
+    /// S5: the side-loaded ASS file is the only subtitle rendition and, with English preferred, the
+    /// master marks it DEFAULT. Its body is answered 200 with the empty WebVTT track (it follows the
+    /// same response rules as a real body; it does not claim the same HTTP shape), AVPlayer keeps the
+    /// item, and the player stays native. `launchNative` already fails on an mpv failover (its
+    /// native-position wait).
+    func testNativeUnconvertibleSubtitleKeepsItem() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["PLAYER_NATIVE_PROBE"] == "1", "PLAYER_NATIVE_PROBE not set")
+        // `PLAYER_SMOKE_ASS_URL` when the runner names it (the gate then serves the file), else
+        // `test.ass` beside the smoke video.
+        let ass: String
+        if let named = env["PLAYER_SMOKE_ASS_URL"], !named.isEmpty {
+            ass = named
+        } else {
+            let smoke = try requiredEnv("PLAYER_SMOKE_URL")
+            ass = smoke.components(separatedBy: "/").dropLast().joined(separator: "/") + "/test.ass"
+        }
+        try XCTSkipUnless(Self.fixtureAnswers(ass), "\(ass) is missing; make it with: \(Self.assFixtureRecipe)")
+        let app = try launchNative(extra: ["-debug.mpvSmokeSubtitleURL", ass,
+                                           "-preferred_subtitle_language_1", "en", "-preferred_audio_language_1", "en"])
+        // (b) What was sent: a completed send of status 200 with the 8-byte empty body.
+        XCTAssertTrue(waitNative(app, timeout: 20) { $0["sub0"]?.removingPercentEncoding == "200:8:empty" },
+                      "sub-0.vtt never completed as the empty track: \(nativeProbeText(app))")
+        var p = decodedNativeProbe(app)
+        XCTAssertEqual(p["subs"], "1", "the side-loaded file is not the only rendition: \(nativeProbeText(app))")
+        // (b) The master AVPlayer was served marks it DEFAULT, and it is selected.
+        XCTAssertEqual(p["subdef"], "Smoke EN", "the served master does not mark it DEFAULT: \(nativeProbeText(app))")
+        XCTAssertTrue(waitNative(app, timeout: 10) { $0["subsel"]?.removingPercentEncoding == "Smoke EN" },
+                      "the rendition is not selected: \(nativeProbeText(app))")
+        // Position still advancing 3 s later, on the native player.
+        p = decodedNativeProbe(app)
+        let p0 = Double(p["pos"] ?? "") ?? 0
+        Thread.sleep(forTimeInterval: 3)
+        p = decodedNativeProbe(app)
+        let p1 = Double(p["pos"] ?? "") ?? 0
+        XCTAssertGreaterThan(p1, p0 + 1, "playback stopped advancing: \(nativeProbeText(app))")
+        XCTAssertTrue(app.otherElements["player.native"].exists, "the native player left")
+        XCTAssertFalse(app.otherElements["player.mpv"].exists, "the item failed over to mpv")
+        XCTAssertEqual(p["sub0"], "200:8:empty", "a later body send was not the empty track: \(nativeProbeText(app))")
+        print("[NativeParityLeg] unconvertible subtitle: \(nativeProbeText(app))")
+    }
+
     // MARK: B24 loading screen (agent C, spec §10.2)
 
     /// `debug_loadingHistory` reads `<stage>>…>started overlay=<stage the overlay was first drawn
