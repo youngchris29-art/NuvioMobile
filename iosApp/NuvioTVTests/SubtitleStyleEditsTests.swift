@@ -33,6 +33,24 @@ final class SubtitleStyleEditsTests: XCTestCase {
         XCTAssertEqual(writes.map(\.fontSizeSp), [19, 31])
     }
 
+    /// Review r3 P2-2: the Style view's Bold and Outline switches send a toggle that flips the value
+    /// stored when the press runs. Two presses with no view update in between (the view's captured
+    /// style never changes here) restore the original value instead of losing the second press.
+    func testTwoTogglesWithNoViewUpdateInBetweenRestoreTheOriginal() {
+        for (bold, outline) in [(false, true), (true, false), (false, false), (true, true)] {
+            let original = style(bold: bold, outline: outline)
+            var stored = original
+            var writes: [SubtitleStyleState] = []
+            for edit in [SubtitleStyleEdit.ToggleBold(), SubtitleStyleEdit.ToggleBold(),
+                         SubtitleStyleEdit.ToggleOutline(), SubtitleStyleEdit.ToggleOutline()] as [SubtitleStyleEdit] {
+                SubtitleStyleEdits.apply(edit, read: { stored }, write: { stored = $0; writes.append($0) })
+            }
+            XCTAssertEqual(stored, original)
+            XCTAssertEqual(writes.map(\.bold), [!bold, bold, bold, bold])
+            XCTAssertEqual(writes.map(\.outlineEnabled), [outline, outline, !outline, outline])
+        }
+    }
+
     func testNoWriteWhenThePressChangesNothing() {
         var writes = 0
         let atMax = style(sp: 40)

@@ -268,7 +268,7 @@ struct PlayerSubtitleStyleView: View {
             HStack(spacing: Theme.Spacing.lg) {
                 toggle(on: style.bold, capability: capability, focusValue: .bold,
                        title: String(localized: "Bold"), id: "bold") {
-                    model.styleEdit(SubtitleStyleEdit.SetBold(enabled: !style.bold))
+                    model.styleEdit(SubtitleStyleEdit.ToggleBold())
                 }
                 Text(String(localized: "Outline"))
                     .font(Theme.Font.body)
@@ -278,7 +278,7 @@ struct PlayerSubtitleStyleView: View {
                     .accessibilityHidden(true)
                 toggle(on: style.outlineEnabled, capability: capability, focusValue: .outline,
                        title: String(localized: "Outline"), id: "outline") {
-                    model.styleEdit(SubtitleStyleEdit.SetOutline(enabled: !style.outlineEnabled))
+                    model.styleEdit(SubtitleStyleEdit.ToggleOutline())
                 }
             }
         }

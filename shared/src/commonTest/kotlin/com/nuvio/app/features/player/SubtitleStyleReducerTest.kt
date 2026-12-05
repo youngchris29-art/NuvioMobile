@@ -112,6 +112,35 @@ class SubtitleStyleReducerTest {
     }
 
     @Test
+    fun toggleBoldFlipsTheValueItIsAppliedTo() {
+        assertEquals(custom.copy(bold = false), reduce(custom, SubtitleStyleEdit.ToggleBold))
+        val off = custom.copy(bold = false)
+        assertEquals(custom, reduce(off, SubtitleStyleEdit.ToggleBold))
+    }
+
+    @Test
+    fun toggleOutlineFlipsTheValueItIsAppliedTo() {
+        assertEquals(custom.copy(outlineEnabled = true), reduce(custom, SubtitleStyleEdit.ToggleOutline))
+        val on = custom.copy(outlineEnabled = true)
+        assertEquals(custom, reduce(on, SubtitleStyleEdit.ToggleOutline))
+    }
+
+    /** Review r3 P2-2: two presses applied one after the other restore the original value. */
+    @Test
+    fun twoTogglesInARowRestoreTheOriginal() {
+        for (start in listOf(custom, SubtitleStyleState.DEFAULT)) {
+            assertEquals(start, reduce(reduce(start, SubtitleStyleEdit.ToggleBold), SubtitleStyleEdit.ToggleBold))
+            assertEquals(start, reduce(reduce(start, SubtitleStyleEdit.ToggleOutline), SubtitleStyleEdit.ToggleOutline))
+        }
+    }
+
+    @Test
+    fun togglesTouchOnlyTheirOwnField() {
+        assertEquals(custom.copy(bold = !custom.bold), reduce(custom, SubtitleStyleEdit.ToggleBold))
+        assertEquals(custom.copy(outlineEnabled = !custom.outlineEnabled), reduce(custom, SubtitleStyleEdit.ToggleOutline))
+    }
+
+    @Test
     fun setStripSdh() {
         assertEquals(custom.copy(stripSdh = false), reduce(custom, SubtitleStyleEdit.SetStripSdh(false)))
         assertSame(custom, reduce(custom, SubtitleStyleEdit.SetStripSdh(true)))

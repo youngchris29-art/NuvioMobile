@@ -153,6 +153,16 @@ sealed class SubtitleStyleEdit {
 
     data class SetOutline(val enabled: Boolean) : SubtitleStyleEdit()
 
+    /**
+     * Bold flipped from the value stored when the press is applied (the in-player Style view's
+     * switch). Not `SetBold(!shown)`: two presses before the view redraws would both name the same
+     * value, so the second would be lost (S5 W3 B1 review r3 P2-2).
+     */
+    data object ToggleBold : SubtitleStyleEdit()
+
+    /** Outline flipped from the value stored when the press is applied (see [ToggleBold]). */
+    data object ToggleOutline : SubtitleStyleEdit()
+
     data class SetStripSdh(val enabled: Boolean) : SubtitleStyleEdit()
 
     /**
@@ -192,6 +202,8 @@ object SubtitleStyleReducer {
             is SubtitleStyleEdit.SetTextColor -> style.copy(textColor = keepOrUnsigned(style.textColor, edit.argb))
             is SubtitleStyleEdit.SetBold -> style.copy(bold = edit.enabled)
             is SubtitleStyleEdit.SetOutline -> style.copy(outlineEnabled = edit.enabled)
+            SubtitleStyleEdit.ToggleBold -> style.copy(bold = !style.bold)
+            SubtitleStyleEdit.ToggleOutline -> style.copy(outlineEnabled = !style.outlineEnabled)
             is SubtitleStyleEdit.SetStripSdh -> style.copy(stripSdh = edit.enabled)
             SubtitleStyleEdit.ResetFive -> {
                 val d = SubtitleStyleState.DEFAULT
