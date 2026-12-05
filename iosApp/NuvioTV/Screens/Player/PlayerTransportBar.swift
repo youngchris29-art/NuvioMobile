@@ -727,6 +727,15 @@ enum TransportDebugDarwinBridge {
                 }
             },
             "com.nuvio.debug.transport.controllerMenu" as CFString, nil, .deliverImmediately)
+        // One return-from-background cycle now (`DebugBackgroundCycle.runOnDemand`).
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), nil,
+            { _, _, _, _, _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { DebugBackgroundCycle.runOnDemand() }
+                }
+            },
+            "com.nuvio.debug.backgroundCycle" as CFString, nil, .deliverImmediately)
     }
 }
 #endif

@@ -42,6 +42,14 @@ struct DebugBackgroundCycle {
         return true
     }
 
+    /// `com.nuvio.debug.backgroundCycle` (UI legs, through `TransportDebugDarwinBridge`): one cycle
+    /// now, whatever the playhead, for a leg that sets the screen up first (the Style view open).
+    @MainActor
+    static func runOnDemand(awaySec: Double = 3) {
+        print("[Return] DEBUG background cycle on demand for \(awaySec) s")
+        run(awaySec: awaySec, defaults: .standard, center: .default)
+    }
+
     @MainActor
     private static func run(awaySec: Double, defaults: UserDefaults, center: NotificationCenter) {
         center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)

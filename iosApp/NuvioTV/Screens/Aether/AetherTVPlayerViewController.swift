@@ -367,9 +367,16 @@ final class AetherTVPlayerViewController: UIViewController {
         // The hosting cover gets its Menu recogniser back whenever the cover itself stays (see the
         // mpv controller's `gateCoverMenuTap`, BUG-165 / review r1 P1-1).
         if !coverIsBeingDismissed { gateCoverMenuTap(enabled: true) }
-        // Spec S5 3.1: a cover over the player (the post-play card) or leaving it ends the Subtitles
-        // sub-view (the chrome fade and the sample line go with it).
-        state.panelModel?.closeSubtitlesSubview()
+        endSubtitlesSubview()
+    }
+
+    /// Spec S5 3.1, the ONE clearing point on Aether for the paths no overlay close covers: a cover
+    /// over the player (the post-play card), leaving it, and going to the background (review r1 P2-1:
+    /// a pause-in-place return keeps this controller, so the Style view, the chrome fade and the
+    /// sample line would still be up). Through the model's `clearSubviews`; the Cast actor view is
+    /// not a Subtitles sub-view and stays.
+    private func endSubtitlesSubview() {
+        state.panelModel?.clearSubviews(keepActor: true)
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -1575,6 +1582,7 @@ extension AetherTVPlayerViewController: AetherReturnHost {
     }
 
     private func appEnteredBackground() {
+        endSubtitlesSubview()
         guard !teardownDone, !handedOff else { return }
         returnRunner?.enteredBackground()
     }

@@ -885,9 +885,7 @@ final class MPVTVPlayerViewController: UIViewController {
         // for their Menu). BUG-165: not while the cover is being dismissed; re-enabling it mid-press
         // let it see the exit press's release over a view that was already leaving.
         if !coverIsBeingDismissed { gateCoverMenuTap(enabled: true) }
-        // Spec S5 3.1: a cover over the player (the post-play card) or leaving it ends the Subtitles
-        // sub-view, so the bar's chrome is never left faded under the cover or on Replay.
-        state.panelModel?.closeSubtitlesSubview()
+        endSubtitlesSubview()
         // An exit inside the Aspect flash's 2 s still stores the resting mode (review r1 P2 #1).
         if aspectPillDirty {
             aspectFlashWork?.cancel()
@@ -925,6 +923,15 @@ final class MPVTVPlayerViewController: UIViewController {
             }
         }
         coverMenuTap?.isEnabled = enabled
+    }
+
+    /// Spec S5 3.1, the ONE clearing point in this controller for the paths no overlay close covers:
+    /// a cover over the player (the post-play card), leaving it, and going to the background (review
+    /// r1 P2-1; a return that keeps this controller would otherwise bring the Style view and its
+    /// chrome fade back). Through the model's `clearSubviews`; the Cast actor view is not a Subtitles
+    /// sub-view and stays.
+    fileprivate func endSubtitlesSubview() {
+        state.panelModel?.clearSubviews(keepActor: true)
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -4811,7 +4818,7 @@ struct MPVPlayerScreen: View {
         // on Aether, its sample line), whether or not UIKit sends the engine controller
         // `viewWillDisappear` for the cover.
         .onChange(of: state.isEnded) { _, ended in
-            if ended { panelModel.closeSubtitlesSubview() }
+            if ended { panelModel.clearSubviews(keepActor: true) }
         }
         .onChange(of: upNext.episodes.isEmpty) { _, _ in
             // BUG-229: a launch with no episode list gains the Episodes pill once the engine's
@@ -4968,6 +4975,7 @@ extension MPVTVPlayerViewController {
                                                   queue: .main) { [weak self] _ in
             Task { @MainActor in
                 await Task.yield()
+                self?.endSubtitlesSubview()
                 self?.parkForBackground()
             }
         })
