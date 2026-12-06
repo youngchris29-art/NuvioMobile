@@ -69,13 +69,15 @@ final class SubtitleStyleUITests: XCTestCase {
         wait(timeout) { cond(probe(app, "debug_seekProbe")) }
     }
 
-    /// S5 W3 B2 r2 P3-1: whatever happens in the leg, the teardown puts the stored size back to
-    /// `start` (a failed step must not leave the shared fixture's size changed). An unreadable start
-    /// (-1) is not restored to; the range check before it fails the leg.
-    private func restoreSizeInTeardown(_ start: Int) {
-        guard (12...40).contains(start) else { return }
-        let smokeURL = ProcessInfo.processInfo.environment["PLAYER_SMOKE_URL"]
-        addTeardownBlock { PlayerChrome.restoreSubtitleSize(start, smokeURL: smokeURL) }
+    /// The profile slot the leg's size writes go to, captured with the start size (S5 W4 r1 P2-1).
+    private var sizeSlot: String?
+
+    /// Captures the slot and size from the Style probe before the leg's first write and registers the
+    /// one fixture restore (`FixtureSizeRestore`): no player, no media fixture, the named slot only.
+    private func restoreSizeInTeardown(_ app: XCUIApplication) {
+        let s = style(app)
+        sizeSlot = s["slot"]
+        FixtureSizeRestore.register(self, probe: s)
     }
 
     private func waitGone(_ el: XCUIElement, timeout: TimeInterval = 4) -> Bool {
@@ -114,6 +116,23 @@ final class SubtitleStyleUITests: XCTestCase {
         request.usesLanguageCorrection = false
         try? VNImageRequestHandler(cgImage: crop, options: [:]).perform([request])
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " | ").uppercased()
+    }
+
+    /// S5 W4 r1 P3-1: the text Vision reads inside `frame` (screen points), each with its box's left
+    /// edge in points, left to right. The screenshot is in pixels; the scale comes from its width.
+    private func screenText(in frame: CGRect) -> [(text: String, minX: Double)] {
+        let shot = XCUIScreen.main.screenshot()
+        guard let image = shot.image.cgImage, frame.width > 0 else { return [] }
+        let scale = Double(image.width) / Double(shot.image.size.width)
+        let px = CGRect(x: frame.minX * scale, y: frame.minY * scale, width: frame.width * scale, height: frame.height * scale)
+        guard let crop = image.cropping(to: px.integral) else { return [] }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try? VNImageRequestHandler(cgImage: crop, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { obs in
+            obs.topCandidates(1).first.map { ($0.string, Double(frame.minX) + Double(obs.boundingBox.minX) * Double(frame.width)) }
+        }.sorted { $0.minX < $1.minX }
     }
 
     private func waitForText(_ needle: String, present: Bool = true, timeout: TimeInterval = 8) -> (ok: Bool, seen: String) {
@@ -178,6 +197,10 @@ final class SubtitleStyleUITests: XCTestCase {
         }
         XCTAssertTrue(waitStyle(app) { Int($0["sp"] ?? "") == expected },
                       "stored size never reached \(expected): \(styleText(app))", file: file, line: line)
+        // The write went to the slot the teardown restores (no profile change during the leg).
+        if let sizeSlot {
+            XCTAssertEqual(style(app)["slot"], sizeSlot, "the stored size moved to another profile slot", file: file, line: line)
+        }
     }
 
     /// The player is still on screen 1 s after a consumed Menu. A strict check (review r1 P2-3): no
@@ -253,7 +276,7 @@ final class SubtitleStyleUITests: XCTestCase {
         // Size + twice (− twice near the top of the scale), then back.
         let start = sp(app)
         XCTAssertTrue((12...40).contains(start), "stored size out of range: \(styleText(app))")
-        restoreSizeInTeardown(start)
+        restoreSizeInTeardown(app)
         let down = start > 38
         let target = down ? start - 2 : start + 2
         stepSize(app, presses: 2, minus: down, expected: target)
@@ -335,6 +358,15 @@ final class SubtitleStyleUITests: XCTestCase {
         XCTAssertFalse(row.label.contains("(ass)"), "the subtitle row still carries the codec suffix: '\(row.label)'")
         XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", row.identifier)).count, 1,
                        "the badged row is not one element")
+
+        // P3-1: the badge is drawn, not only labelled: Vision reads "ASS" inside the row, after the title.
+        let read = screenText(in: row.frame)
+        print("[BadgeLeg] Vision in the row: \(read.map { "\($0.text)@\(Int($0.minX))" }.joined(separator: " | "))")
+        let titleX = read.first { $0.text.contains("Long Addon") }?.minX
+        let badgeX = read.first { $0.text.trimmingCharacters(in: .whitespaces) == "ASS" || $0.text.hasSuffix(" ASS") }?.minX
+        XCTAssertNotNil(titleX, "Vision did not read the title in the row: \(read.map(\.text))")
+        XCTAssertNotNil(badgeX, "Vision did not read the ASS badge in the row: \(read.map(\.text))")
+        if let titleX, let badgeX { XCTAssertGreaterThanOrEqual(badgeX, titleX, "the badge is not after the title") }
 
         // G5, through the probe (laid-out views, never accessibility frames).
         let g = try XCTUnwrap(badgeRows(app)[id], "no badge geometry for row \(id): \(styleText(app))")
@@ -549,7 +581,7 @@ final class SubtitleStyleUITests: XCTestCase {
         // Size + twice: stored value and the overlay's font.
         let start = sp(app)
         XCTAssertTrue((12...38).contains(start), "stored size out of the leg's range: \(styleText(app))")
-        restoreSizeInTeardown(start)
+        restoreSizeInTeardown(app)
         let font0 = try XCTUnwrap(Double(s["font"] ?? ""), "no overlay font: \(styleText(app))")
         let sampleRect0 = rect(s["text"])
         stepSize(app, presses: 2, minus: false, expected: start + 2)

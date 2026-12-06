@@ -160,44 +160,78 @@ final class PlayerChromeUITests: XCTestCase {
     }
 }
 
+/// The one teardown for every leg that changes the stored subtitle size (S5 W4 r1 P2-1; replaces the
+/// player-launched restore of B2 r2). No player and no media fixture: the leg captures the profile
+/// slot and the size from its probe (`slot=`, `sp=`) before its first write; teardown relaunches with
+/// `-debug.subtitleSizeRestoreSp <sp> -debug.subtitleSizeRestoreSlot <slot>`, enters the "Chris"
+/// fixture profile from the picker, and reads `debug_subtitleSizeRestoreProbe`. The app writes the
+/// size only when the entered profile's slot is the requested one (`SubtitleSizeRestore`), so the
+/// helper fails loudly on a refusal, a failed write or a timeout, and never writes another profile.
+enum FixtureSizeRestore {
+    /// One restore launch: the restore probe's fields (empty when it never appeared). Terminates the app.
+    static func run(_ test: XCTestCase, sp: Int, slot: Int) -> [String: String] {
+        let app = XCUIApplication()
+        app.launchArguments += ["-home_layout", "classic", "-debug.subtitleSizeRestoreSp", String(sp),
+                                "-debug.subtitleSizeRestoreSlot", String(slot)]
+        app.launch()
+        let probe = app.descendants(matching: .any)["debug_subtitleSizeRestoreProbe"]
+        let chris = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Chris")).firstMatch
+        let shown = Date().addingTimeInterval(90)
+        while Date() < shown, !probe.exists, !chris.exists { Thread.sleep(forTimeInterval: 0.5) }
+        if !probe.exists, chris.exists { _ = DetailEntryRoute.selectChrisTile(test, app, timeout: 5) }
+        var fields: [String: String] = [:]
+        let end = Date().addingTimeInterval(45)
+        while Date() < end {
+            if probe.exists {
+                fields = PlayerChrome.parseProbe(probe.label)
+                if let r = fields["restore"], r != "pending" { break }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        print("[SizeRestore] wanted slot=\(slot) sp=\(sp): \(probe.exists ? probe.label : "no restore probe")")
+        app.terminate()
+        return fields
+    }
+
+    /// Restores and asserts: "restored" on the wanted slot with the wanted size, else a failure.
+    static func restore(_ test: XCTestCase, sp: Int, slot: Int, file: StaticString = #filePath, line: UInt = #line) {
+        let f = run(test, sp: sp, slot: slot)
+        XCTAssertEqual(f["restore"], "restored", "teardown did not restore slot \(slot) to \(sp) sp: \(f)", file: file, line: line)
+        XCTAssertEqual(f["slot"], String(slot), "the restore wrote another slot: \(f)", file: file, line: line)
+        XCTAssertEqual(f["sp"], String(sp), "the restore stored another size: \(f)", file: file, line: line)
+    }
+
+    /// Registers the teardown restore from the probe's `slot=` and `sp=` read before the leg's first
+    /// write. Fails the leg when either is missing or out of range (nothing to restore to).
+    @discardableResult
+    static func register(_ test: XCTestCase, probe: [String: String],
+                         file: StaticString = #filePath, line: UInt = #line) -> (slot: Int, sp: Int)? {
+        guard let slot = probe["slot"].flatMap(Int.init), let sp = probe["sp"].flatMap(Int.init), (12...40).contains(sp) else {
+            XCTFail("no profile slot or stored size to restore to: \(probe)", file: file, line: line)
+            return nil
+        }
+        test.addTeardownBlock { [weak test] in
+            guard let test else { return }
+            restore(test, sp: sp, slot: slot, file: file, line: line)
+        }
+        return (slot, sp)
+    }
+}
+
 /// Shared remote driving for the legs that used to open the top panel (`SyncLineUITests`,
 /// `PlayerAudioSpeedUITests`, `NativePlayerParityUITests`, `PlayerTransportUITests`,
 /// `SubtitleDelayProbeTests`): open a tool disc's popover or an info pill's shelf on the mpv route.
 enum PlayerChrome {
-    /// Teardown for the legs that change the stored subtitle size (S5 W3 B2 r2 P3-1): relaunches the
-    /// mpv smoke rig with `-debug.subtitleSizeRestoreSp <sp>` (the app writes it when the player
-    /// starts watching the style) and waits until the mpv Style probe reads it. Records a failure when
-    /// it cannot, so a changed shared fixture never goes unnoticed. `smokeURL` nil: says so, does nothing.
-    static func restoreSubtitleSize(_ sp: Int, smokeURL: String?, file: StaticString = #filePath, line: UInt = #line) {
-        guard let smokeURL, !smokeURL.isEmpty else {
-            XCTFail("cannot restore the subtitle size to \(sp): no PLAYER_SMOKE_URL", file: file, line: line)
-            return
-        }
-        let app = XCUIApplication()
-        app.launchArguments += ["-debug.mpvSmokeURL", smokeURL, "-debug.mpvSmokeEngine", "mpv",
-                                "-debug.mpvSmokeStartOver", "YES", "-debug.subtitleSizeRestoreSp", String(sp)]
-        app.launch()
-        _ = app.otherElements["player.mpv"].waitForExistence(timeout: 40)
-        let label = app.descendants(matching: .any)["debug_subtitleStyleProbe"]
-        let end = Date().addingTimeInterval(45)
-        var read = "absent"
-        while Date() < end {
-            if label.exists {
-                read = probe(app, "debug_subtitleStyleProbe")["sp"] ?? "absent"
-                if read == String(sp) { break }
-            }
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-        print("[SizeRestore] stored size after restore: \(read) (wanted \(sp))")
-        XCTAssertEqual(read, String(sp), "teardown could not restore the stored subtitle size", file: file, line: line)
-        app.terminate()
-    }
-
     static func probe(_ app: XCUIApplication, _ id: String) -> [String: String] {
         let el = app.descendants(matching: .any)[id]
         guard el.waitForExistence(timeout: 5) else { return [:] }
+        return parseProbe(el.label)
+    }
+
+    /// "k=v k=v …" → fields.
+    static func parseProbe(_ label: String) -> [String: String] {
         var out: [String: String] = [:]
-        for part in el.label.split(separator: " ") {
+        for part in label.split(separator: " ") {
             let kv = part.split(separator: "=", maxSplits: 1).map(String.init)
             if kv.count == 2 { out[kv[0]] = kv[1] }
         }

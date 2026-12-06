@@ -214,7 +214,8 @@ private struct SubtitleAppearanceControls: View {
     private var previewProbe: some View {
         func size(_ s: CGSize) -> String { String(format: "%.1f,%.1f", s.width, s.height) }
         return Text(verbatim: "row=\(String(format: "%.1f", probeRowWidth)) box=\(size(probeBox)) "
-                    + "line=\(size(probeLine)) one=\(size(probeOneLine)) sp=\(style.fontSizeSp)")
+                    + "line=\(size(probeLine)) one=\(size(probeOneLine)) sp=\(style.fontSizeSp) "
+                    + "slot=\(ActiveProfileProvider.shared.activeProfileId)")
             .font(.system(size: 8))
             .opacity(0.011)
             .allowsHitTesting(false)

@@ -102,6 +102,7 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
             XCTAssertTrue(waitForRowValue(app, timeout: 3) { $0 == Self.largestLabel }, "the row reads '\(rowValue(app))' after picking 222%")
         }
         XCTAssertTrue(waitFor(timeout: 3) { previewProbe(app)["sp"] == "40" }, "the preview is not at 40 sp: \(probe.label)")
+        XCTAssertEqual(previewProbe(app)["slot"], sizeSlot, "the size was stored to another profile slot")
         pause(0.5)
         let largest = previewProbe(app)
         let line = size(largest["line"])
@@ -138,15 +139,48 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
         return Int(head.trimmingCharacters(in: .whitespaces))
     }
 
-    /// S5 W3 B2 r2 P3-1: reads the stored size from the preview probe (the pane is open) and has the
-    /// teardown put it back whatever happens, so a failed leg never leaves the shared fixture's size
-    /// changed. Fails the leg when the probe has no size.
+    /// S5 W4 r1 P2-1: captures the profile slot and the stored size from the preview probe (the pane
+    /// is open) before the leg's first write and registers the one fixture restore
+    /// (`FixtureSizeRestore`: no player, no media fixture, the named slot only).
     private func restoreSizeInTeardown(_ app: XCUIApplication) throws {
-        XCTAssertTrue(waitFor(timeout: 5) { Int(previewProbe(app)["sp"] ?? "") != nil },
-                      "the preview probe has no stored size")
-        let start = try XCTUnwrap(previewProbe(app)["sp"].flatMap(Int.init), "the preview probe has no stored size")
-        let smokeURL = ProcessInfo.processInfo.environment["PLAYER_SMOKE_URL"]
-        addTeardownBlock { PlayerChrome.restoreSubtitleSize(start, smokeURL: smokeURL) }
+        XCTAssertTrue(waitFor(timeout: 5) { Int(previewProbe(app)["sp"] ?? "") != nil && previewProbe(app)["slot"] != nil },
+                      "the preview probe has no stored size or slot")
+        let p = previewProbe(app)
+        sizeSlot = p["slot"]
+        try XCTUnwrap(FixtureSizeRestore.register(self, probe: p), "nothing to restore to: \(p)")
+    }
+
+    /// The profile slot the leg's size writes go to (S5 W4 r1 P2-1).
+    private var sizeSlot: String?
+
+    /// S5 W4 r1 P2-1: the restore refuses a slot that is not the entered profile's, writes nothing,
+    /// and the helper fails on it (the failure is expected here and checked to happen).
+    func testSizeRestoreRefusesASlotThatIsNotActive() throws {
+        let app = launch()
+        try openSubtitlesPane(app)
+        XCTAssertTrue(waitFor(timeout: 5) { Int(previewProbe(app)["sp"] ?? "") != nil && previewProbe(app)["slot"] != nil },
+                      "the preview probe has no stored size or slot")
+        let p = previewProbe(app)
+        let slot = try XCTUnwrap(p["slot"].flatMap(Int.init), "no slot: \(p)")
+        let start = try XCTUnwrap(p["sp"].flatMap(Int.init), "no size: \(p)")
+        app.terminate()
+        let other = slot + 1
+        let other_sp = start == 40 ? 39 : start + 1
+        let fields = FixtureSizeRestore.run(self, sp: other_sp, slot: other)
+        print("[SizeRestore] refusal leg: entered slot \(slot), asked for slot \(other): \(fields)")
+        XCTAssertEqual(fields["restore"], "refused", "a restore for slot \(other) was not refused: \(fields)")
+        XCTAssertEqual(fields["active"], String(slot))
+        XCTAssertEqual(fields["wanted"], String(other))
+        XCTExpectFailure("a refused restore must fail the helper") {
+            FixtureSizeRestore.restore(self, sp: other_sp, slot: other)
+        }
+        // Nothing was written: the entered profile still has its size.
+        let again = launch()
+        try openSubtitlesPane(again)
+        XCTAssertTrue(waitFor(timeout: 5) { previewProbe(again)["sp"] != nil }, "the preview probe has no stored size")
+        XCTAssertEqual(previewProbe(again)["sp"], String(start), "a refused restore changed the stored size")
+        XCTAssertEqual(previewProbe(again)["slot"], String(slot))
+        again.terminate()
     }
 
     private func previewProbe(_ app: XCUIApplication) -> [String: String] {

@@ -266,9 +266,6 @@ final class PlayerTopPanelModel: ObservableObject {
     /// Style view never opens a frame before its values).
     func watchSubtitleStyle() {
         guard styleWatcher == nil else { return }
-        #if DEBUG
-        SubtitleStyleEdits.restoreFixtureSizeIfRequested()
-        #endif
         PlayerSettingsRepository.shared.ensureLoaded()
         setSubtitleStyle((PlayerSettingsRepository.shared.uiState.value_ as? PlayerSettingsUiState)?.subtitleStyle)
         styleWatcher = FlowWatcherKt.watch(PlayerSettingsRepository.shared.uiState) { [weak self] emitted in

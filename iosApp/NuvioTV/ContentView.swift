@@ -209,6 +209,10 @@ struct ContentView: View {
                     // FEAT-64: once a profile is entered, like Library/Detail's own
                     // `WatchedRepository.ensureLoaded()` (never before the profile is known).
                     .onAppear { WatchedBadgeIndex.shared.start() }
+                    #if DEBUG
+                    // UI-leg teardown: the fixture size restore runs on the entered profile only.
+                    .modifier(SubtitleSizeRestoreHook())
+                    #endif
                     // Scope identity W2 (4.6): the barrier applies a profile only after the shell unmounted.
                     .onAppear { identity.surfaceAppeared(.shell) }
                     .onDisappear { identity.surfaceDisappeared(.shell) }

@@ -973,8 +973,8 @@ class NativePlayerParityUITests: XCTestCase {
         // happens, so a failure here never leaves the shared fixture changed.
         let start = try XCTUnwrap(s["sp"].flatMap(Int.init), "no stored size on the probe")
         XCTAssertTrue((12...40).contains(start), "stored size out of range: \(start)")
-        let smokeURL = ProcessInfo.processInfo.environment["PLAYER_SMOKE_URL"]
-        addTeardownBlock { PlayerChrome.restoreSubtitleSize(start, smokeURL: smokeURL) }
+        let slot = s["slot"]
+        FixtureSizeRestore.register(self, probe: s)
         let up = start < 40
         let stepped = up ? start + 1 : start - 1
         func applied(_ sp: Int) -> Double { min(max((Double(sp) / 18 * 100).rounded(), 65), 222) }
@@ -986,6 +986,7 @@ class NativePlayerParityUITests: XCTestCase {
         remote.press(.select)
         XCTAssertTrue(wait(5) { Int(self.styleProbe(app)["sp"] ?? "") == stepped },
                       "the Size step did not store \(stepped): \(styleProbe(app))")
+        XCTAssertEqual(styleProbe(app)["slot"], slot, "the Size step stored to another profile slot")
         XCTAssertTrue(wait(5) { self.nativeProbe(app)["rfs"].flatMap(Double.init) == applied(stepped) },
                       "the Size step did not reach the playing item (want rfs=\(applied(stepped))): \(nativeProbeText(app))")
         print("[StyleSheetLeg] applied size: rfs \(rfsStart) -> \(nativeProbe(app)["rfs"] ?? "absent")")
@@ -998,6 +999,7 @@ class NativePlayerParityUITests: XCTestCase {
         remote.press(.select)
         XCTAssertTrue(wait(5) { Int(self.styleProbe(app)["sp"] ?? "") == start },
                       "the reverse step did not restore \(start): \(styleProbe(app))")
+        XCTAssertEqual(styleProbe(app)["slot"], slot, "the reverse step stored to another profile slot")
         XCTAssertTrue(wait(5) { self.nativeProbe(app)["rfs"].flatMap(Double.init) == rfsStart },
                       "the reverse step did not reach the playing item (want rfs=\(rfsStart)): \(nativeProbeText(app))")
         print("[StyleSheetLeg] applied size after the reverse step: rfs \(nativeProbe(app)["rfs"] ?? "absent")")
