@@ -499,7 +499,16 @@ final class SubtitleStyleUITests: XCTestCase {
         let app = try launchMpv()
         PlayerChrome.openDisc(app, "subtitles")
         try openStyleView(app)
-        let ctl0 = try XCTUnwrap(Int(probe(app, "debug_seekProbe")["ctl"] ?? ""), "no controller count before the cycle: \(seekText(app))")
+        // The seek probe carries `ctl=` only once a controller has published a return phase
+        // (`debugPublishReturnProbe`), so before the first cycle it is absent by design: baseline 0.
+        // A value that is present but not a number fails the leg.
+        let before = probe(app, "debug_seekProbe")
+        let ctl0: Int
+        if let raw = before["ctl"] {
+            ctl0 = try XCTUnwrap(Int(raw), "unreadable controller serial before the cycle: \(seekText(app))")
+        } else {
+            ctl0 = 0
+        }
         print("[StyleLeg] mpv before the cycle: \(seekText(app))")
         backgroundCycle()
         XCTAssertTrue(waitSeek(app, timeout: 60) { (Int($0["ctl"] ?? "") ?? 0) > ctl0 && $0["ret"] == "settled" },
