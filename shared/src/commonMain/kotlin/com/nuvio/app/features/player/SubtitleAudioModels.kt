@@ -28,15 +28,50 @@ enum class SubtitleFormatBadge(val label: String) {
     DVB("DVB"),
 }
 
+/** Every codec name that has a badge (libmpv / FFmpeg names, lower case). The badge lookup reads only this. */
+internal val subtitleFormatBadgeCodecTable: Map<String, SubtitleFormatBadge> = mapOf(
+    "ass" to SubtitleFormatBadge.ASS,
+    "ssa" to SubtitleFormatBadge.ASS,
+    "hdmv_pgs_subtitle" to SubtitleFormatBadge.PGS,
+    "pgssub" to SubtitleFormatBadge.PGS,
+    "dvd_subtitle" to SubtitleFormatBadge.VOBSUB,
+    "dvdsub" to SubtitleFormatBadge.VOBSUB,
+    "dvb_subtitle" to SubtitleFormatBadge.DVB,
+    "dvbsub" to SubtitleFormatBadge.DVB,
+)
+
 /** The badge for an engine codec name (libmpv / FFmpeg names), case and surrounding space ignored. */
 fun subtitleFormatBadgeForCodec(codec: String?): SubtitleFormatBadge? =
-    when (codec?.trim()?.lowercase()) {
-        "ass", "ssa" -> SubtitleFormatBadge.ASS
-        "hdmv_pgs_subtitle", "pgssub" -> SubtitleFormatBadge.PGS
-        "dvd_subtitle", "dvdsub" -> SubtitleFormatBadge.VOBSUB
-        "dvb_subtitle", "dvbsub" -> SubtitleFormatBadge.DVB
-        else -> null
-    }
+    codec?.trim()?.lowercase()?.let { subtitleFormatBadgeCodecTable[it] }
+
+/**
+ * Picture (bitmap) subtitle codecs, classified on their own and not through the badge table, which
+ * only names the formats worth a badge (stage review r1 P2-1: an XSUB track fell through to text).
+ *
+ * The FFmpeg names are every subtitle codec whose descriptor carries `AV_CODEC_PROP_BITMAP_SUB`
+ * (listed from libavcodec 8.1.2, the FFmpeg both engines build on), plus the aliases libmpv and the
+ * Matroska demuxer report for the same streams, plus one decoder-dependent codec:
+ * - `hdmv_pgs_subtitle`, `pgssub`: Blu-ray PGS.
+ * - `dvd_subtitle`, `dvdsub`: DVD VobSub (also what libmpv's `.idx/.sub` reader reports).
+ * - `dvb_subtitle`, `dvbsub`: DVB subtitles.
+ * - `xsub`: DivX XSUB.
+ * - `dvb_teletext`: no bitmap flag in its descriptor because the output depends on the decoder, but
+ *   FFmpeg's only decoder (libzvbi) renders bitmaps by default (`txt_format=bitmap`).
+ *
+ * Not listed: `arib_caption` (libaribcaption's default output is ASS text) and `ivtv_vbi` (no decoder).
+ */
+object SubtitleBitmapCodecs {
+    val names: Set<String> = setOf(
+        "hdmv_pgs_subtitle", "pgssub",
+        "dvd_subtitle", "dvdsub",
+        "dvb_subtitle", "dvbsub",
+        "xsub",
+        "dvb_teletext",
+    )
+
+    /** True for a picture codec, case and surrounding space ignored. */
+    fun isBitmap(codec: String?): Boolean = codec?.trim()?.lowercase() in names
+}
 
 /**
  * The path part of [url], and nothing else. Query (`?…`) and fragment (`#…`) are removed first.

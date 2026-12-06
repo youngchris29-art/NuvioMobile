@@ -205,4 +205,72 @@ class SubtitleStyleCapabilityTest {
         assertEquals(SubtitleTrackKind.UNKNOWN, SubtitleStyleCapabilityRule.kindForCodec("  "))
         assertEquals(SubtitleTrackKind.UNKNOWN, SubtitleStyleCapabilityRule.kindForCodec(null))
     }
+
+    // Stage review r1 P2-1: picture codecs are classified on their own, not through the badge table.
+
+    /** Every picture codec id the engines can report, with case and space variants. */
+    private val pictureCodecs = listOf(
+        "hdmv_pgs_subtitle", "pgssub", "dvd_subtitle", "dvdsub", "dvb_subtitle", "dvbsub", "xsub", "dvb_teletext",
+    )
+
+    @Test
+    fun everyPictureCodecIsImageThroughToTheStyleCapability() {
+        for (raw in pictureCodecs) {
+            for (codec in listOf(raw, raw.uppercase(), " $raw ")) {
+                assertEquals(SubtitleTrackKind.IMAGE, SubtitleStyleCapabilityRule.kindForCodec(codec), codec)
+                val kind = SubtitleStyleCapabilityRule.kindForCodec(codec)
+                for (assSize in listOf(false, true)) {
+                    assertAllDisabled(resolve(SubtitlePlayer.MPV, kind, assSizeAvailable = assSize),
+                        SubtitleStyleStatus.PICTURE, "mpv $codec")
+                    assertAllDisabled(resolve(SubtitlePlayer.AETHER, kind, assSizeAvailable = assSize),
+                        SubtitleStyleStatus.PICTURE, "aether $codec")
+                    assertAllDisabled(resolve(SubtitlePlayer.AETHER, kind, routedToMpv = true, assSizeAvailable = assSize),
+                        SubtitleStyleStatus.PICTURE, "aether routed $codec")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun xsubIsAPictureNotText() {
+        assertEquals(SubtitleTrackKind.IMAGE, SubtitleStyleCapabilityRule.kindForCodec("xsub"))
+        assertAllDisabled(resolve(SubtitlePlayer.MPV, SubtitleStyleCapabilityRule.kindForCodec("xsub")),
+            SubtitleStyleStatus.PICTURE, "mpv xsub")
+    }
+
+    @Test
+    fun unknownAndEmptyCodecsFollowTheTextRules() {
+        for (codec in listOf("some_future_sub", "eia_608", "arib_caption", "mov_text", "ttml")) {
+            val kind = SubtitleStyleCapabilityRule.kindForCodec(codec)
+            assertEquals(SubtitleTrackKind.TEXT, kind, codec)
+            for (player in SubtitlePlayer.entries) {
+                assertEquals(resolve(player, SubtitleTrackKind.TEXT), resolve(player, kind), "$player $codec")
+            }
+        }
+        for (codec in listOf(null, "", "   ")) {
+            val kind = SubtitleStyleCapabilityRule.kindForCodec(codec)
+            assertEquals(SubtitleTrackKind.UNKNOWN, kind, "<$codec>")
+            for (player in SubtitlePlayer.entries) {
+                assertEquals(resolve(player, SubtitleTrackKind.TEXT), resolve(player, kind), "$player <$codec>")
+            }
+        }
+    }
+
+    @Test
+    fun theBadgeTableAndThePictureClassifierCannotDrift() {
+        val pictureBadges = setOf(SubtitleFormatBadge.PGS, SubtitleFormatBadge.VOBSUB, SubtitleFormatBadge.DVB)
+        // Every badge is either the one text badge or a picture family; a new badge must be placed here.
+        assertEquals(SubtitleFormatBadge.entries.toSet(), pictureBadges + SubtitleFormatBadge.ASS)
+        for ((codec, badge) in subtitleFormatBadgeCodecTable) {
+            if (badge in pictureBadges) {
+                assertTrue(SubtitleBitmapCodecs.isBitmap(codec), "badge table codec $codec ($badge) is not classified as a picture")
+                assertEquals(SubtitleTrackKind.IMAGE, SubtitleStyleCapabilityRule.kindForCodec(codec), codec)
+            } else {
+                assertFalse(SubtitleBitmapCodecs.isBitmap(codec), "$codec ($badge) is classified as a picture")
+            }
+        }
+        for (badge in pictureBadges) {
+            assertTrue(subtitleFormatBadgeCodecTable.any { it.value == badge && SubtitleBitmapCodecs.isBitmap(it.key) }, "$badge")
+        }
+    }
 }

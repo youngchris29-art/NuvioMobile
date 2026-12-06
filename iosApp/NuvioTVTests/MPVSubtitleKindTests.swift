@@ -51,7 +51,7 @@ final class MPVSubtitleKindTests: XCTestCase {
     }
 
     func testPictureCodecsAreImage() {
-        for codec in ["hdmv_pgs_subtitle", "pgssub", "dvd_subtitle", "dvdsub", "dvb_subtitle", "dvbsub"] {
+        for codec in ["hdmv_pgs_subtitle", "pgssub", "dvd_subtitle", "dvdsub", "dvb_subtitle", "dvbsub", "xsub", "dvb_teletext"] {
             XCTAssertEqual(MPVSubtitleKind.selected(in: [off(false), row(2, "ass"), row(3, codec, selected: true)]),
                            .image, codec)
         }

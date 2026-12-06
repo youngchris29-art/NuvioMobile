@@ -288,15 +288,16 @@ data class SubtitleStyleCapability(
 
 object SubtitleStyleCapabilityRule {
     /**
-     * The track kind for an engine codec name: `ass`/`ssa` → ASS; PGS, VobSub and DVB codecs → IMAGE;
-     * null or blank → UNKNOWN; anything else → TEXT.
+     * The track kind for an engine codec name: null or blank → UNKNOWN; every picture codec in
+     * [SubtitleBitmapCodecs] → IMAGE (not through the badge table, review r1 P2-1); `ass`/`ssa` → ASS;
+     * anything else → TEXT.
      */
     fun kindForCodec(codec: String?): SubtitleTrackKind {
         if (codec.isNullOrBlank()) return SubtitleTrackKind.UNKNOWN
-        return when (subtitleFormatBadgeForCodec(codec)) {
-            SubtitleFormatBadge.ASS -> SubtitleTrackKind.ASS
-            SubtitleFormatBadge.PGS, SubtitleFormatBadge.VOBSUB, SubtitleFormatBadge.DVB -> SubtitleTrackKind.IMAGE
-            null -> SubtitleTrackKind.TEXT
+        if (SubtitleBitmapCodecs.isBitmap(codec)) return SubtitleTrackKind.IMAGE
+        return when (codec.trim().lowercase()) {
+            "ass", "ssa" -> SubtitleTrackKind.ASS
+            else -> SubtitleTrackKind.TEXT
         }
     }
 
