@@ -947,6 +947,7 @@ class NativePlayerParityUITests: XCTestCase {
         XCTAssertEqual(s["sub"], "style", "the panel model is not on the Style sub-view")
         XCTAssertEqual(element(app, "player.panel.style.status").label,
                        "Changes show now and are saved to this profile.", "wrong status line")
+        XCTAssertEqual(back.label, "‹ Back", "decision AN: the Apple player's sheet reads ‹ Back")
         // G3: the laid-out sheet, in screen points on the 1920 × 1080 canvas.
         let sheet = try XCTUnwrap(Self.probeRect(s["pop"]), "no sheet frame on the probe")
         let view = try XCTUnwrap(Self.probeRect(s["view"]), "no Style view frame on the probe")
@@ -1001,21 +1002,25 @@ class NativePlayerParityUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["player.native"].exists, "the native player left on Menu")
         let after = nativeProbe(app)
         XCTAssertEqual(after["paused"], "0", "playback paused on Menu: \(nativeProbeText(app))")
-        // Focus on return. With the bar still up, UIKit's own restore puts it back on the button
-        // (seen in the paused dev run). While the video plays AVKit hides its bar behind the sheet
-        // (it sees no presses), so after Menu the bar is hidden and the next Up raises it with focus
-        // on the row's first item, Sources: an open question for the coordinator, logged here, not
-        // patched with a focus write.
+        // Focus on return, two stated outcomes. With the bar still up, UIKit's own restore puts focus
+        // back on the button. While the video plays AVKit hides its bar behind the sheet (it sees no
+        // presses), so after Menu the bar is hidden with the player presented and playing; the next
+        // Up raises it with focus on the row's first item. That is the owner's decision AM of
+        // 2026-12-05 (keep AVKit's behaviour, no focus write), an asserted outcome, not a tolerated
+        // failure.
         let bar = try XCTUnwrap(after["bar"], "no bar state on the native probe")
         if bar == "1" {
             XCTAssertTrue(button.hasFocus, "the bar is up but focus is not on Subtitle Style")
             print("[StyleSheetLeg] after Menu: bar up, focus on Subtitle Style")
         } else {
-            XCTAssertEqual(after["barHidden"], "1", "the bar is neither up nor hidden: \(nativeProbeText(app))")
+            XCTAssertEqual(bar, "0", "the bar state is not known: \(nativeProbeText(app))")
+            XCTAssertEqual(after["barHidden"], "1", "decision AM: the bar is not reported hidden: \(nativeProbeText(app))")
+            XCTAssertTrue(app.otherElements["player.native"].exists, "decision AM: the player is not presented")
+            XCTAssertEqual(after["paused"], "0", "decision AM: the video is not playing: \(nativeProbeText(app))")
             remote.press(.up)
             Thread.sleep(forTimeInterval: 1.2)
             let focused = app.descendants(matching: .any).element(matching: NSPredicate(format: "hasFocus == true"))
-            print("[StyleSheetLeg] after Menu: bar hidden by AVKit while playing; Up raised it with focus on "
+            print("[StyleSheetLeg] after Menu (decision AM): bar hidden by AVKit while playing; Up raised it with focus on "
                   + "\(focused.exists ? focused.label : "none")")
         }
     }

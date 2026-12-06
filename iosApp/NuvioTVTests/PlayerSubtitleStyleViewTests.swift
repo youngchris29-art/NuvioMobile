@@ -280,6 +280,15 @@ final class PlayerSubtitleStyleViewTests: XCTestCase {
     }
 
     /// A stored colour that none of the swatches is leaves the colour part out.
+    /// Decision AN: "‹ Back" on the Apple player's own sheet, "‹ Subtitles" inside the mpv and Aether
+    /// Subtitles popover, and "‹ Subtitles" before an engine is set.
+    func testBackLabelPerEngine() {
+        XCTAssertEqual(Rules.backLabel(engine: .apple), "‹ Back")
+        XCTAssertEqual(Rules.backLabel(engine: .mpv), "‹ Subtitles")
+        XCTAssertEqual(Rules.backLabel(engine: .aether), "‹ Subtitles")
+        XCTAssertEqual(Rules.backLabel(engine: nil), "‹ Subtitles")
+    }
+
     func testSummaryLeavesOutAColourNoSwatchIs() {
         XCTAssertEqual(Rules.summary(style(text: 0xFFFF_00FF)), "100% · Background Off")
     }

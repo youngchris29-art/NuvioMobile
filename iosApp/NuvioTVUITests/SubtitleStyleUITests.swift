@@ -223,6 +223,7 @@ final class SubtitleStyleUITests: XCTestCase {
 
         let status = element(app, "player.panel.style.status")
         XCTAssertEqual(status.label, "Changes show on the next subtitle line and are saved to this profile.")
+        XCTAssertEqual(element(app, "player.panel.style.back").label, "‹ Subtitles", "decision AN: mpv keeps the Subtitles back label")
         XCTAssertFalse(element(app, "player.panel.style.hint").exists, "the background hint shows with the background off")
 
         // G1: measured through the probe (laid-out frames, screen points).

@@ -90,6 +90,13 @@ enum PlayerSubtitleStyleRules {
     /// (`MPVSubtitleStyleProps.borderStyle`), so with the outline on and a visible background the view
     /// says so. Never on Aether or the Apple player (both draw the box with the outline on), and not
     /// while the background control is disabled.
+    /// Decision AN (2026-12-05): the header's Back target. Inside the Subtitles popover (mpv, Aether)
+    /// it reads "‹ Subtitles", the level it returns to; on the Apple player the view is its own sheet
+    /// opened from the transport bar, so it reads "‹ Back". No engine yet counts as the popover.
+    static func backLabel(engine: SubtitlePlayer?) -> String {
+        engine == .apple ? "‹ " + String(localized: "Back") : String(localized: "‹ Subtitles")
+    }
+
     static func showsBackgroundHint(engine: SubtitlePlayer, capability: SubtitleStyleCapability,
                                     outlineEnabled: Bool, backgroundARGB: Int64) -> Bool {
         engine == .mpv && capability.backgroundEnabled && outlineEnabled
@@ -193,7 +200,7 @@ struct PlayerSubtitleStyleView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
             HStack(alignment: .center, spacing: Theme.Spacing.md) {
                 Button { _ = model.menuBack(.style) } label: {
-                    Text(String(localized: "‹ Subtitles")).font(Theme.Font.meta).lineLimit(1).fixedSize()
+                    Text(PlayerSubtitleStyleRules.backLabel(engine: model.styleEngine)).font(Theme.Font.meta).lineLimit(1).fixedSize()
                 }
                 .focused($focus, equals: .back)
                 .playerOverlayDefaultFocus(PlayerSubtitleStyleRules.defaultFocus(capability) == .back)

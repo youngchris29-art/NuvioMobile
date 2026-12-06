@@ -36,7 +36,7 @@ enum NativeSubtitleStyleSheetLayout {
 /// `NativePlayerPanelAdapter`.
 ///
 /// While it is shown the panel model's Subtitles sub-view is `.style` (the view's own delayed
-/// default focus checks it), and the view's "‹ Subtitles" Back target, which clears that sub-view,
+/// default focus checks it), and the view's "‹ Back" target (decision AN), which clears that sub-view,
 /// closes the sheet. Menu is the host controller's (it closes the sheet).
 struct NativeSubtitleStyleSheet: View {
     @ObservedObject var model: PlayerTopPanelModel
