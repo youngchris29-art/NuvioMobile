@@ -279,13 +279,17 @@ enum AetherTrackRows {
 
     /// The mpv list shape: an "Off" row (id -1) first whenever there is anything to pick, else empty.
     /// Spec S5 W3: each track row carries the engine's codec, trimmed as the label trims it (the Off
-    /// row and audio rows carry none).
-    static func subtitles(_ tracks: [AetherTrack], activeID: Int?) -> [PlayerTrack] {
+    /// row and audio rows carry none). Spec S5 W4: the row label is `SubtitleTrackLabel` ("lang ·
+    /// title", no codec) and the row carries the format badge, from the codec or, for an add-on file,
+    /// from its URL in `externalSources` (track id → the add-on URL it was registered from).
+    static func subtitles(_ tracks: [AetherTrack], activeID: Int?, externalSources: [Int: String] = [:]) -> [PlayerTrack] {
         guard !tracks.isEmpty else { return [] }
         let off = PlayerTrack(id: -1, label: String(localized: "Off"), isSelected: activeID == nil)
         return [off] + tracks.map {
-            PlayerTrack(id: $0.id, label: label($0), isSelected: $0.id == activeID,
-                        codec: $0.codec.trimmingCharacters(in: .whitespaces))
+            let codec = $0.codec.trimmingCharacters(in: .whitespaces)
+            return PlayerTrack(id: $0.id, label: SubtitleTrackLabel.label(lang: $0.language, title: $0.name, fallbackId: $0.id),
+                               isSelected: $0.id == activeID, codec: codec,
+                               badge: SubtitleTrackLabel.badge(codec: codec, addonSource: externalSources[$0.id]))
         }
     }
 }

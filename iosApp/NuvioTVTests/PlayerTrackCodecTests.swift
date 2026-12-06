@@ -106,12 +106,15 @@ final class PlayerTrackCodecTests: XCTestCase {
                        track(4) + " (dts)")
     }
 
-    func testSubtitleLabelsAreUnchangedInThisWave() {
-        // W3 adds the codec field only; subtitle rows keep today's " (codec)" label until W4.
+    func testW4DropsTheCodecFromSubtitleRowsOnly() {
+        // W4: subtitle rows read "lang · title" (`SubtitleTrackLabel`); the audio label function
+        // (`MPVTrackRows.row`, `AetherTrackRows.label`) still appends " (codec)".
         let rows = AetherTrackRows.subtitles([AetherTrack(id: 2, name: "English", codec: "subrip", language: "eng")],
                                              activeID: nil)
-        XCTAssertEqual(rows.map(\.label), [off, "eng\(dot)English (subrip)"])
-        XCTAssertEqual(mpv("eng", "English", "subrip").label, "eng\(dot)English (subrip)")
+        XCTAssertEqual(rows.map(\.label), [off, "eng\(dot)English"])
+        XCTAssertEqual(mpv("eng", "English", "subrip").label, "eng\(dot)English (subrip)", "the audio-row function is unchanged")
+        XCTAssertEqual(AetherTrackRows.audio([AetherTrack(id: 1, name: "Stereo", codec: "aac", language: "eng")], activeID: nil)
+                        .map(\.label), ["eng\(dot)Stereo (aac)"])
     }
 
     // MARK: - Equality

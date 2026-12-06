@@ -49,7 +49,9 @@ struct MPVSmokeModifier: ViewModifier {
                     // `debug.mpvSmokeSubtitleURL` <url> (P5 B19 legs): one external "Smoke EN" subtitle.
                     let smokeSubtitles: [SubtitleFile] = UserDefaults.standard
                         .string(forKey: "debug.mpvSmokeSubtitleURL")
-                        .map { [SubtitleFile(url: $0, language: "en", name: "Smoke EN")] } ?? []
+                        .map { [SubtitleFile(url: $0, language: "en",
+                                             // `debug.mpvSmokeSubtitleName` (S5 W4 G5 leg): a long title.
+                                             name: UserDefaults.standard.string(forKey: "debug.mpvSmokeSubtitleName") ?? "Smoke EN")] } ?? []
                     var ctx = PlaybackContext(
                         url: url, title: "MPV Smoke", contentType: smokeSeries ? "series" : "movie",
                         parentMetaId: smokeSeries ? "smoke-series" : "smoke-mpv",

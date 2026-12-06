@@ -21,7 +21,8 @@ import Vision
 /// picture status line and the disabled rows are pinned by `PlayerSubtitleStyleViewTests`.
 ///
 /// Gates (pass as `TEST_RUNNER_*`): mpv legs need `PLAYER_BAR_PROBE=1`, `PLAYER_SMOKE_URL` and
-/// `PLAYER_SMOKE_SUB_URL` (the Sync Line SRT, so a text track is selected); the cover leg also needs
+/// `PLAYER_SMOKE_SUB_URL` (the Sync Line SRT, so a text track is selected); the badge leg needs
+/// `PLAYER_SMOKE_ASS_URL` (`test.ass`, side-loaded as an add-on file); the cover leg also needs
 /// `PLAYER_SMOKE_DURATION_SEC`; Aether legs need `AETHER_SMOKE_SUBS_URL` (`aether-subs.mkv`, embedded
 /// SRT "Embedded EN": 30-90 s "EMBEDDED ALPHA").
 final class SubtitleStyleUITests: XCTestCase {
@@ -196,11 +197,11 @@ final class SubtitleStyleUITests: XCTestCase {
 
     // MARK: - mpv
 
-    private func launchMpv(resumeSec: Double? = nil, extra: [String] = []) throws -> XCUIApplication {
+    private func launchMpv(resumeSec: Double? = nil, subURL: String? = nil, extra: [String] = []) throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["PLAYER_BAR_PROBE"] == "1", "PLAYER_BAR_PROBE not set")
         let url = try XCTUnwrap(env["PLAYER_SMOKE_URL"], "PLAYER_SMOKE_URL not set")
-        let sub = try XCTUnwrap(env["PLAYER_SMOKE_SUB_URL"], "PLAYER_SMOKE_SUB_URL not set")
+        let sub = try subURL ?? XCTUnwrap(env["PLAYER_SMOKE_SUB_URL"], "PLAYER_SMOKE_SUB_URL not set")
         let app = XCUIApplication()
         app.launchArguments += ["-debug.mpvSmokeURL", url, "-player.nativeDolbyVision", "NO",
                                 "-player.bufferMB", "8", "-debug.mpvSmokeSubtitleURL", sub]
@@ -287,6 +288,65 @@ final class SubtitleStyleUITests: XCTestCase {
     }
 
     /// The identifier of the focused Style view control, or nil.
+    // MARK: - Format badge (S5 W4)
+
+    /// Long enough that no popover width at 1080p fits it beside the badge.
+    private static let longAddonTitle =
+        "Long Addon Subtitle From A Community Source With Signs And Songs Fully Timed For The Extended Cut Edition"
+
+    /// One badged row as `PlayerPanelOptionRow` measured it (laid-out widths, screen points).
+    private struct BadgeGeometry { let title, titleIdeal, badge, line, spacing, row: Double }
+
+    /// `badges=id:title/titleIdeal/badge/line/spacing/row;…` from `debug_subtitleStyleProbe`.
+    private func badgeRows(_ app: XCUIApplication) -> [String: BadgeGeometry] {
+        guard let text = style(app)["badges"], text != "-" else { return [:] }
+        var out: [String: BadgeGeometry] = [:]
+        for entry in text.split(separator: ";") {
+            let idAndValues = entry.split(separator: ":", maxSplits: 1).map(String.init)
+            guard idAndValues.count == 2 else { continue }
+            let v = idAndValues[1].split(separator: "/").compactMap { Double($0) }
+            guard v.count == 6 else { continue }
+            out[idAndValues[0]] = BadgeGeometry(title: v[0], titleIdeal: v[1], badge: v[2], line: v[3], spacing: v[4], row: v[5])
+        }
+        return out
+    }
+
+    /// S5 W4 (spec 4.2, 8.1, 8.2 G5): a side-loaded add-on `.ass` file with a long title shows in the
+    /// Subtitles popover as "en · <title>" (no codec suffix) with an "ASS" badge after it. VoiceOver
+    /// reads one element: the full title, then the badge (label), value "selected"/"". G5 at 1080p:
+    /// the title truncates (laid-out width below its ideal width), the badge keeps its full width,
+    /// and title + gap + badge fit inside the title line, which fits inside the row.
+    func testMpvAddonRowShowsTheFormatBadgeAndTheTitleTruncatesFirst() throws {
+        let ass = try XCTUnwrap(ProcessInfo.processInfo.environment["PLAYER_SMOKE_ASS_URL"], "PLAYER_SMOKE_ASS_URL not set")
+        let app = try launchMpv(subURL: ass, extra: ["-debug.mpvSmokeSubtitleName", Self.longAddonTitle])
+        _ = PlayerChrome.openDisc(app, "subtitles")
+        let row = subtitleRow(app, "Long Addon Subtitle")
+        XCTAssertTrue(row.waitForExistence(timeout: 20), "no add-on row in the Subtitles popover")
+        let id = String(row.identifier.dropFirst("player.panel.subtitle.".count))
+        XCTAssertTrue(wait(10) { (badgeRows(app)[id]?.row ?? 0) > 0 && (badgeRows(app)[id]?.titleIdeal ?? 0) > 0 },
+                      "no laid-out badge for row \(id): \(styleText(app))")
+        Thread.sleep(forTimeInterval: 1.0)
+        shot("mpv_subtitles_popover_badge")
+
+        // The row: label without " (codec)", the badge, and how VoiceOver reads it.
+        print("[BadgeLeg] row id=\(row.identifier) label='\(row.label)' value='\(row.value as? String ?? "")'")
+        XCTAssertTrue(row.label.hasSuffix("\(Self.longAddonTitle), ASS"),
+                      "VoiceOver label is not the full title then the badge: '\(row.label)'")
+        XCTAssertFalse(row.label.contains("(ass)"), "the subtitle row still carries the codec suffix: '\(row.label)'")
+        XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", row.identifier)).count, 1,
+                       "the badged row is not one element")
+
+        // G5, through the probe (laid-out views, never accessibility frames).
+        let g = try XCTUnwrap(badgeRows(app)[id], "no badge geometry for row \(id): \(styleText(app))")
+        print(String(format: "[BadgeGeom] G5 title=%.1f titleIdeal=%.1f badge=%.1f gap=%.1f line=%.1f row=%.1f title+gap+badge=%.1f",
+                     g.title, g.titleIdeal, g.badge, g.spacing, g.line, g.row, g.title + g.spacing + g.badge))
+        XCTAssertGreaterThan(g.badge, 40, "G5: the badge is not at its full width")
+        XCTAssertLessThan(g.title + 1, g.titleIdeal, "G5: the long title did not truncate (the fixture no longer exercises G5)")
+        XCTAssertLessThanOrEqual(g.title + g.spacing + g.badge, g.line + 0.5, "G5: title + badge overflow the title line")
+        XCTAssertLessThanOrEqual(g.line, g.row + 0.5, "G5: the title line is wider than the row")
+        XCTAssertLessThanOrEqual(g.title + g.badge, g.row, "G5: title + badge wider than the row")
+    }
+
     private func focusedStyleControl(_ app: XCUIApplication) -> String? {
         guard let root = try? app.snapshot() else { return nil }
         var found: String?

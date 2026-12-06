@@ -222,17 +222,8 @@ final class MPVPlayerPanelAdapter {
         if model.syncLineAvailable != hasExternal { model.syncLineAvailable = hasExternal }
         // mpv's subtitle list already carries an "Off" entry (id -1) when there is anything to
         // pick; the panel puts Off first regardless of the engine's ordering.
-        var subtitles: [PlayerPanelOption] = []
         let tracks = state.subtitleTracks
-        if !tracks.isEmpty {
-            let off = tracks.first { $0.id == -1 }
-            subtitles.append(PlayerPanelOption(id: "off", title: String(localized: "Off"), group: .off,
-                                               isSelected: off?.isSelected ?? !tracks.contains { $0.isSelected }))
-            for track in tracks where track.id != -1 {
-                subtitles.append(PlayerPanelOption(id: String(track.id), title: track.label,
-                                                   group: .embedded, isSelected: track.isSelected))
-            }
-        }
+        let subtitles = Self.subtitleOptions(tracks)
         if model.subtitles != subtitles { model.subtitles = subtitles }
         model.setSelectedSubtitle(from: tracks)
         if model.subtitlesSearching != state.subtitleSearchInFlight { model.subtitlesSearching = state.subtitleSearchInFlight }
@@ -241,6 +232,21 @@ final class MPVPlayerPanelAdapter {
             PlayerPanelOption(id: String($0.id), title: $0.label, group: .audio, isSelected: $0.isSelected)
         }
         if model.audio != audio { model.audio = audio }
+    }
+
+    /// The Subtitles popover's rows from the engine's subtitle rows (mpv walk or Aether rows): Off
+    /// first, then each track with its label and (spec S5 W4) its format badge. Pure.
+    static func subtitleOptions(_ tracks: [PlayerTrack]) -> [PlayerPanelOption] {
+        guard !tracks.isEmpty else { return [] }
+        let off = tracks.first { $0.id == -1 }
+        var subtitles = [PlayerPanelOption(id: "off", title: String(localized: "Off"), group: .off,
+                                           isSelected: off?.isSelected ?? !tracks.contains { $0.isSelected })]
+        for track in tracks where track.id != -1 {
+            subtitles.append(PlayerPanelOption(id: String(track.id), title: track.label,
+                                               group: .embedded, isSelected: track.isSelected,
+                                               badge: track.badge))
+        }
+        return subtitles
     }
 
     private func rebuildChapters() {

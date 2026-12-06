@@ -19,6 +19,18 @@ struct PlayerPanelOption: Identifiable, Equatable {
     var detail: String? = nil
     let group: Group
     var isSelected: Bool
+    /// Spec S5 W4: the subtitle format badge drawn after the title ("ASS", "PGS", "VobSub", "DVB",
+    /// verbatim); nil = none. Set on mpv and Aether subtitle rows only.
+    var badge: String? = nil
+
+    /// Spec S5 W4: what VoiceOver reads for a badged row, as ONE element: the full title (never the
+    /// truncated text), then the badge name, then the detail line, comma-separated ("en · Signs,
+    /// ASS"). The accessibility value stays "selected" / "", so the badge is part of the label, not
+    /// the value. nil when the row has no badge: the button's own merged label is kept.
+    var spokenLabel: String? {
+        guard let badge else { return nil }
+        return ([title, badge] + [detail].compactMap { $0 }).joined(separator: ", ")
+    }
 }
 
 /// One capsule in the Info tab's metadata row ("53 min", "4K", "Dolby Vision"…).

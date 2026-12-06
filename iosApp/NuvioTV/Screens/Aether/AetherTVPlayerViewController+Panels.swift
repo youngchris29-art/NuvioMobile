@@ -208,7 +208,8 @@ extension AetherTVPlayerViewController {
 
     private func tracksChanged(audio: [AetherTrack], subtitles: [AetherTrack], activeAudio: Int?, activeSubtitle: Int?) {
         let audioRows = AetherTrackRows.audio(audio, activeID: activeAudio)
-        let subtitleRows = AetherTrackRows.subtitles(subtitles, activeID: activeSubtitle)
+        let subtitleRows = AetherTrackRows.subtitles(subtitles, activeID: activeSubtitle,
+                                                     externalSources: panel.externalSourceByTrackID)
         if state.audioTracks != audioRows { state.audioTracks = audioRows }
         if state.subtitleTracks != subtitleRows { state.subtitleTracks = subtitleRows }
         let source = activeSubtitle.flatMap { panel.externalSourceByTrackID[$0] }

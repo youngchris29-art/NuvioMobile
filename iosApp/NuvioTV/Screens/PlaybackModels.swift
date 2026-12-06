@@ -763,6 +763,9 @@ struct PlayerTrack: Identifiable, Equatable {
     /// selection, which every consumer handles idempotently). A `var` with a default so the memberwise
     /// initialiser keeps today's three-argument form for every other row.
     var codec: String = ""
+    /// Spec S5 W4: the format badge on a SUBTITLE row (`SubtitleTrackLabel.badge`: "ASS", "PGS",
+    /// "VobSub", "DVB"), nil on every other row. Part of equality, so a late codec redraws the badge.
+    var badge: String? = nil
 }
 
 /// The mpv track walk's row label and codec from the RAW `track-list/<i>/lang`, `title` and `codec`

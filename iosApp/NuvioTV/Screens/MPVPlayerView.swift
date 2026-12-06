@@ -1324,13 +1324,18 @@ final class MPVTVPlayerViewController: UIViewController {
                 audioInfos.append(info)
                 if badgesInPlayer { badgeAudio[id] = readBadgeAudio(trackIndex: i, lang: info.lang, selected: selected) }
             } else {
-                subs.append(PlayerTrack(id: id, label: label, isSelected: selected, codec: codec))
+                // Spec S5 W4: subtitle rows drop the " (codec)" suffix and carry the format badge
+                // (from the codec, else an add-on file's URL); audio rows keep `MPVTrackRows` above.
+                let external = getFlag("track-list/\(i)/external")
+                let source = external ? getString("track-list/\(i)/external-filename") : nil
+                let subLabel = SubtitleTrackLabel.label(lang: info.lang, title: info.title, fallbackId: id)
+                subs.append(PlayerTrack(id: id, label: subLabel, isSelected: selected, codec: codec,
+                                        badge: SubtitleTrackLabel.badge(codec: codec, addonSource: source)))
                 subInfos.append(info)
-                if selected, getFlag("track-list/\(i)/external") {
-                    externalSource = getString("track-list/\(i)/external-filename")
+                if selected, external {
+                    externalSource = source
                 }
-                if getFlag("track-list/\(i)/external"),
-                   let source = getString("track-list/\(i)/external-filename") {
+                if external, let source {
                     externalSubs.append((id, source))
                 }
             }

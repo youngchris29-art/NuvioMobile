@@ -36,6 +36,28 @@ import SwiftUI
     /// Aether: cues on screen now (text and bitmap).
     @Published var cues = 0
 
+    /// Spec S5 W4 G5: a badged subtitle row's laid-out widths (title, badge, the title line holding
+    /// both, the spacing between them) and the title's unconstrained width.
+    struct BadgeRow: Equatable {
+        var title: CGFloat = 0
+        var titleIdeal: CGFloat = 0
+        var badge: CGFloat = 0
+        var line: CGFloat = 0
+        var spacing: CGFloat = 0
+        var row: CGFloat = 0
+    }
+    /// Keyed by the row's option id.
+    @Published var badgeRows: [String: BadgeRow] = [:]
+
+    /// `id:title/titleIdeal/badge/line/spacing/row` per badged row, `;`-separated, sorted by id; `-` none.
+    var badgeText: String {
+        guard !badgeRows.isEmpty else { return "-" }
+        return badgeRows.keys.sorted().map { id in
+            let r = badgeRows[id]!
+            return String(format: "%@:%.1f/%.1f/%.1f/%.1f/%.1f/%.1f", id, r.title, r.titleIdeal, r.badge, r.line, r.spacing, r.row)
+        }.joined(separator: ";")
+    }
+
     static func rect(_ r: CGRect?) -> String {
         guard let r else { return "-" }
         return String(format: "%.0f,%.0f,%.0f,%.0f", r.minX, r.minY, r.width, r.height)
@@ -53,7 +75,7 @@ struct SubtitleStyleProbeLabel: View {
              + "pop=\(SubtitleStyleProbe.rect(probe.popover)) discs=\(SubtitleStyleProbe.rect(probe.discRow)) "
              + "discsHidden=\(probe.discRowHidden ? 1 : 0) "
              + "font=\(font) text=\(SubtitleStyleProbe.rect(probe.aetherText)) req=\(probe.sampleRequested ? 1 : 0) "
-             + "sample=\(probe.sampleDrawn ? 1 : 0) cues=\(probe.cues)")
+             + "sample=\(probe.sampleDrawn ? 1 : 0) cues=\(probe.cues) badges=\(probe.badgeText)")
             .font(.system(size: 8))
             .opacity(0.011)
             .accessibilityIdentifier("debug_subtitleStyleProbe")
