@@ -3,17 +3,43 @@ import XCTest
 /// Stage review r1 P2-2: the pure decisions of the one size teardown (`FixtureSizeRestore`), keyed by
 /// the captured slot. No app launch: these run in the UI-test bundle because the helper lives there.
 final class FixtureSizeRestoreDecisionTests: XCTestCase {
-    func testPlanTakesTheCapturedSlotAndSize() {
-        XCTAssertEqual(FixtureSizeRestore.plan(probe: ["slot": "2", "sp": "18"]).map { [$0.slot, $0.sp] }, [2, 18])
-        XCTAssertEqual(FixtureSizeRestore.plan(probe: ["slot": "1", "sp": "40"]).map { [$0.slot, $0.sp] }, [1, 40])
-        XCTAssertEqual(FixtureSizeRestore.plan(probe: ["slot": "5", "sp": "12"]).map { [$0.slot, $0.sp] }, [5, 12])
+    func testPlanAcceptsAnUnlockedSlotWithASize() {
+        XCTAssertEqual(FixtureSizeRestore.plan(probe: ["slot": "2", "sp": "18", "pin": "0"]), .accept(slot: 2, sp: 18))
+        XCTAssertEqual(FixtureSizeRestore.plan(probe: ["slot": "1", "sp": "40", "pin": "0"]), .accept(slot: 1, sp: 40))
+        XCTAssertEqual(FixtureSizeRestore.plan(probe: ["slot": "5", "sp": "12", "pin": "0"]), .accept(slot: 5, sp: 12))
     }
 
     func testPlanRefusesWhatCannotBeRestored() {
-        for probe in [["sp": "18"], ["slot": "1"], ["slot": "0", "sp": "18"], ["slot": "x", "sp": "18"],
-                      ["slot": "1", "sp": "11"], ["slot": "1", "sp": "41"], [:]] {
-            XCTAssertNil(FixtureSizeRestore.plan(probe: probe), "\(probe)")
+        for probe in [["sp": "18", "pin": "0"], ["slot": "1", "pin": "0"], ["slot": "0", "sp": "18", "pin": "0"],
+                      ["slot": "x", "sp": "18", "pin": "0"], ["slot": "1", "sp": "11", "pin": "0"],
+                      ["slot": "1", "sp": "41", "pin": "0"], [:]] {
+            guard case .refuse = FixtureSizeRestore.plan(probe: probe) else { return XCTFail("accepted \(probe)") }
         }
+    }
+
+    /// Stage review r2 P2: a PIN-protected slot is refused before any write, naming the slot and the PIN.
+    func testPlanRefusesAPinProtectedSlotBeforeAnyWrite() {
+        let plan = FixtureSizeRestore.plan(probe: ["slot": "2", "sp": "18", "pin": "1"])
+        guard case let .refuse(reason) = plan else { return XCTFail("a PIN-protected slot was accepted: \(plan)") }
+        XCTAssertTrue(reason.contains("slot 2") && reason.contains("PIN"), reason)
+    }
+
+    /// Unknown PIN state (no field, `?` for a slot the profile list lacks, anything else) is refused:
+    /// nothing proves teardown can enter the tile, and a refusal writes nothing.
+    func testPlanRefusesAnUnknownPinStateAndAMissingSlot() {
+        for pin in [nil, "?", "", "yes"] as [String?] {
+            var probe = ["slot": "1", "sp": "18"]
+            probe["pin"] = pin
+            guard case let .refuse(reason) = FixtureSizeRestore.plan(probe: probe) else {
+                return XCTFail("accepted pin=\(pin ?? "absent")")
+            }
+            XCTAssertTrue(reason.contains("slot 1") && reason.contains("unknown"), reason)
+        }
+        XCTAssertTrue(FixtureSizeRestore.waitsForPinState(["slot": "1", "sp": "18", "pin": "?"]), "the list may still load")
+        XCTAssertTrue(FixtureSizeRestore.waitsForPinState(["slot": "1", "sp": "18"]))
+        XCTAssertFalse(FixtureSizeRestore.waitsForPinState(["slot": "1", "sp": "18", "pin": "1"]), "a PIN is final")
+        XCTAssertFalse(FixtureSizeRestore.waitsForPinState(["slot": "1", "sp": "18", "pin": "0"]))
+        XCTAssertFalse(FixtureSizeRestore.waitsForPinState([:]), "no probe yet is the plan's own refusal")
     }
 
     /// The finding: slot 1 was captured while "Chris" is slot 2. The teardown enters slot 1's tile,

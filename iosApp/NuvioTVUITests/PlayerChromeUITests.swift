@@ -172,11 +172,40 @@ final class PlayerChromeUITests: XCTestCase {
 /// the requested one (`SubtitleSizeRestore`), so the helper fails loudly on a refusal, a failed
 /// write, a slot missing from the picker or a timeout, and never writes another profile.
 enum FixtureSizeRestore {
-    /// Pure: the restore a leg registers from its probe, or nil (no slot, or a size outside 12…40).
-    static func plan(probe: [String: String]) -> (slot: Int, sp: Int)? {
-        guard let slot = probe["slot"].flatMap(Int.init), slot >= 1,
-              let sp = probe["sp"].flatMap(Int.init), (12...40).contains(sp) else { return nil }
-        return (slot, sp)
+    /// What a leg may do before its first size write.
+    enum Plan: Equatable {
+        /// Teardown can enter `slot` through the picker and put `sp` back.
+        case accept(slot: Int, sp: Int)
+        /// No size may be written: `reason` names the slot and why teardown could not restore it.
+        case refuse(String)
+    }
+
+    /// Pure: the restore a leg registers from its probe (`slot=`, `sp=`, `pin=`), decided before any
+    /// size is written. Stage review r2 P2: teardown restores by selecting the slot's picker tile, so
+    /// a slot whose tile does not reach Home is refused here, up front. Found: a PIN-protected profile
+    /// (`pin=1`: the tile opens the PIN prompt; the picker re-asks for a PIN when a profile became
+    /// locked since the tap). Unknown (`pin=?` or no field: the profile list has no such slot) is
+    /// refused too: nothing proves the tile is enterable, and a refusal writes nothing. Ruled out as
+    /// plan-time states (not properties of the slot; teardown still fails loudly on them): a select
+    /// during a profile transition (ignored by the picker, `busy` in the app hook) and the identity
+    /// rejections of `selectAndEnter` (account changed since the tap, transition not Done).
+    static func plan(probe: [String: String]) -> Plan {
+        guard let slot = probe["slot"].flatMap(Int.init), slot >= 1 else {
+            return .refuse("no profile slot to restore to: \(probe)")
+        }
+        guard let sp = probe["sp"].flatMap(Int.init), (12...40).contains(sp) else {
+            return .refuse("slot \(slot): no stored size in 12…40 to restore to: \(probe)")
+        }
+        switch probe["pin"] {
+        case "0": return .accept(slot: slot, sp: sp)
+        case "1": return .refuse("slot \(slot) is PIN-protected: teardown cannot pass its PIN prompt to restore \(sp) sp")
+        default: return .refuse("slot \(slot): PIN state unknown (pin=\(probe["pin"] ?? "absent")), teardown may not be able to enter it")
+        }
+    }
+
+    /// Unknown is the only state that can still change while the leg waits (the profile list loads).
+    static func waitsForPinState(_ probe: [String: String]) -> Bool {
+        probe["slot"] != nil && probe["pin"] != "0" && probe["pin"] != "1"
     }
 
     /// One poll of the restore launch.
@@ -271,17 +300,26 @@ enum FixtureSizeRestore {
         }
     }
 
-    /// Registers the teardown restore from the probe's `slot=` and `sp=` read before the leg's first
-    /// write. S5 W4 r2 P3-2: throws (the leg stops before any size press) when either is missing or
-    /// out of range, so no leg can write the size without a teardown restore installed.
-    static func register(_ test: XCTestCase, probe: [String: String],
+    /// Registers the teardown restore from the probe read before the leg's first write. S5 W4 r2
+    /// P3-2 / stage review r2 P2: throws (the leg stops before any size press) unless `plan` accepts
+    /// the slot, so no leg writes the size without a restore teardown can carry out. `read` is
+    /// re-read for up to `timeout` seconds while the PIN state is still unknown.
+    static func register(_ test: XCTestCase, probe read: () -> [String: String], timeout: TimeInterval = 10,
                          file: StaticString = #filePath, line: UInt = #line) throws -> (slot: Int, sp: Int) {
-        guard let captured = plan(probe: probe) else {
-            XCTFail("no profile slot or stored size to restore to: \(probe)", file: file, line: line)
-            throw PlayerChrome.LegPreconditionFailed()
+        var probe = read()
+        let end = Date().addingTimeInterval(timeout)
+        while waitsForPinState(probe), Date() < end {
+            Thread.sleep(forTimeInterval: 0.5)
+            probe = read()
         }
-        test.addTeardownBlock { restore(test, sp: captured.sp, slot: captured.slot, file: file, line: line) }
-        return captured
+        switch plan(probe: probe) {
+        case let .refuse(reason):
+            XCTFail("no size write: \(reason)", file: file, line: line)
+            throw PlayerChrome.LegPreconditionFailed()
+        case let .accept(slot, sp):
+            test.addTeardownBlock { restore(test, sp: sp, slot: slot, file: file, line: line) }
+            return (slot, sp)
+        }
     }
 }
 

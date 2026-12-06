@@ -72,7 +72,7 @@ struct SubtitleStyleProbeLabel: View {
         let font = probe.aetherFont.map { String(format: "%.1f", $0) } ?? "-"
         let last = probe.lastRowMaxY.map { String(format: "%.0f", $0) } ?? "-"
         Text(verbatim: "sub=\(probe.subview) eff=\(probe.effective) fade=\(probe.faded ? 1 : 0) sp=\(probe.sizeSp) "
-             + "slot=\(ActiveProfileProvider.shared.activeProfileId) "
+             + "slot=\(ActiveProfileProvider.shared.activeProfileId) pin=\(SubtitleSizeRestorePin.active) "
              + "bga=\(probe.backgroundAlpha) view=\(SubtitleStyleProbe.rect(probe.styleView)) last=\(last) "
              + "pop=\(SubtitleStyleProbe.rect(probe.popover)) discs=\(SubtitleStyleProbe.rect(probe.discRow)) "
              + "discsHidden=\(probe.discRowHidden ? 1 : 0) "

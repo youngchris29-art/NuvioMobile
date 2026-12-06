@@ -132,6 +132,28 @@ struct SubtitleSizeRestoreHook: ViewModifier {
             }
     }
 }
+
+/// Stage review r2 P2: the `pin=` field of the two size probes (`debug_subtitlePreviewProbe`,
+/// `debug_subtitleStyleProbe`), so a UI leg learns before its first size write whether its teardown
+/// can enter the active slot through the picker. A PIN-protected tile opens the PIN prompt and never
+/// reaches Home, so `FixtureSizeRestore.plan` refuses it (and an unknown state) up front. DEBUG
+/// probe text only: nothing a viewer or VoiceOver user meets changes.
+nonisolated enum SubtitleSizeRestorePin {
+    /// Pure: "1" when the slot's profile has a PIN, "0" when it has none, "?" when the profile list
+    /// has no profile with that slot (not loaded yet, or gone).
+    static func field(slot: Int, pins: [Int: Bool]) -> String {
+        guard let pin = pins[slot] else { return "?" }
+        return pin ? "1" : "0"
+    }
+
+    /// The active slot's field, from `ProfileRepository`'s current list.
+    @MainActor static var active: String {
+        let profiles = (ProfileRepository.shared.state.value_ as? ProfileState)?.profiles ?? []
+        var pins: [Int: Bool] = [:]
+        for p in profiles { pins[Int(p.profileIndex)] = p.pinEnabled }
+        return field(slot: Int(ActiveProfileProvider.shared.activeProfileId), pins: pins)
+    }
+}
 #endif
 
 /// The shown values of the Size and Background controls (spec 2.1, 2.2). The numbers come from the

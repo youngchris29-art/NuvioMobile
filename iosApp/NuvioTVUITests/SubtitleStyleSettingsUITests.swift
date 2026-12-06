@@ -145,7 +145,7 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
     private func restoreSizeInTeardown(_ app: XCUIApplication) throws {
         XCTAssertTrue(waitFor(timeout: 5) { Int(previewProbe(app)["sp"] ?? "") != nil && previewProbe(app)["slot"] != nil },
                       "the preview probe has no stored size or slot")
-        let captured = try FixtureSizeRestore.register(self, probe: previewProbe(app))
+        let captured = try FixtureSizeRestore.register(self, probe: { self.previewProbe(app) })
         sizeSlot = String(captured.slot)
     }
 

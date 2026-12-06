@@ -14,6 +14,15 @@ final class SubtitleSizeRestoreTests: XCTestCase {
         XCTAssertEqual(SubtitleSizeRestore.decide(activeSlot: 1, transitioning: true, wantedSlot: 1), .busy(active: 1))
     }
 
+    /// Stage review r2 P2: the probes' `pin=` field for the active slot.
+    func testPinFieldNamesTheActiveSlotsPinState() {
+        let pins = [1: false, 2: true]
+        XCTAssertEqual(SubtitleSizeRestorePin.field(slot: 1, pins: pins), "0")
+        XCTAssertEqual(SubtitleSizeRestorePin.field(slot: 2, pins: pins), "1")
+        XCTAssertEqual(SubtitleSizeRestorePin.field(slot: 3, pins: pins), "?", "a slot the list does not have")
+        XCTAssertEqual(SubtitleSizeRestorePin.field(slot: 1, pins: [:]), "?", "the list not loaded yet")
+    }
+
     func testProbeTextNamesTheOutcome() {
         XCTAssertEqual(SubtitleSizeRestore.Outcome.restored(slot: 1, sp: 18).probeText, "restore=restored slot=1 sp=18")
         XCTAssertEqual(SubtitleSizeRestore.Outcome.refused(active: 1, wanted: 2).probeText, "restore=refused active=1 wanted=2")

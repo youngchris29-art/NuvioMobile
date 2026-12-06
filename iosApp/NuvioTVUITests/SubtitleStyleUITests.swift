@@ -74,8 +74,7 @@ final class SubtitleStyleUITests: XCTestCase {
     /// Captures the slot and size from the Style probe before the leg's first write and registers the
     /// one fixture restore (`FixtureSizeRestore`): no player, no media fixture, the named slot only.
     private func restoreSizeInTeardown(_ app: XCUIApplication) throws -> Int {
-        let s = style(app)
-        let captured = try FixtureSizeRestore.register(self, probe: s)
+        let captured = try FixtureSizeRestore.register(self, probe: { self.style(app) })
         sizeSlot = String(captured.slot)
         return captured.sp
     }

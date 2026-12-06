@@ -972,7 +972,7 @@ class NativePlayerParityUITests: XCTestCase {
         // read from the item, not the setting). The teardown puts the stored size back whatever
         // happens, so a failure here never leaves the shared fixture changed.
         // S5 W4 r2 P3-2: no size press without the teardown restore installed.
-        let captured = try FixtureSizeRestore.register(self, probe: s)
+        let captured = try FixtureSizeRestore.register(self, probe: { self.styleProbe(app) })
         let start = captured.sp
         let slot = String(captured.slot)
         let up = start < 40
