@@ -68,6 +68,15 @@ final class SubtitleStyleUITests: XCTestCase {
         wait(timeout) { cond(probe(app, "debug_seekProbe")) }
     }
 
+    /// S5 W3 B2 r2 P3-1: whatever happens in the leg, the teardown puts the stored size back to
+    /// `start` (a failed step must not leave the shared fixture's size changed). An unreadable start
+    /// (-1) is not restored to; the range check before it fails the leg.
+    private func restoreSizeInTeardown(_ start: Int) {
+        guard (12...40).contains(start) else { return }
+        let smokeURL = ProcessInfo.processInfo.environment["PLAYER_SMOKE_URL"]
+        addTeardownBlock { PlayerChrome.restoreSubtitleSize(start, smokeURL: smokeURL) }
+    }
+
     private func waitGone(_ el: XCUIElement, timeout: TimeInterval = 4) -> Bool {
         XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: el)],
                          timeout: timeout) == .completed
@@ -243,6 +252,7 @@ final class SubtitleStyleUITests: XCTestCase {
         // Size + twice (− twice near the top of the scale), then back.
         let start = sp(app)
         XCTAssertTrue((12...40).contains(start), "stored size out of range: \(styleText(app))")
+        restoreSizeInTeardown(start)
         let down = start > 38
         let target = down ? start - 2 : start + 2
         stepSize(app, presses: 2, minus: down, expected: target)
@@ -479,6 +489,7 @@ final class SubtitleStyleUITests: XCTestCase {
         // Size + twice: stored value and the overlay's font.
         let start = sp(app)
         XCTAssertTrue((12...38).contains(start), "stored size out of the leg's range: \(styleText(app))")
+        restoreSizeInTeardown(start)
         let font0 = try XCTUnwrap(Double(s["font"] ?? ""), "no overlay font: \(styleText(app))")
         let sampleRect0 = rect(s["text"])
         stepSize(app, presses: 2, minus: false, expected: start + 2)

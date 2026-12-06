@@ -39,6 +39,23 @@ enum SubtitleStyleEdits {
         write(next)
         return next
     }
+
+    #if DEBUG
+    private static var restoredFixtureSize = false
+
+    /// UI-leg teardown only: `-debug.subtitleSizeRestoreSp <sp>` (argument domain, one launch) writes
+    /// the active profile's stored subtitle size once per process, when a player first watches the
+    /// style (the profile is known by then). The size legs relaunch the mpv smoke rig with it from
+    /// `addTeardownBlock`, so a failed leg never leaves the shared fixture's size changed.
+    static func restoreFixtureSizeIfRequested() {
+        guard !restoredFixtureSize,
+              let raw = UserDefaults.standard.string(forKey: "debug.subtitleSizeRestoreSp"),
+              let sp = Int32(raw) else { return }
+        restoredFixtureSize = true
+        apply(SubtitleStyleEdit.SetSize(sp: sp))
+        print("[SubtitleStyle] fixture size restored to \(sp) sp (debug.subtitleSizeRestoreSp)")
+    }
+    #endif
 }
 
 /// The shown values of the Size and Background controls (spec 2.1, 2.2). The numbers come from the

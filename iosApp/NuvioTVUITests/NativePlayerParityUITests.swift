@@ -967,34 +967,40 @@ class NativePlayerParityUITests: XCTestCase {
         XCTAssertEqual(under["paused"], "0", "the video paused under the sheet")
         let pos1 = try XCTUnwrap(under["pos"].flatMap(Double.init), "no position on the native probe under the sheet")
         XCTAssertGreaterThan(pos1, pos0 + 1.5, "the video stopped advancing under the sheet")
-        // One Size step up and back: the stored value follows, and so does the RelativeFontSize live
-        // apply set on the playing item's textStyleRules (`rfs`, read from the item, not the setting).
+        // One Size step and back (up, or down from the largest size): the stored value follows, and
+        // so does the RelativeFontSize live apply set on the playing item's textStyleRules (`rfs`,
+        // read from the item, not the setting). The teardown puts the stored size back whatever
+        // happens, so a failure here never leaves the shared fixture changed.
         let start = try XCTUnwrap(s["sp"].flatMap(Int.init), "no stored size on the probe")
-        XCTAssertGreaterThan(start, 0, "no stored size on the probe")
+        XCTAssertTrue((12...40).contains(start), "stored size out of range: \(start)")
+        let smokeURL = ProcessInfo.processInfo.environment["PLAYER_SMOKE_URL"]
+        addTeardownBlock { PlayerChrome.restoreSubtitleSize(start, smokeURL: smokeURL) }
+        let up = start < 40
+        let stepped = up ? start + 1 : start - 1
+        func applied(_ sp: Int) -> Double { min(max((Double(sp) / 18 * 100).rounded(), 65), 222) }
         let rfsStart = try XCTUnwrap(nativeProbe(app)["rfs"].flatMap(Double.init),
                                      "no applied font size on the playing item: \(nativeProbeText(app))")
-        let rfsUp = (Double(start + 1) / 18 * 100).rounded()
-        XCTAssertEqual(rfsStart, (Double(start) / 18 * 100).rounded(), "the playing item's size does not match the stored size")
-        let plus = element(app, "player.panel.style.size.plus")
-        XCTAssertTrue(focusWalk(app, to: plus, maxSteps: 8), "focus never reached Size +")
+        XCTAssertEqual(rfsStart, applied(start), "the playing item's size does not match the stored size")
+        let away = element(app, up ? "player.panel.style.size.plus" : "player.panel.style.size.minus")
+        XCTAssertTrue(focusWalk(app, to: away, maxSteps: 8), "focus never reached Size \(up ? "+" : "−")")
         remote.press(.select)
-        XCTAssertTrue(wait(5) { Int(self.styleProbe(app)["sp"] ?? "") == start + 1 },
-                      "Size + did not store \(start + 1): \(styleProbe(app))")
-        XCTAssertTrue(wait(5) { self.nativeProbe(app)["rfs"].flatMap(Double.init) == rfsUp },
-                      "Size + did not reach the playing item (want rfs=\(rfsUp)): \(nativeProbeText(app))")
+        XCTAssertTrue(wait(5) { Int(self.styleProbe(app)["sp"] ?? "") == stepped },
+                      "the Size step did not store \(stepped): \(styleProbe(app))")
+        XCTAssertTrue(wait(5) { self.nativeProbe(app)["rfs"].flatMap(Double.init) == applied(stepped) },
+                      "the Size step did not reach the playing item (want rfs=\(applied(stepped))): \(nativeProbeText(app))")
         print("[StyleSheetLeg] applied size: rfs \(rfsStart) -> \(nativeProbe(app)["rfs"] ?? "absent")")
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "s5-b2-native-style-sheet"
         shot.lifetime = .keepAlways
         add(shot)
-        let minus = element(app, "player.panel.style.size.minus")
-        XCTAssertTrue(focusWalk(app, to: minus, maxSteps: 6), "focus never reached Size −")
+        let back1 = element(app, up ? "player.panel.style.size.minus" : "player.panel.style.size.plus")
+        XCTAssertTrue(focusWalk(app, to: back1, maxSteps: 6), "focus never reached the reverse Size control")
         remote.press(.select)
         XCTAssertTrue(wait(5) { Int(self.styleProbe(app)["sp"] ?? "") == start },
-                      "Size − did not restore \(start): \(styleProbe(app))")
+                      "the reverse step did not restore \(start): \(styleProbe(app))")
         XCTAssertTrue(wait(5) { self.nativeProbe(app)["rfs"].flatMap(Double.init) == rfsStart },
-                      "Size − did not reach the playing item (want rfs=\(rfsStart)): \(nativeProbeText(app))")
-        print("[StyleSheetLeg] applied size after Size −: rfs \(nativeProbe(app)["rfs"] ?? "absent")")
+                      "the reverse step did not reach the playing item (want rfs=\(rfsStart)): \(nativeProbeText(app))")
+        print("[StyleSheetLeg] applied size after the reverse step: rfs \(nativeProbe(app)["rfs"] ?? "absent")")
         // Menu closes the sheet and the player stays, still playing.
         remote.press(.menu)
         XCTAssertTrue(wait(4) { !back.exists }, "Menu did not close the Style sheet")

@@ -23,6 +23,7 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
     func testSizeListOpensOnTheCheckedValue() throws {
         let app = launch()
         try openSubtitlesPane(app)
+        try restoreSizeInTeardown(app)
         let walk = walkToExplainerRow(app, title: Self.rowTitle)
         shot(app, "ss1_size_row")
         XCTAssertTrue(walk.reached, "never reached the Size row walking the Subtitles & Audio pane — rows seen: \(walk.rows)")
@@ -73,6 +74,7 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
     func testPreviewFitsTheRowAndTheLargestSizeStaysOnOneLine() throws {
         let app = launch()
         try openSubtitlesPane(app)
+        try restoreSizeInTeardown(app)
         let probe = app.descendants(matching: .any)["debug_subtitlePreviewProbe"]
         XCTAssertTrue(probe.waitForExistence(timeout: 5), "no preview probe in the Subtitles & Audio pane")
         XCTAssertTrue(waitFor(timeout: 3) { (Double(previewProbe(app)["row"] ?? "") ?? 0) > 0 }, "the probe has no row width: \(probe.label)")
@@ -134,6 +136,17 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
     private func percent(_ label: String) -> Int? {
         guard let head = label.split(separator: "%").first, label.contains("%") else { return nil }
         return Int(head.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// S5 W3 B2 r2 P3-1: reads the stored size from the preview probe (the pane is open) and has the
+    /// teardown put it back whatever happens, so a failed leg never leaves the shared fixture's size
+    /// changed. Fails the leg when the probe has no size.
+    private func restoreSizeInTeardown(_ app: XCUIApplication) throws {
+        XCTAssertTrue(waitFor(timeout: 5) { Int(previewProbe(app)["sp"] ?? "") != nil },
+                      "the preview probe has no stored size")
+        let start = try XCTUnwrap(previewProbe(app)["sp"].flatMap(Int.init), "the preview probe has no stored size")
+        let smokeURL = ProcessInfo.processInfo.environment["PLAYER_SMOKE_URL"]
+        addTeardownBlock { PlayerChrome.restoreSubtitleSize(start, smokeURL: smokeURL) }
     }
 
     private func previewProbe(_ app: XCUIApplication) -> [String: String] {

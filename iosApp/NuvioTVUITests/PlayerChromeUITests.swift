@@ -164,6 +164,35 @@ final class PlayerChromeUITests: XCTestCase {
 /// `PlayerAudioSpeedUITests`, `NativePlayerParityUITests`, `PlayerTransportUITests`,
 /// `SubtitleDelayProbeTests`): open a tool disc's popover or an info pill's shelf on the mpv route.
 enum PlayerChrome {
+    /// Teardown for the legs that change the stored subtitle size (S5 W3 B2 r2 P3-1): relaunches the
+    /// mpv smoke rig with `-debug.subtitleSizeRestoreSp <sp>` (the app writes it when the player
+    /// starts watching the style) and waits until the mpv Style probe reads it. Records a failure when
+    /// it cannot, so a changed shared fixture never goes unnoticed. `smokeURL` nil: says so, does nothing.
+    static func restoreSubtitleSize(_ sp: Int, smokeURL: String?, file: StaticString = #filePath, line: UInt = #line) {
+        guard let smokeURL, !smokeURL.isEmpty else {
+            XCTFail("cannot restore the subtitle size to \(sp): no PLAYER_SMOKE_URL", file: file, line: line)
+            return
+        }
+        let app = XCUIApplication()
+        app.launchArguments += ["-debug.mpvSmokeURL", smokeURL, "-debug.mpvSmokeEngine", "mpv",
+                                "-debug.mpvSmokeStartOver", "YES", "-debug.subtitleSizeRestoreSp", String(sp)]
+        app.launch()
+        _ = app.otherElements["player.mpv"].waitForExistence(timeout: 40)
+        let label = app.descendants(matching: .any)["debug_subtitleStyleProbe"]
+        let end = Date().addingTimeInterval(45)
+        var read = "absent"
+        while Date() < end {
+            if label.exists {
+                read = probe(app, "debug_subtitleStyleProbe")["sp"] ?? "absent"
+                if read == String(sp) { break }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        print("[SizeRestore] stored size after restore: \(read) (wanted \(sp))")
+        XCTAssertEqual(read, String(sp), "teardown could not restore the stored subtitle size", file: file, line: line)
+        app.terminate()
+    }
+
     static func probe(_ app: XCUIApplication, _ id: String) -> [String: String] {
         let el = app.descendants(matching: .any)[id]
         guard el.waitForExistence(timeout: 5) else { return [:] }
