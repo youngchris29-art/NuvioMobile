@@ -966,14 +966,22 @@ class NativePlayerParityUITests: XCTestCase {
         XCTAssertEqual(under["paused"], "0", "the video paused under the sheet")
         let pos1 = try XCTUnwrap(under["pos"].flatMap(Double.init), "no position on the native probe under the sheet")
         XCTAssertGreaterThan(pos1, pos0 + 1.5, "the video stopped advancing under the sheet")
-        // One Size step up and back: the stored value follows.
+        // One Size step up and back: the stored value follows, and so does the RelativeFontSize live
+        // apply set on the playing item's textStyleRules (`rfs`, read from the item, not the setting).
         let start = try XCTUnwrap(s["sp"].flatMap(Int.init), "no stored size on the probe")
         XCTAssertGreaterThan(start, 0, "no stored size on the probe")
+        let rfsStart = try XCTUnwrap(nativeProbe(app)["rfs"].flatMap(Double.init),
+                                     "no applied font size on the playing item: \(nativeProbeText(app))")
+        let rfsUp = (Double(start + 1) / 18 * 100).rounded()
+        XCTAssertEqual(rfsStart, (Double(start) / 18 * 100).rounded(), "the playing item's size does not match the stored size")
         let plus = element(app, "player.panel.style.size.plus")
         XCTAssertTrue(focusWalk(app, to: plus, maxSteps: 8), "focus never reached Size +")
         remote.press(.select)
         XCTAssertTrue(wait(5) { Int(self.styleProbe(app)["sp"] ?? "") == start + 1 },
                       "Size + did not store \(start + 1): \(styleProbe(app))")
+        XCTAssertTrue(wait(5) { self.nativeProbe(app)["rfs"].flatMap(Double.init) == rfsUp },
+                      "Size + did not reach the playing item (want rfs=\(rfsUp)): \(nativeProbeText(app))")
+        print("[StyleSheetLeg] applied size: rfs \(rfsStart) -> \(nativeProbe(app)["rfs"] ?? "absent")")
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "s5-b2-native-style-sheet"
         shot.lifetime = .keepAlways
@@ -983,6 +991,9 @@ class NativePlayerParityUITests: XCTestCase {
         remote.press(.select)
         XCTAssertTrue(wait(5) { Int(self.styleProbe(app)["sp"] ?? "") == start },
                       "Size − did not restore \(start): \(styleProbe(app))")
+        XCTAssertTrue(wait(5) { self.nativeProbe(app)["rfs"].flatMap(Double.init) == rfsStart },
+                      "Size − did not reach the playing item (want rfs=\(rfsStart)): \(nativeProbeText(app))")
+        print("[StyleSheetLeg] applied size after Size −: rfs \(nativeProbe(app)["rfs"] ?? "absent")")
         // Menu closes the sheet and the player stays, still playing.
         remote.press(.menu)
         XCTAssertTrue(wait(4) { !back.exists }, "Menu did not close the Style sheet")

@@ -577,7 +577,17 @@ private struct NativeProbeLabel: View {
         let selected = Self.encoded(coordinator.debugSubtitleSelection ?? "off")
         let masterDefault = Self.encoded(coordinator.debugMasterDefaultSubtitle ?? "-")
         let wire = Self.encoded(coordinator.debugSubtitleWire[0] ?? "-")
-        return "subsel=\(selected) subdef=\(masterDefault) sub0=\(wire)"
+        return "subsel=\(selected) subdef=\(masterDefault) sub0=\(wire) rfs=\(appliedRelativeFontSize)"
+    }
+
+    /// S5 W3 B2: the `RelativeFontSize` in the CURRENT item's `textStyleRules` (what live apply set on
+    /// the playing item, not the stored setting): the percent, `100` when the rules leave it out (the
+    /// default size), `-` with no item or no rules.
+    private var appliedRelativeFontSize: String {
+        guard let rules = coordinator.player?.currentItem?.textStyleRules, !rules.isEmpty else { return "-" }
+        let key = kCMTextMarkupAttribute_RelativeFontSize as String
+        guard let value = rules.lazy.compactMap({ $0.textMarkupAttributes[key] }).first else { return "100" }
+        return (value as? NSNumber).map { String(format: "%g", $0.doubleValue) } ?? "?"
     }
 
     /// S5: probe values that may carry spaces or colons are percent-encoded (alphanumerics kept),
