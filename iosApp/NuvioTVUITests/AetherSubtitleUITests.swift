@@ -172,6 +172,9 @@ final class AetherSubtitleUITests: XCTestCase {
 
     /// The sidecar WebVTT (`-debug.mpvSmokeSubtitleURL`) is listed as the external "Smoke EN" track and its
     /// cue shows once picked.
+    /// `AetherTrack.externalTrackIDBase` (NuvioAether): an add-on file's track id is this + its ordinal.
+    private static let externalTrackIDBase = 100_000
+
     func testSidecarVttShowsAsAnExternalSubtitle() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipIf(env["AETHER_SMOKE_SIDECAR_URL"] == nil, "AETHER_SMOKE_SIDECAR_URL not set: TEST_RUNNER_AETHER_SMOKE_SIDECAR_URL=http://127.0.0.1:8766/aether-sidecar.vtt")
@@ -179,7 +182,14 @@ final class AetherSubtitleUITests: XCTestCase {
         let beforePick = lowerScreenText()
         XCTAssertFalse(beforePick.contains("SIDECAR"), "the sidecar cue showed before it was picked: \(beforePick)")
         let row = pick(app, "Smoke EN")
-        XCTAssertTrue(row.label.lowercased().contains("webvtt"), "the sidecar row is not the WebVTT file: \(row.label)")
+        // S5 W4: the row label no longer names the codec, so the row is identified as the sidecar by its
+        // id: the first add-on file is external track `externalTrackIDBase + 0`. WebVTT has no format
+        // badge, so the row's label ends with its title, not ", <badge>".
+        XCTAssertEqual(row.identifier, "player.panel.subtitle.\(Self.externalTrackIDBase)",
+                       "the Smoke EN row is not the sidecar's external track: \(row.identifier)")
+        XCTAssertTrue(row.label.hasSuffix("Smoke EN"), "the sidecar row carries a format badge: \(row.label)")
+        XCTAssertFalse(["ASS", "PGS", "VobSub", "DVB"].contains { row.label.hasSuffix(", \($0)") },
+                       "the sidecar row carries a format badge: \(row.label)")
         let shown = waitForText("SIDECAR ALPHA", timeout: 10)
         XCTAssertTrue(shown.ok, "no SIDECAR ALPHA at \(pos(app)) s: \(shown.seen)")
     }
