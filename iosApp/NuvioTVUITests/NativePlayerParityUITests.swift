@@ -950,7 +950,7 @@ class NativePlayerParityUITests: XCTestCase {
         // G3: the laid-out sheet, in screen points on the 1920 × 1080 canvas.
         let sheet = try XCTUnwrap(Self.probeRect(s["pop"]), "no sheet frame on the probe")
         let view = try XCTUnwrap(Self.probeRect(s["view"]), "no Style view frame on the probe")
-        let last = Double(s["last"] ?? "") ?? -1
+        let last = try XCTUnwrap(s["last"].flatMap(Double.init), "no last-row bottom on the probe: \(s["last"] ?? "absent")")
         print("[StyleGeom] G3 native sheet=\(sheet) maxY=\(sheet.maxY) view=\(view) lastMaxY=\(last)")
         XCTAssertEqual(sheet.minY, 60, accuracy: 0.5, "the sheet is not anchored at y 60")
         XCTAssertEqual(sheet.width, 1180, accuracy: 0.5, "the sheet is not 1180 wide")
@@ -959,14 +959,15 @@ class NativePlayerParityUITests: XCTestCase {
         XCTAssertLessThanOrEqual(last, Double(sheet.maxY) - 16 + 0.5, "the last row runs into the sheet's bottom padding")
         XCTAssertTrue(app.otherElements["player.native"].exists, "the native player left when the sheet opened")
         // The video keeps playing under the sheet.
-        let pos0 = Double(nativeProbe(app)["pos"] ?? "") ?? -1
+        let pos0 = try XCTUnwrap(nativeProbe(app)["pos"].flatMap(Double.init), "no position on the native probe")
         Thread.sleep(forTimeInterval: 2.5)
         let under = nativeProbe(app)
         print("[StyleSheetLeg] under the sheet: \(nativeProbeText(app)) (pos was \(pos0))")
         XCTAssertEqual(under["paused"], "0", "the video paused under the sheet")
-        XCTAssertGreaterThan(Double(under["pos"] ?? "") ?? -1, pos0 + 1.5, "the video stopped advancing under the sheet")
+        let pos1 = try XCTUnwrap(under["pos"].flatMap(Double.init), "no position on the native probe under the sheet")
+        XCTAssertGreaterThan(pos1, pos0 + 1.5, "the video stopped advancing under the sheet")
         // One Size step up and back: the stored value follows.
-        let start = Int(s["sp"] ?? "") ?? -1
+        let start = try XCTUnwrap(s["sp"].flatMap(Int.init), "no stored size on the probe")
         XCTAssertGreaterThan(start, 0, "no stored size on the probe")
         let plus = element(app, "player.panel.style.size.plus")
         XCTAssertTrue(focusWalk(app, to: plus, maxSteps: 8), "focus never reached Size +")
@@ -994,7 +995,8 @@ class NativePlayerParityUITests: XCTestCase {
         // (it sees no presses), so after Menu the bar is hidden and the next Up raises it with focus
         // on the row's first item, Sources: an open question for the coordinator, logged here, not
         // patched with a focus write.
-        if after["bar"] == "1" {
+        let bar = try XCTUnwrap(after["bar"], "no bar state on the native probe")
+        if bar == "1" {
             XCTAssertTrue(button.hasFocus, "the bar is up but focus is not on Subtitle Style")
             print("[StyleSheetLeg] after Menu: bar up, focus on Subtitle Style")
         } else {
