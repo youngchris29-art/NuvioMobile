@@ -153,7 +153,8 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
     private var sizeSlot: String?
 
     /// S5 W4 r1 P2-1: the restore refuses a slot that is not the entered profile's, writes nothing,
-    /// and the helper fails on it (the failure is expected here and checked to happen).
+    /// and the helper fails on it. Stage review r1 P2-2: the teardown enters the requested slot's own
+    /// tile, so the refusal is provoked by entering this leg's slot while asking for the next one.
     func testSizeRestoreRefusesASlotThatIsNotActive() throws {
         let app = launch()
         try openSubtitlesPane(app)
@@ -165,14 +166,14 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
         app.terminate()
         let other = slot + 1
         let other_sp = start == 40 ? 39 : start + 1
-        let fields = FixtureSizeRestore.run(self, sp: other_sp, slot: other)
+        let fields = FixtureSizeRestore.run(self, sp: other_sp, slot: other, enter: slot)
         print("[SizeRestore] refusal leg: entered slot \(slot), asked for slot \(other): \(fields)")
         XCTAssertEqual(fields["restore"], "refused", "a restore for slot \(other) was not refused: \(fields)")
         XCTAssertEqual(fields["active"], String(slot))
         XCTAssertEqual(fields["wanted"], String(other))
-        XCTExpectFailure("a refused restore must fail the helper") {
-            FixtureSizeRestore.restore(self, sp: other_sp, slot: other)
-        }
+        // The helper's verdict on that outcome is a failure (checked on the fields; a second launch
+        // here would enter the other slot's own tile, if there is one, and really restore it).
+        XCTAssertNotNil(FixtureSizeRestore.failure(fields, sp: other_sp, slot: other), "a refused restore must fail the helper")
         // Nothing was written: the entered profile still has its size.
         let again = launch()
         try openSubtitlesPane(again)

@@ -185,6 +185,27 @@ struct DetailEntryRoute {
         return true
     }
 
+    /// Stage review r1 P2-2: the same verified Select as `selectChrisTile`, on the tile of profile
+    /// SLOT `slot` (`profile.tile.<slot>`, the profile index) instead of a name. Returns nil when that
+    /// tile never appeared within `timeout` (nothing pressed), false when it never read focused
+    /// (nothing pressed; recorded, not a stop: the caller fails on it), true after the Select.
+    @discardableResult
+    static func selectProfileTile(_ test: XCTestCase, _ app: XCUIApplication, slot: Int, timeout: TimeInterval = 5) -> Bool? {
+        let route = DetailEntryRoute(test: test, app: app)
+        let tile = app.buttons["profile.tile.\(slot)"]
+        guard tile.waitForExistence(timeout: timeout) else { return nil }
+        route.pause(1)
+        route.note("profile_picker_tiles", route.pickerTileLabels().joined(separator: " | "))
+        guard route.moveFocus(.left, until: tile, max: 6) || route.moveFocus(.right, until: tile, max: 8) else {
+            route.shot("profile_picker_slot_unverified")
+            route.note("profile_select", "slot \(slot) never read focused (focused: \(route.focusedLabels())) — not pressing Select")
+            return false
+        }
+        route.note("profile_select", "Select on slot \(slot) '\(tile.label)' (hasFocus)")
+        XCUIRemote.shared.press(.select)
+        return true
+    }
+
     /// The profile picker's button labels (its tiles, Add Profile included), from one snapshot.
     private func pickerTileLabels() -> [String] {
         guard let root = try? app.snapshot() else { return [] }

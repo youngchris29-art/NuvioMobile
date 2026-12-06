@@ -106,6 +106,9 @@ struct ProfileSelectionView: View {
                                 }
                             }
                             .buttonStyle(.borderless)
+                            // Stage review r1 P2-2: the slot (`ActiveProfileProvider.activeProfileId`),
+                            // so a UI teardown enters the profile it captured by slot, never by name.
+                            .accessibilityIdentifier("profile.tile.\(profile.profileIndex)")
                             .focused($focusedProfile, equals: profile.profileIndex)
                             .prefersDefaultFocus(
                                 profile.profileIndex == model.profiles.first?.profileIndex,

@@ -161,60 +161,127 @@ final class PlayerChromeUITests: XCTestCase {
 }
 
 /// The one teardown for every leg that changes the stored subtitle size (S5 W4 r1 P2-1; replaces the
-/// player-launched restore of B2 r2). No player and no media fixture: the leg captures the profile
-/// slot and the size from its probe (`slot=`, `sp=`) before its first write; teardown relaunches with
-/// `-debug.subtitleSizeRestoreSp <sp> -debug.subtitleSizeRestoreSlot <slot>`, enters the "Chris"
-/// fixture profile from the picker, and reads `debug_subtitleSizeRestoreProbe`. The app writes the
-/// size only when the entered profile's slot is the requested one (`SubtitleSizeRestore`), so the
-/// helper fails loudly on a refusal, a failed write or a timeout, and never writes another profile.
+/// player-launched restore of B2 r2), used by `SubtitleStyleUITests`, `SubtitleStyleSettingsUITests`
+/// and `NativePlayerParityUITests` (the only classes that write the stored size; none writes another
+/// style value). No player and no media fixture: the leg captures the profile slot and the size from
+/// its probe (`slot=`, `sp=`) before its first write; teardown relaunches with
+/// `-debug.subtitleSizeRestoreSp <sp> -debug.subtitleSizeRestoreSlot <slot>`, enters THAT slot's tile
+/// on the picker (`profile.tile.<slot>`, stage review r1 P2-2: never a profile by name, so a leg
+/// that ran on slot 1 while "Chris" is slot 2 still restores slot 1), and reads
+/// `debug_subtitleSizeRestoreProbe`. The app writes the size only when the entered profile's slot is
+/// the requested one (`SubtitleSizeRestore`), so the helper fails loudly on a refusal, a failed
+/// write, a slot missing from the picker or a timeout, and never writes another profile.
 enum FixtureSizeRestore {
-    /// One restore launch: the restore probe's fields (empty when it never appeared). Terminates the app.
-    static func run(_ test: XCTestCase, sp: Int, slot: Int) -> [String: String] {
+    /// Pure: the restore a leg registers from its probe, or nil (no slot, or a size outside 12…40).
+    static func plan(probe: [String: String]) -> (slot: Int, sp: Int)? {
+        guard let slot = probe["slot"].flatMap(Int.init), slot >= 1,
+              let sp = probe["sp"].flatMap(Int.init), (12...40).contains(sp) else { return nil }
+        return (slot, sp)
+    }
+
+    /// One poll of the restore launch.
+    enum Step: Equatable {
+        /// The restore probe has its outcome.
+        case done
+        /// Select the wanted slot's tile.
+        case enter
+        /// The picker is up without the wanted slot's tile: nothing can restore that slot.
+        case slotNotOnPicker
+        case wait
+    }
+
+    /// Pure: what the restore launch does next. `restore` is the restore probe's `restore=` field (nil
+    /// while the probe is absent), `tiles` the slots of the picker tiles on screen (empty when no
+    /// picker), `slot` the slot to enter, `entered` whether a tile was already selected.
+    static func step(restore: String?, tiles: Set<Int>, slot: Int, entered: Bool) -> Step {
+        if let restore { return restore == "pending" ? .wait : .done }
+        if entered || tiles.isEmpty { return .wait }
+        return tiles.contains(slot) ? .enter : .slotNotOnPicker
+    }
+
+    /// Pure: nil when the probe says the wanted slot was restored to the wanted size, else why not.
+    static func failure(_ f: [String: String], sp: Int, slot: Int) -> String? {
+        guard f["restore"] == "restored" else { return "teardown did not restore slot \(slot) to \(sp) sp: \(f)" }
+        guard f["slot"] == String(slot) else { return "the restore wrote another slot: \(f)" }
+        guard f["sp"] == String(sp) else { return "the restore stored another size: \(f)" }
+        return nil
+    }
+
+    /// The slots of the profile tiles on screen (`profile.tile.<slot>`), from one snapshot.
+    private static func pickerSlots(_ app: XCUIApplication) -> Set<Int> {
+        guard let root = try? app.snapshot() else { return [] }
+        var out: Set<Int> = []
+        func walk(_ node: XCUIElementSnapshot) {
+            if node.identifier.hasPrefix("profile.tile."), let n = Int(node.identifier.dropFirst("profile.tile.".count)) {
+                out.insert(n)
+            }
+            node.children.forEach(walk)
+        }
+        walk(root)
+        return out
+    }
+
+    /// One restore launch for `slot`: the restore probe's fields (empty when it never appeared, or
+    /// `restore=noslot` when the picker had no tile for the slot). Terminates the app. `enter` is the
+    /// tile to select, the wanted slot unless a leg provokes the app's refusal on purpose.
+    static func run(_ test: XCTestCase, sp: Int, slot: Int, enter: Int? = nil) -> [String: String] {
+        let target = enter ?? slot
         let app = XCUIApplication()
         app.launchArguments += ["-home_layout", "classic", "-debug.subtitleSizeRestoreSp", String(sp),
                                 "-debug.subtitleSizeRestoreSlot", String(slot)]
         app.launch()
         let probe = app.descendants(matching: .any)["debug_subtitleSizeRestoreProbe"]
-        let chris = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Chris")).firstMatch
-        let shown = Date().addingTimeInterval(90)
-        while Date() < shown, !probe.exists, !chris.exists { Thread.sleep(forTimeInterval: 0.5) }
-        if !probe.exists, chris.exists, DetailEntryRoute.selectChrisTile(test, app, timeout: 5) != true {
-            print("[SizeRestore] the Chris tile was not entered; no restore probe will appear")
-        }
         var fields: [String: String] = [:]
-        let end = Date().addingTimeInterval(45)
-        while Date() < end {
-            if probe.exists {
+        var entered = false
+        var missingSince: Date?
+        let end = Date().addingTimeInterval(120)
+        poll: while Date() < end {
+            let restore = probe.exists ? PlayerChrome.parseProbe(probe.label)["restore"] : nil
+            switch step(restore: restore, tiles: probe.exists ? [] : pickerSlots(app), slot: target, entered: entered) {
+            case .done:
                 fields = PlayerChrome.parseProbe(probe.label)
-                if let r = fields["restore"], r != "pending" { break }
+                break poll
+            case .enter:
+                entered = true
+                if DetailEntryRoute.selectProfileTile(test, app, slot: target, timeout: 5) != true {
+                    print("[SizeRestore] the slot \(target) tile was not entered; no restore probe will appear")
+                    break poll
+                }
+            case .slotNotOnPicker:
+                // Tiles can draw one after another: give the picker 3 s before calling the slot missing.
+                if let since = missingSince, Date().timeIntervalSince(since) > 3 {
+                    fields = ["restore": "noslot", "wanted": String(target)]
+                    break poll
+                }
+                missingSince = missingSince ?? Date()
+            case .wait:
+                missingSince = nil
             }
             Thread.sleep(forTimeInterval: 0.5)
         }
-        print("[SizeRestore] wanted slot=\(slot) sp=\(sp): \(probe.exists ? probe.label : "no restore probe")")
+        print("[SizeRestore] wanted slot=\(slot) sp=\(sp) entered=\(target): \(probe.exists ? probe.label : "no restore probe") \(fields)")
         app.terminate()
         return fields
     }
 
     /// Restores and asserts: "restored" on the wanted slot with the wanted size, else a failure.
     static func restore(_ test: XCTestCase, sp: Int, slot: Int, file: StaticString = #filePath, line: UInt = #line) {
-        let f = run(test, sp: sp, slot: slot)
-        XCTAssertEqual(f["restore"], "restored", "teardown did not restore slot \(slot) to \(sp) sp: \(f)", file: file, line: line)
-        XCTAssertEqual(f["slot"], String(slot), "the restore wrote another slot: \(f)", file: file, line: line)
-        XCTAssertEqual(f["sp"], String(sp), "the restore stored another size: \(f)", file: file, line: line)
+        if let why = failure(run(test, sp: sp, slot: slot), sp: sp, slot: slot) {
+            XCTFail(why, file: file, line: line)
+        }
     }
 
     /// Registers the teardown restore from the probe's `slot=` and `sp=` read before the leg's first
-    /// write. Fails the leg when either is missing or out of range (nothing to restore to).
-    /// S5 W4 r2 P3-2: throws (the leg stops before any size press) when either is missing or out of
-    /// range, so no leg can write the size without a teardown restore installed.
+    /// write. S5 W4 r2 P3-2: throws (the leg stops before any size press) when either is missing or
+    /// out of range, so no leg can write the size without a teardown restore installed.
     static func register(_ test: XCTestCase, probe: [String: String],
                          file: StaticString = #filePath, line: UInt = #line) throws -> (slot: Int, sp: Int) {
-        guard let slot = probe["slot"].flatMap(Int.init), let sp = probe["sp"].flatMap(Int.init), (12...40).contains(sp) else {
+        guard let captured = plan(probe: probe) else {
             XCTFail("no profile slot or stored size to restore to: \(probe)", file: file, line: line)
             throw PlayerChrome.LegPreconditionFailed()
         }
-        test.addTeardownBlock { restore(test, sp: sp, slot: slot, file: file, line: line) }
-        return (slot, sp)
+        test.addTeardownBlock { restore(test, sp: captured.sp, slot: captured.slot, file: file, line: line) }
+        return captured
     }
 }
 

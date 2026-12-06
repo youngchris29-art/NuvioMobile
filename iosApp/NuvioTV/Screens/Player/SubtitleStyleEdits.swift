@@ -49,7 +49,8 @@ enum SubtitleStyleEdits {
 ///
 /// The size legs capture `slot=` and `sp=` from their probe before their first write; teardown
 /// relaunches with `-debug.subtitleSizeRestoreSp <sp> -debug.subtitleSizeRestoreSlot <slot>`
-/// (argument domain, that launch only) and enters the fixture profile from the picker. When the
+/// (argument domain, that launch only) and enters that slot's own picker tile (`profile.tile.<slot>`,
+/// stage review r1 P2-2; never a profile by name). When the
 /// entered shell first appears (`ContentView` → `SubtitleSizeRestoreHook`), the identity barrier has
 /// already opened on that profile and its repository fan-out (player settings included) has run, so
 /// `ActiveProfileProvider.activeProfileId` is the slot every profile-scoped key resolves to. The size
