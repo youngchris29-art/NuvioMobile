@@ -937,10 +937,10 @@ class NativePlayerParityUITests: XCTestCase {
             remote.press(.up)
             Thread.sleep(forTimeInterval: 0.6)
         }
-        XCTAssertTrue(button.hasFocus || focusWalk(app, to: button, maxSteps: 10), "focus never reached Subtitle Style")
+        try PlayerChrome.require(button.hasFocus || focusWalk(app, to: button, maxSteps: 10), "focus never reached Subtitle Style")
         remote.press(.select)
         let back = element(app, "player.panel.style.back")
-        XCTAssertTrue(back.waitForExistence(timeout: 6), "the Style sheet did not open")
+        try PlayerChrome.require(back.waitForExistence(timeout: 6), "the Style sheet did not open")
         Thread.sleep(forTimeInterval: 1.0)          // the sheet's fade and the 0.35 s default focus
         let s = styleProbe(app)
         print("[StyleSheetLeg] opened: \(app.descendants(matching: .any)["debug_subtitleStyleProbe"].label)")
@@ -971,10 +971,10 @@ class NativePlayerParityUITests: XCTestCase {
         // so does the RelativeFontSize live apply set on the playing item's textStyleRules (`rfs`,
         // read from the item, not the setting). The teardown puts the stored size back whatever
         // happens, so a failure here never leaves the shared fixture changed.
-        let start = try XCTUnwrap(s["sp"].flatMap(Int.init), "no stored size on the probe")
-        XCTAssertTrue((12...40).contains(start), "stored size out of range: \(start)")
-        let slot = s["slot"]
-        FixtureSizeRestore.register(self, probe: s)
+        // S5 W4 r2 P3-2: no size press without the teardown restore installed.
+        let captured = try FixtureSizeRestore.register(self, probe: s)
+        let start = captured.sp
+        let slot = String(captured.slot)
         let up = start < 40
         let stepped = up ? start + 1 : start - 1
         func applied(_ sp: Int) -> Double { min(max((Double(sp) / 18 * 100).rounded(), 65), 222) }
@@ -982,7 +982,7 @@ class NativePlayerParityUITests: XCTestCase {
                                      "no applied font size on the playing item: \(nativeProbeText(app))")
         XCTAssertEqual(rfsStart, applied(start), "the playing item's size does not match the stored size")
         let away = element(app, up ? "player.panel.style.size.plus" : "player.panel.style.size.minus")
-        XCTAssertTrue(focusWalk(app, to: away, maxSteps: 8), "focus never reached Size \(up ? "+" : "−")")
+        try PlayerChrome.require(focusWalk(app, to: away, maxSteps: 8), "focus never reached Size \(up ? "+" : "−")")
         remote.press(.select)
         XCTAssertTrue(wait(5) { Int(self.styleProbe(app)["sp"] ?? "") == stepped },
                       "the Size step did not store \(stepped): \(styleProbe(app))")
@@ -995,7 +995,7 @@ class NativePlayerParityUITests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
         let back1 = element(app, up ? "player.panel.style.size.minus" : "player.panel.style.size.plus")
-        XCTAssertTrue(focusWalk(app, to: back1, maxSteps: 6), "focus never reached the reverse Size control")
+        try PlayerChrome.require(focusWalk(app, to: back1, maxSteps: 6), "focus never reached the reverse Size control")
         remote.press(.select)
         XCTAssertTrue(wait(5) { Int(self.styleProbe(app)["sp"] ?? "") == start },
                       "the reverse step did not restore \(start): \(styleProbe(app))")

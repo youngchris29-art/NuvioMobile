@@ -178,7 +178,9 @@ enum FixtureSizeRestore {
         let chris = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Chris")).firstMatch
         let shown = Date().addingTimeInterval(90)
         while Date() < shown, !probe.exists, !chris.exists { Thread.sleep(forTimeInterval: 0.5) }
-        if !probe.exists, chris.exists { _ = DetailEntryRoute.selectChrisTile(test, app, timeout: 5) }
+        if !probe.exists, chris.exists, DetailEntryRoute.selectChrisTile(test, app, timeout: 5) != true {
+            print("[SizeRestore] the Chris tile was not entered; no restore probe will appear")
+        }
         var fields: [String: String] = [:]
         let end = Date().addingTimeInterval(45)
         while Date() < end {
@@ -203,17 +205,15 @@ enum FixtureSizeRestore {
 
     /// Registers the teardown restore from the probe's `slot=` and `sp=` read before the leg's first
     /// write. Fails the leg when either is missing or out of range (nothing to restore to).
-    @discardableResult
+    /// S5 W4 r2 P3-2: throws (the leg stops before any size press) when either is missing or out of
+    /// range, so no leg can write the size without a teardown restore installed.
     static func register(_ test: XCTestCase, probe: [String: String],
-                         file: StaticString = #filePath, line: UInt = #line) -> (slot: Int, sp: Int)? {
+                         file: StaticString = #filePath, line: UInt = #line) throws -> (slot: Int, sp: Int) {
         guard let slot = probe["slot"].flatMap(Int.init), let sp = probe["sp"].flatMap(Int.init), (12...40).contains(sp) else {
             XCTFail("no profile slot or stored size to restore to: \(probe)", file: file, line: line)
-            return nil
+            throw PlayerChrome.LegPreconditionFailed()
         }
-        test.addTeardownBlock { [weak test] in
-            guard let test else { return }
-            restore(test, sp: sp, slot: slot, file: file, line: line)
-        }
+        test.addTeardownBlock { restore(test, sp: sp, slot: slot, file: file, line: line) }
         return (slot, sp)
     }
 }
@@ -229,6 +229,19 @@ enum PlayerChrome {
     }
 
     /// "k=v k=v …" → fields.
+    /// S5 W4 r2: the error a leg throws when a precondition for its next write is missing (the
+    /// failure itself is recorded first); the leg stops instead of pressing on.
+    struct LegPreconditionFailed: Error {}
+
+    /// Records `message` and throws when `ok` is false: for checks a later write depends on.
+    static func require(_ ok: Bool, _ message: @autoclosure () -> String,
+                        file: StaticString = #filePath, line: UInt = #line) throws {
+        guard ok else {
+            XCTFail(message(), file: file, line: line)
+            throw LegPreconditionFailed()
+        }
+    }
+
     static func parseProbe(_ label: String) -> [String: String] {
         var out: [String: String] = [:]
         for part in label.split(separator: " ") {

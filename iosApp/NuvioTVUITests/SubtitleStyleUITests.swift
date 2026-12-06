@@ -50,7 +50,6 @@ final class SubtitleStyleUITests: XCTestCase {
     private func barText(_ app: XCUIApplication) -> String { element(app, "debug_transportProbe").label }
     private func seekText(_ app: XCUIApplication) -> String { element(app, "debug_seekProbe").label }
     private func pos(_ app: XCUIApplication) -> Double { Double(probe(app, "debug_seekProbe")["pos"] ?? "") ?? -1 }
-    private func sp(_ app: XCUIApplication) -> Int { Int(style(app)["sp"] ?? "") ?? -1 }
 
     private func wait(_ timeout: TimeInterval = 5, _ cond: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(timeout)
@@ -74,10 +73,11 @@ final class SubtitleStyleUITests: XCTestCase {
 
     /// Captures the slot and size from the Style probe before the leg's first write and registers the
     /// one fixture restore (`FixtureSizeRestore`): no player, no media fixture, the named slot only.
-    private func restoreSizeInTeardown(_ app: XCUIApplication) {
+    private func restoreSizeInTeardown(_ app: XCUIApplication) throws -> Int {
         let s = style(app)
-        sizeSlot = s["slot"]
-        FixtureSizeRestore.register(self, probe: s)
+        let captured = try FixtureSizeRestore.register(self, probe: s)
+        sizeSlot = String(captured.slot)
+        return captured.sp
     }
 
     private func waitGone(_ el: XCUIElement, timeout: TimeInterval = 4) -> Bool {
@@ -154,43 +154,41 @@ final class SubtitleStyleUITests: XCTestCase {
     }
 
     /// With the Subtitles popover open: picks the row titled `title` (it reads "selected" after).
-    private func pick(_ app: XCUIApplication, _ title: String, file: StaticString = #filePath, line: UInt = #line) {
+    private func pick(_ app: XCUIApplication, _ title: String, file: StaticString = #filePath, line: UInt = #line) throws {
         let row = subtitleRow(app, title)
-        XCTAssertTrue(row.waitForExistence(timeout: 20), "no \(title) row in the Subtitles popover", file: file, line: line)
-        XCTAssertTrue(PlayerChrome.focusWalk(app, to: row), "focus never reached the \(title) row", file: file, line: line)
+        try PlayerChrome.require(row.waitForExistence(timeout: 20), "no \(title) row in the Subtitles popover", file: file, line: line)
+        try PlayerChrome.require(PlayerChrome.focusWalk(app, to: row), "focus never reached the \(title) row", file: file, line: line)
         remote.press(.select)
         XCTAssertTrue(wait(5) { (row.value as? String) == "selected" }, "\(title) not selected after the pick", file: file, line: line)
         Thread.sleep(forTimeInterval: 1.0)
     }
 
     /// With the Subtitles popover open: walks to the Subtitle Style row and opens the Style view.
-    private func openStyleView(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+    private func openStyleView(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) throws {
         let row = element(app, "player.panel.subtitleStyle")
-        XCTAssertTrue(row.waitForExistence(timeout: 5), "no Subtitle Style row", file: file, line: line)
-        XCTAssertTrue(PlayerChrome.focusWalk(app, to: row), "focus never reached the Subtitle Style row", file: file, line: line)
+        try PlayerChrome.require(row.waitForExistence(timeout: 5), "no Subtitle Style row", file: file, line: line)
+        try PlayerChrome.require(PlayerChrome.focusWalk(app, to: row), "focus never reached the Subtitle Style row", file: file, line: line)
         remote.press(.select)
         let opened = element(app, "player.panel.style.back").waitForExistence(timeout: 5)
         if !opened {
             print("[StyleLeg] not opened: probe=\(styleText(app)) bar=\(barText(app)) rowExists=\(row.exists)")
             print("[StyleLeg] tree: \(app.debugDescription.split(separator: "\n").filter { $0.contains("player.") || $0.contains("Style") }.prefix(60).joined(separator: "\n"))")
         }
-        XCTAssertTrue(opened, "the Style view did not open", file: file, line: line)
-        XCTAssertTrue(waitStyle(app) { $0["sub"] == "style" && $0["eff"] == "style" && $0["fade"] == "1" },
-                      "Style view open but the probe reads \(styleText(app))", file: file, line: line)
+        try PlayerChrome.require(opened, "the Style view did not open", file: file, line: line)
+        try PlayerChrome.require(waitStyle(app) { $0["sub"] == "style" && $0["eff"] == "style" && $0["fade"] == "1" },
+                                 "Style view open but the probe reads \(styleText(app))", file: file, line: line)
         Thread.sleep(forTimeInterval: 0.8)   // the default focus lands on Size + 0.35 s after the view
     }
 
     /// Steps the size by `presses` on the focused Size control ("+" by default; `minus` presses Left
     /// first) and waits for the stored value to reach `expected`.
     private func stepSize(_ app: XCUIApplication, presses: Int, minus: Bool, expected: Int,
-                          file: StaticString = #filePath, line: UInt = #line) {
-        if minus {
-            let target = element(app, "player.panel.style.size.minus")
-            XCTAssertTrue(PlayerChrome.focusWalk(app, to: target), "focus never reached Size −", file: file, line: line)
-        } else {
-            let target = element(app, "player.panel.style.size.plus")
-            XCTAssertTrue(PlayerChrome.focusWalk(app, to: target), "focus never reached Size +", file: file, line: line)
-        }
+                          file: StaticString = #filePath, line: UInt = #line) throws {
+        // S5 W4 r2: a size press needs the teardown restore installed and the focus on the control.
+        try PlayerChrome.require(sizeSlot != nil, "no fixture restore registered before a size press", file: file, line: line)
+        let target = element(app, minus ? "player.panel.style.size.minus" : "player.panel.style.size.plus")
+        try PlayerChrome.require(PlayerChrome.focusWalk(app, to: target), "focus never reached Size \(minus ? "−" : "+")",
+                                 file: file, line: line)
         for _ in 0..<presses {
             remote.press(.select)
             Thread.sleep(forTimeInterval: 0.35)
@@ -223,8 +221,8 @@ final class SubtitleStyleUITests: XCTestCase {
     private func launchMpv(resumeSec: Double? = nil, subURL: String? = nil, extra: [String] = []) throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["PLAYER_BAR_PROBE"] == "1", "PLAYER_BAR_PROBE not set")
-        let url = try XCTUnwrap(env["PLAYER_SMOKE_URL"], "PLAYER_SMOKE_URL not set")
-        let sub = try subURL ?? XCTUnwrap(env["PLAYER_SMOKE_SUB_URL"], "PLAYER_SMOKE_SUB_URL not set")
+        guard let url = env["PLAYER_SMOKE_URL"], !url.isEmpty else { throw XCTSkip("PLAYER_SMOKE_URL not set") }
+        guard let sub = subURL ?? env["PLAYER_SMOKE_SUB_URL"], !sub.isEmpty else { throw XCTSkip("PLAYER_SMOKE_SUB_URL not set") }
         let app = XCUIApplication()
         app.launchArguments += ["-debug.mpvSmokeURL", url, "-player.nativeDolbyVision", "NO",
                                 "-player.bufferMB", "8", "-debug.mpvSmokeSubtitleURL", sub]
@@ -250,8 +248,8 @@ final class SubtitleStyleUITests: XCTestCase {
     func testMpvStyleViewStepsSizeAndMenuBacksOutOneLevel() throws {
         let app = try launchMpv()
         let popover = PlayerChrome.openDisc(app, "subtitles")
-        pick(app, "Smoke EN")
-        openStyleView(app)
+        try pick(app, "Smoke EN")
+        try openStyleView(app)
         shot("mpv_style_open")
 
         let status = element(app, "player.panel.style.status")
@@ -274,17 +272,15 @@ final class SubtitleStyleUITests: XCTestCase {
         XCTAssertEqual(s["discsHidden"], "1", "the disc row is drawn with the Style view open: \(styleText(app))")
 
         // Size + twice (− twice near the top of the scale), then back.
-        let start = sp(app)
-        XCTAssertTrue((12...40).contains(start), "stored size out of range: \(styleText(app))")
-        restoreSizeInTeardown(app)
+        let start = try restoreSizeInTeardown(app)
         let down = start > 38
         let target = down ? start - 2 : start + 2
-        stepSize(app, presses: 2, minus: down, expected: target)
+        try stepSize(app, presses: 2, minus: down, expected: target)
         let value = element(app, "player.panel.style.size.value")
         XCTAssertTrue(wait(3) { value.label.hasPrefix("\(Int((Double(target) * 100 / 18).rounded()))%") },
                       "Size value reads \(value.label) for \(target) sp")
         shot("mpv_style_stepped")
-        stepSize(app, presses: 2, minus: !down, expected: start)
+        try stepSize(app, presses: 2, minus: !down, expected: start)
 
         // Menu level one: back to the track list, chrome back, popover still open.
         remote.press(.menu)
@@ -340,11 +336,14 @@ final class SubtitleStyleUITests: XCTestCase {
     /// the title truncates (laid-out width below its ideal width), the badge keeps its full width,
     /// and title + gap + badge fit inside the title line, which fits inside the row.
     func testMpvAddonRowShowsTheFormatBadgeAndTheTitleTruncatesFirst() throws {
-        let ass = try XCTUnwrap(ProcessInfo.processInfo.environment["PLAYER_SMOKE_ASS_URL"], "PLAYER_SMOKE_ASS_URL not set")
+        // S5 W4 r2 P2-1: the player gate first, then the optional ASS fixture; both skip, like the other legs.
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["PLAYER_BAR_PROBE"] == "1", "PLAYER_BAR_PROBE not set")
+        guard let ass = env["PLAYER_SMOKE_ASS_URL"], !ass.isEmpty else { throw XCTSkip("PLAYER_SMOKE_ASS_URL not set") }
         let app = try launchMpv(subURL: ass, extra: ["-debug.mpvSmokeSubtitleName", Self.longAddonTitle])
         _ = PlayerChrome.openDisc(app, "subtitles")
         let row = subtitleRow(app, "Long Addon Subtitle")
-        XCTAssertTrue(row.waitForExistence(timeout: 20), "no add-on row in the Subtitles popover")
+        try PlayerChrome.require(row.waitForExistence(timeout: 20), "no add-on row in the Subtitles popover")
         let id = String(row.identifier.dropFirst("player.panel.subtitle.".count))
         XCTAssertTrue(wait(10) { (badgeRows(app)[id]?.row ?? 0) > 0 && (badgeRows(app)[id]?.titleIdeal ?? 0) > 0 },
                       "no laid-out badge for row \(id): \(styleText(app))")
@@ -483,7 +482,7 @@ final class SubtitleStyleUITests: XCTestCase {
     func testMpvControllerMenuBacksOutOneLevel() throws {
         let app = try launchMpv()
         let popover = PlayerChrome.openDisc(app, "subtitles")
-        openStyleView(app)
+        try openStyleView(app)
         controllerMenu()
         XCTAssertTrue(waitStyle(app) { $0["sub"] == "none" && $0["fade"] == "0" },
                       "controller Menu did not back out of the Style view: \(styleText(app))")
@@ -499,11 +498,11 @@ final class SubtitleStyleUITests: XCTestCase {
     func testMpvBackgroundReturnEndsTheStyleView() throws {
         let app = try launchMpv()
         PlayerChrome.openDisc(app, "subtitles")
-        openStyleView(app)
-        let before = probe(app, "debug_seekProbe")
+        try openStyleView(app)
+        let ctl0 = try XCTUnwrap(Int(probe(app, "debug_seekProbe")["ctl"] ?? ""), "no controller count before the cycle: \(seekText(app))")
         print("[StyleLeg] mpv before the cycle: \(seekText(app))")
         backgroundCycle()
-        XCTAssertTrue(waitSeek(app, timeout: 60) { (Int($0["ctl"] ?? "") ?? 0) > (Int(before["ctl"] ?? "") ?? 0) && $0["ret"] == "settled" },
+        XCTAssertTrue(waitSeek(app, timeout: 60) { (Int($0["ctl"] ?? "") ?? 0) > ctl0 && $0["ret"] == "settled" },
                       "the background cycle never settled: \(seekText(app))")
         XCTAssertTrue(app.otherElements["player.mpv"].exists, "the player is gone after the return")
         XCTAssertTrue(waitStyle(app, timeout: 6) { $0["sub"] == "none" && $0["eff"] == "none" && $0["fade"] == "0" },
@@ -522,7 +521,7 @@ final class SubtitleStyleUITests: XCTestCase {
         }
         let app = try launchMpv(resumeSec: max(duration - 40, 12))
         PlayerChrome.openDisc(app, "subtitles")
-        openStyleView(app)
+        try openStyleView(app)
         let replay = element(app, "postplay.replay")
         XCTAssertTrue(replay.waitForExistence(timeout: 70), "the post-play screen never appeared")
         shot("mpv_style_cover")
@@ -536,7 +535,7 @@ final class SubtitleStyleUITests: XCTestCase {
     /// the Subtitles popover open.
     private func launchAether(resume: Double) throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
-        let url = try XCTUnwrap(env["AETHER_SMOKE_SUBS_URL"], "AETHER_SMOKE_SUBS_URL not set")
+        guard let url = env["AETHER_SMOKE_SUBS_URL"], !url.isEmpty else { throw XCTSkip("AETHER_SMOKE_SUBS_URL not set") }
         let app = XCUIApplication()
         app.launchArguments += ["-debug.mpvSmokeURL", url, "-debug.mpvSmokeEngine", "aether",
                                 "-debug.mpvSmokeResumeSec", String(Int(resume))]
@@ -547,7 +546,7 @@ final class SubtitleStyleUITests: XCTestCase {
         XCTAssertTrue(waitSeek(app, timeout: 4) { $0["paused"] == "1" }, "did not pause: \(seekText(app))")
         XCTAssertTrue(PlayerChrome.waitBar(app, timeout: 14) { $0["vis"] == "0" }, "the paused bar never hid: \(barText(app))")
         PlayerChrome.openDisc(app, "subtitles")
-        pick(app, "Embedded EN")
+        try pick(app, "Embedded EN")
         return app
     }
 
@@ -558,7 +557,7 @@ final class SubtitleStyleUITests: XCTestCase {
     /// The size is put back at the end.
     func testAetherStyleViewSampleLineAndSize() throws {
         let app = try launchAether(resume: 14)
-        openStyleView(app)
+        try openStyleView(app)
         XCTAssertEqual(element(app, "player.panel.style.status").label, "Changes show now and are saved to this profile.")
         XCTAssertFalse(element(app, "player.panel.style.hint").exists, "the mpv background hint shows on Aether")
 
@@ -579,15 +578,14 @@ final class SubtitleStyleUITests: XCTestCase {
         XCTAssertLessThanOrEqual(last, Double(pop.maxY) - 24, "G1: the last row runs into the popover's bottom padding")
 
         // Size + twice: stored value and the overlay's font.
-        let start = sp(app)
-        XCTAssertTrue((12...38).contains(start), "stored size out of the leg's range: \(styleText(app))")
-        restoreSizeInTeardown(app)
+        let start = try restoreSizeInTeardown(app)
+        try PlayerChrome.require(start <= 38, "stored size out of the leg's range: \(styleText(app))")
         let font0 = try XCTUnwrap(Double(s["font"] ?? ""), "no overlay font: \(styleText(app))")
         let sampleRect0 = rect(s["text"])
-        stepSize(app, presses: 2, minus: false, expected: start + 2)
+        try stepSize(app, presses: 2, minus: false, expected: start + 2)
         XCTAssertTrue(waitStyle(app) { (Double($0["font"] ?? "") ?? 0) > font0 + 0.5 },
                       "the overlay font did not grow with the size: \(font0) → \(styleText(app))")
-        let font2 = Double(style(app)["font"] ?? "") ?? 0
+        let font2 = try XCTUnwrap(Double(style(app)["font"] ?? ""), "no overlay font after the step: \(styleText(app))")
         let ratio = font2 / font0
         let expectedRatio = Double(start + 2) / Double(start)
         XCTAssertEqual(ratio, expectedRatio, accuracy: 0.03, "the overlay font is not proportional to the stored size")
@@ -595,7 +593,7 @@ final class SubtitleStyleUITests: XCTestCase {
 
         // To 222 % (40 sp) for G2.
         let toMax = 40 - (start + 2)
-        if toMax > 0 { stepSize(app, presses: toMax, minus: false, expected: 40) }
+        if toMax > 0 { try stepSize(app, presses: toMax, minus: false, expected: 40) }
         let atMax = style(app)
         print("[StyleGeom] G2 sample at 222%: text=\(atMax["text"] ?? "-") font=\(atMax["font"] ?? "-") pop=\(atMax["pop"] ?? "-") discs=\(atMax["discs"] ?? "-")")
         shot("aether_sample_222")
@@ -635,7 +633,7 @@ final class SubtitleStyleUITests: XCTestCase {
         XCTAssertFalse(g2["discsHidden"] != "1" && text.intersects(discs), "G2: the one-line cue at 222 % runs under the drawn disc row")
 
         // Put the size back.
-        stepSize(app, presses: 40 - start, minus: true, expected: start)
+        try stepSize(app, presses: 40 - start, minus: true, expected: start)
         XCTAssertTrue(app.otherElements["player.aether"].exists, "the Aether player is gone")
     }
 
@@ -643,7 +641,7 @@ final class SubtitleStyleUITests: XCTestCase {
     func testAetherMenuLevelsOnBothPaths() throws {
         let app = try launchAether(resume: 14)
         let popover = element(app, "player.popover.subtitles")
-        openStyleView(app)
+        try openStyleView(app)
         XCTAssertTrue(waitStyle(app) { $0["req"] == "1" && $0["sample"] == "1" }, "no sample line: \(styleText(app))")
 
         // Inside the popover.
@@ -656,7 +654,7 @@ final class SubtitleStyleUITests: XCTestCase {
         assertPlayerStillPresented(app, "player.aether", "Menu in the Style view must not exit the player")
 
         // Through the controller's press path.
-        openStyleView(app)
+        try openStyleView(app)
         controllerMenu()
         XCTAssertTrue(waitStyle(app) { $0["sub"] == "none" && $0["req"] == "0" },
                       "controller Menu did not back out of the Style view: \(styleText(app))")
@@ -672,7 +670,7 @@ final class SubtitleStyleUITests: XCTestCase {
     /// an outcome) the same player is up with no sub-view, no fade and no sample line.
     func testAetherBackgroundReturnEndsTheStyleView() throws {
         let app = try launchAether(resume: 14)
-        openStyleView(app)
+        try openStyleView(app)
         XCTAssertTrue(waitStyle(app) { $0["req"] == "1" && $0["sample"] == "1" }, "no sample line: \(styleText(app))")
         print("[StyleLeg] aether before the cycle: \(seekText(app))")
         backgroundCycle()
