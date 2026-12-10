@@ -127,7 +127,7 @@ final class PlayerSubtitleStyleViewTests: XCTestCase {
                     let cap = capability(player, kind, assSize: assSize)
                     for control in allControls {
                         let expected = Rules.row(for: control).map { Rules.enabled($0, cap) } ?? true
-                        XCTAssertEqual(Rules.controlEnabled(control, cap), expected,
+                        XCTAssertEqual(Rules.controlEnabled(control, cap, backgroundOutcome: nil), expected,
                                        "\(player) \(kind) ass=\(assSize) \(control)")
                     }
                 }
@@ -140,11 +140,75 @@ final class PlayerSubtitleStyleViewTests: XCTestCase {
         for player in [SubtitlePlayer.mpv, .aether] {
             let cap = capability(player, .image)
             for control in allControls {
-                XCTAssertEqual(Rules.controlEnabled(control, cap), control == .back, "\(player) \(control)")
+                XCTAssertEqual(Rules.controlEnabled(control, cap, backgroundOutcome: nil), control == .back, "\(player) \(control)")
             }
             XCTAssertEqual(Rules.status(cap, codec: "hdmv_pgs_subtitle"), picture("PGS"))
             XCTAssertEqual(Rules.defaultFocus(cap), .back)
         }
+    }
+
+    // MARK: - Background decided by the Apple TV's caption style (S5-fix F2)
+
+    private let outcomes: [AppleCaptionBackgroundRule.Outcome?] = [nil, .app, .system]
+
+    /// Background − / + per (engine × capability × outcome): disabled exactly in the `.system` state,
+    /// else the capability decides; every other control ignores the outcome.
+    func testBackgroundButtonsFollowTheOutcome() {
+        for player in players {
+            for kind in kinds {
+                for assSize in [false, true] {
+                    let cap = capability(player, kind, assSize: assSize)
+                    for outcome in outcomes {
+                        for control in allControls {
+                            let base = Rules.controlEnabled(control, cap, backgroundOutcome: nil)
+                            let isBackground = control == .backgroundMinus || control == .backgroundPlus
+                            let want = isBackground && outcome == .system ? false : base
+                            XCTAssertEqual(Rules.controlEnabled(control, cap, backgroundOutcome: outcome), want,
+                                           "\(player) \(kind) ass=\(assSize) \(String(describing: outcome)) \(control)")
+                        }
+                    }
+                }
+            }
+        }
+        // The Apple player's own case: every control on but Background − / + in the `.system` state.
+        let apple = capability(.apple, .text)
+        XCTAssertTrue(Rules.controlEnabled(.backgroundPlus, apple, backgroundOutcome: .app))
+        XCTAssertTrue(Rules.controlEnabled(.backgroundMinus, apple, backgroundOutcome: nil))
+        XCTAssertFalse(Rules.controlEnabled(.backgroundPlus, apple, backgroundOutcome: .system))
+        XCTAssertFalse(Rules.controlEnabled(.backgroundMinus, apple, backgroundOutcome: .system))
+        XCTAssertTrue(Rules.controlEnabled(.reset, apple, backgroundOutcome: .system), "Reset stays enabled")
+        XCTAssertTrue(Rules.controlEnabled(.sizePlus, apple, backgroundOutcome: .system))
+    }
+
+    /// The value slot: "Set by Apple TV" in the `.system` state, the stored opacity otherwise.
+    func testBackgroundValueSlotPerOutcome() {
+        let half = style(background: 0x8000_0000)
+        XCTAssertEqual(Rules.backgroundValue(half, backgroundOutcome: .system), "Set by Apple TV")
+        XCTAssertEqual(Rules.backgroundValue(half, backgroundOutcome: .app), "50%")
+        XCTAssertEqual(Rules.backgroundValue(half, backgroundOutcome: nil), "50%")
+        XCTAssertEqual(Rules.backgroundValue(style(), backgroundOutcome: nil), "Off")
+        XCTAssertEqual(Rules.backgroundValue(style(), backgroundOutcome: .system), "Set by Apple TV")
+        XCTAssertEqual(Rules.backgroundSetBySystemLabel, "Set by Apple TV")
+    }
+
+    /// The Reset edit per (engine × outcome): mpv / Aether nil → ResetFive; Apple `.app` → ResetFive;
+    /// Apple `.system` → ResetKeepingBackground.
+    func testResetEditPerOutcome() {
+        XCTAssertEqual(Rules.resetEdit(backgroundOutcome: nil), SubtitleStyleEdit.ResetFive.shared)
+        XCTAssertEqual(Rules.resetEdit(backgroundOutcome: .app), SubtitleStyleEdit.ResetFive.shared)
+        XCTAssertEqual(Rules.resetEdit(backgroundOutcome: .system), SubtitleStyleEdit.ResetKeepingBackground.shared)
+        XCTAssertNotEqual(Rules.resetEdit(backgroundOutcome: .system), SubtitleStyleEdit.ResetFive.shared)
+    }
+
+    /// End to end through the reducer: in the `.system` state Reset keeps a stored 50 % background and
+    /// still resets the size.
+    func testResetInTheSystemStateKeepsTheStoredBackground() {
+        let custom = style(background: 0x8000_0000, sp: 30)
+        let reset = SubtitleStyleReducer.shared.reduce(style: custom, edit: Rules.resetEdit(backgroundOutcome: .system))
+        XCTAssertEqual(reset.backgroundColor, 0x8000_0000)
+        XCTAssertEqual(reset.fontSizeSp, 18)
+        let resetAll = SubtitleStyleReducer.shared.reduce(style: custom, edit: Rules.resetEdit(backgroundOutcome: nil))
+        XCTAssertEqual(SubtitleBackgroundOpacity.shared.alpha(argb: resetAll.backgroundColor), 0)
     }
 
     // MARK: - Delayed default focus
@@ -184,9 +248,11 @@ final class PlayerSubtitleStyleViewTests: XCTestCase {
         XCTAssertEqual(Rules.status(capability(.aether, .image), codec: "dvd_subtitle"), picture("VobSub"))
     }
 
-    func testStatusLineOnTheApplePlayerIsAlwaysShowsNow() {
+    /// S5-fix F2 (C3): AVKit applies a changed style from the next cue on, so the Apple player says so
+    /// in mpv's words; Aether's line is unchanged (`testStatusLineOnAether`).
+    func testStatusLineOnTheApplePlayerIsAlwaysNextLine() {
         for kind in kinds {
-            XCTAssertEqual(Rules.status(capability(.apple, kind), codec: ""), showsNow, "\(kind)")
+            XCTAssertEqual(Rules.status(capability(.apple, kind), codec: ""), nextLine, "\(kind)")
         }
     }
 

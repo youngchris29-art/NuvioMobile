@@ -442,7 +442,7 @@ enum SettingsDescriptions {
         // Subtitles & Audio
         case .subtitlesTextColor: return LocalizedStringResource("Sets the color of subtitle text. Default: White.")
         case .subtitlesSize: return LocalizedStringResource("Sets how large subtitles appear, in small steps from 67 to 222 percent of Medium. Small is 78 percent, Large 133 and X-Large 167. Default: Medium.")
-        case .subtitlesBackground: return LocalizedStringResource("Adds a dark box behind subtitles to make them easier to read, from 10 to 100 percent opacity. Semi was 50 percent and Solid 100. Default: Off.")
+        case .subtitlesBackground: return LocalizedStringResource("Adds a dark box behind subtitles to make them easier to read, from 10 to 100 percent opacity. Semi was 50 percent and Solid 100. On the Apple player, the Apple TV's subtitle style (Settings › Accessibility › Subtitles and Captioning) decides the background and can draw its own box whatever this setting says. Default: Off.")
         case .subtitlesBold: return LocalizedStringResource("Uses a heavier font for subtitles. Off by default.")
         case .subtitlesOutline: return LocalizedStringResource("Draws a thin dark outline around subtitle text so it stands out on bright scenes. On by default.")
         case .subtitlesStripSdh: return LocalizedStringResource("Removes sound descriptions and speaker labels, such as [door slams], from text subtitles. Off by default.")

@@ -24,6 +24,12 @@ import SwiftUI
     /// The Style view's last row (Reset to Default), its bottom edge.
     @Published var lastRowMaxY: CGFloat?
     @Published var popover: CGRect?
+    /// S5-fix F2: the laid-out frames (global) of the Size value, the Background value slot ("Set by
+    /// Apple TV" or the percentage) and the Background − / + buttons, for the label's slot check.
+    @Published var sizeValue: CGRect?
+    @Published var backgroundValue: CGRect?
+    @Published var backgroundMinus: CGRect?
+    @Published var backgroundPlus: CGRect?
     /// The disc row's frame, and whether the bar drew it faded out (decision AK: it fades with the
     /// rest of the chrome while the Style view is open).
     @Published var discRow: CGRect?
@@ -63,6 +69,12 @@ import SwiftUI
         guard let r else { return "-" }
         return String(format: "%.0f,%.0f,%.0f,%.0f", r.minX, r.minY, r.width, r.height)
     }
+
+    /// `x,y,w,h` to a tenth of a point (the label's slot check compares to 0.5 pt).
+    static func rect1(_ r: CGRect?) -> String {
+        guard let r else { return "-" }
+        return String(format: "%.1f,%.1f,%.1f,%.1f", r.minX, r.minY, r.width, r.height)
+    }
 }
 
 struct SubtitleStyleProbeLabel: View {
@@ -77,7 +89,10 @@ struct SubtitleStyleProbeLabel: View {
              + "pop=\(SubtitleStyleProbe.rect(probe.popover)) discs=\(SubtitleStyleProbe.rect(probe.discRow)) "
              + "discsHidden=\(probe.discRowHidden ? 1 : 0) "
              + "font=\(font) text=\(SubtitleStyleProbe.rect(probe.aetherText)) req=\(probe.sampleRequested ? 1 : 0) "
-             + "sample=\(probe.sampleDrawn ? 1 : 0) cues=\(probe.cues) badges=\(probe.badgeText)")
+             + "sample=\(probe.sampleDrawn ? 1 : 0) cues=\(probe.cues) badges=\(probe.badgeText) "
+             + "view1=\(SubtitleStyleProbe.rect1(probe.styleView)) szVal=\(SubtitleStyleProbe.rect1(probe.sizeValue)) "
+             + "bgLabel=\(SubtitleStyleProbe.rect1(probe.backgroundValue)) bgMinus=\(SubtitleStyleProbe.rect1(probe.backgroundMinus)) "
+             + "bgPlus=\(SubtitleStyleProbe.rect1(probe.backgroundPlus))")
             .font(.system(size: 8))
             .opacity(0.011)
             .accessibilityIdentifier("debug_subtitleStyleProbe")

@@ -39,11 +39,33 @@ enum PlayerSubtitleStyleRules {
         }
     }
 
-    /// Whether the control `focus` is enabled: its row's flag (`enabled(_:_:)`), Back always. Every
-    /// control in the view takes its `.disabled` from here, so the tests below cover what is drawn.
-    static func controlEnabled(_ focus: Focus, _ capability: SubtitleStyleCapability) -> Bool {
+    /// Whether the control `focus` is enabled: its row's flag (`enabled(_:_:)`), Back always; and
+    /// Background − / + never while the Apple TV's caption style decides the background
+    /// (`backgroundOutcome == .system`, S5-fix F2; nil on mpv and Aether). Every control in the view
+    /// takes its `.disabled` from here, so the tests below cover what is drawn.
+    static func controlEnabled(_ focus: Focus, _ capability: SubtitleStyleCapability,
+                               backgroundOutcome: AppleCaptionBackgroundRule.Outcome?) -> Bool {
         guard let row = row(for: focus) else { return true }
+        if row == .background, backgroundOutcome == .system { return false }
         return enabled(row, capability)
+    }
+
+    /// S5-fix F2: the label in the Background value slot while the system caption style decides the
+    /// background (one line, in the slot the percentage uses).
+    static var backgroundSetBySystemLabel: String { String(localized: "Set by Apple TV") }
+
+    /// The Background row's value slot: "Set by Apple TV" in the `.system` state, else the stored
+    /// opacity ("Off", "50%").
+    static func backgroundValue(_ style: SubtitleStyleState, backgroundOutcome: AppleCaptionBackgroundRule.Outcome?) -> String {
+        backgroundOutcome == .system ? backgroundSetBySystemLabel
+            : SubtitleStyleLabels.background(argb: style.backgroundColor)
+    }
+
+    /// The edit Reset to Default sends (S5-fix F2): `ResetKeepingBackground` in the `.system` state, so
+    /// the stored background the other players use is never reset from a row the user cannot change;
+    /// `ResetFive` otherwise. The shared `SubtitleStyleResetRule` decides.
+    static func resetEdit(backgroundOutcome: AppleCaptionBackgroundRule.Outcome?) -> SubtitleStyleEdit {
+        SubtitleStyleResetRule.shared.edit(backgroundSetBySystem: backgroundOutcome == .system)
     }
 
     /// The delayed default focus: 0.35 s after the view opens, one step (sim: the focus engine's own
@@ -122,6 +144,9 @@ enum PlayerSubtitleStyleRules {
 /// 24 pt padding on each side (1132 × 512), measured in the sim (see the batch doc).
 struct PlayerSubtitleStyleView: View {
     @ObservedObject var model: PlayerTopPanelModel
+    /// S5-fix F2: who decides the caption background, read by the Apple player's sheet before it was
+    /// built (its own state); nil from the mpv and Aether popover, which never read MediaAccessibility.
+    let backgroundOutcome: AppleCaptionBackgroundRule.Outcome?
     @FocusState private var focus: PlayerSubtitleStyleRules.Focus?
     /// The delayed default focus (one step); ends on the user's first move or when the view closes.
     @StateObject private var landing = FocusLandingSession(budget: 1)
@@ -131,6 +156,9 @@ struct PlayerSubtitleStyleView: View {
 
     /// The label column (spec 3.1).
     static let labelWidth: CGFloat = 240
+    /// The stepper's value slot (S5-fix F2: a fixed width for "Set by Apple TV", so a long translation
+    /// shrinks to 0.7 and then truncates instead of pushing "+" right).
+    static let valueSlotWidth: CGFloat = 220
 
     var body: some View {
         let capability = model.styleCapability
@@ -184,6 +212,10 @@ struct PlayerSubtitleStyleView: View {
             #if DEBUG
             probe?.styleView = nil
             probe?.lastRowMaxY = nil
+            probe?.sizeValue = nil
+            probe?.backgroundValue = nil
+            probe?.backgroundMinus = nil
+            probe?.backgroundPlus = nil
             #endif
         }
         .accessibilityElement(children: .contain)
@@ -227,11 +259,12 @@ struct PlayerSubtitleStyleView: View {
     }
 
     private func backgroundRow(_ capability: SubtitleStyleCapability, style: SubtitleStyleState) -> some View {
-        let value = SubtitleStyleLabels.background(argb: style.backgroundColor)
+        let value = PlayerSubtitleStyleRules.backgroundValue(style, backgroundOutcome: backgroundOutcome)
         let title = String(localized: "Background")
         return labelled(title) {
             stepper(title: title, value: value, capability: capability,
                     minus: .backgroundMinus, plus: .backgroundPlus, id: "background",
+                    fixedLabel: backgroundOutcome == .system,
                     onMinus: { model.styleEdit(SubtitleStyleEdit.OpacityStep(delta: -1)) },
                     onPlus: { model.styleEdit(SubtitleStyleEdit.OpacityStep(delta: 1)) })
         }
@@ -246,7 +279,8 @@ struct PlayerSubtitleStyleView: View {
                         SubtitleColorSwatch(swatch: swatch, isSelected: selected)
                     }
                     .buttonStyle(.borderless)
-                    .disabled(!PlayerSubtitleStyleRules.controlEnabled(.color(index), capability))
+                    .disabled(!PlayerSubtitleStyleRules.controlEnabled(.color(index), capability,
+                                                                       backgroundOutcome: backgroundOutcome))
                     .focused($focus, equals: .color(index))
                     .accessibilityLabel(Text(swatch.name))
                     .accessibilityAddTraits(selected ? .isSelected : [])
@@ -280,10 +314,10 @@ struct PlayerSubtitleStyleView: View {
     private func resetRow(_ capability: SubtitleStyleCapability) -> some View {
         HStack(spacing: 0) {
             Spacer().frame(width: Self.labelWidth)
-            Button { model.styleEdit(SubtitleStyleEdit.ResetFive()) } label: {
+            Button { model.styleEdit(PlayerSubtitleStyleRules.resetEdit(backgroundOutcome: backgroundOutcome)) } label: {
                 Text(String(localized: "Reset to Default")).font(Theme.Font.meta).lineLimit(1).fixedSize()
             }
-            .disabled(!PlayerSubtitleStyleRules.controlEnabled(.reset, capability))
+            .disabled(!PlayerSubtitleStyleRules.controlEnabled(.reset, capability, backgroundOutcome: backgroundOutcome))
             .focused($focus, equals: .reset)
             .accessibilityIdentifier("player.panel.style.reset")
         }
@@ -305,12 +339,15 @@ struct PlayerSubtitleStyleView: View {
     }
 
     /// [−] value [+], the Subtitle Delay chip pattern. Default tvOS button style (the white focus
-    /// platter), so the focused chip is visible on the solid popover surface.
+    /// platter), so the focused chip is visible on the solid popover surface. `fixedLabel` (S5-fix F2,
+    /// "Set by Apple TV"): the value is a label in a fixed 220 pt slot, one line, scaled down to 0.7
+    /// and then truncated at the tail, so the row and the view keep their heights and "+" stays put.
     private func stepper(title: String, value: String, capability: SubtitleStyleCapability,
                          minus: PlayerSubtitleStyleRules.Focus, plus: PlayerSubtitleStyleRules.Focus, id: String,
+                         fixedLabel: Bool = false,
                          onMinus: @escaping () -> Void, onPlus: @escaping () -> Void) -> some View {
-        let minusEnabled = PlayerSubtitleStyleRules.controlEnabled(minus, capability)
-        let plusEnabled = PlayerSubtitleStyleRules.controlEnabled(plus, capability)
+        let minusEnabled = PlayerSubtitleStyleRules.controlEnabled(minus, capability, backgroundOutcome: backgroundOutcome)
+        let plusEnabled = PlayerSubtitleStyleRules.controlEnabled(plus, capability, backgroundOutcome: backgroundOutcome)
         return HStack(spacing: Theme.Spacing.xs) {
             Button(action: onMinus) { Text(verbatim: "\u{2212}").font(Theme.Font.meta).lineLimit(1).frame(minWidth: 30) }
                 .disabled(!minusEnabled)
@@ -318,13 +355,20 @@ struct PlayerSubtitleStyleView: View {
                 .accessibilityLabel(Text(String(localized: "Decrease \(title)")))
                 .accessibilityValue(Text(value))
                 .accessibilityIdentifier("player.panel.style.\(id).minus")
-            Text(value)
-                .font(Theme.Font.body.monospacedDigit())
-                .foregroundStyle(minusEnabled || plusEnabled ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
-                .lineLimit(1)
-                .fixedSize()
-                .frame(minWidth: 220)
+                #if DEBUG
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                    if id == "background" { probe?.backgroundMinus = frame }
+                }
+                #endif
+            valueText(value, fixedLabel: fixedLabel,
+                      color: minusEnabled || plusEnabled ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
                 .accessibilityIdentifier("player.panel.style.\(id).value")
+                #if DEBUG
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                    if id == "size" { probe?.sizeValue = frame }
+                    if id == "background" { probe?.backgroundValue = frame }
+                }
+                #endif
             Button(action: onPlus) { Text(verbatim: "+").font(Theme.Font.meta).lineLimit(1).frame(minWidth: 30) }
                 .disabled(!plusEnabled)
                 .focused($focus, equals: plus)
@@ -332,6 +376,33 @@ struct PlayerSubtitleStyleView: View {
                 .accessibilityLabel(Text(String(localized: "Increase \(title)")))
                 .accessibilityValue(Text(value))
                 .accessibilityIdentifier("player.panel.style.\(id).plus")
+                #if DEBUG
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                    if id == "background" { probe?.backgroundPlus = frame }
+                }
+                #endif
+        }
+    }
+
+    /// The stepper's value: today's text (at least 220 wide, never truncated) or, for `fixedLabel`,
+    /// the fixed 220 pt slot. Same font either way, so the height matches the other values.
+    @ViewBuilder
+    private func valueText(_ value: String, fixedLabel: Bool, color: Color) -> some View {
+        if fixedLabel {
+            Text(value)
+                .font(Theme.Font.body.monospacedDigit())
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .truncationMode(.tail)
+                .frame(width: Self.valueSlotWidth)
+        } else {
+            Text(value)
+                .font(Theme.Font.body.monospacedDigit())
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(minWidth: Self.valueSlotWidth)
         }
     }
 
@@ -340,7 +411,7 @@ struct PlayerSubtitleStyleView: View {
         Button(action: action) {
             Text(PlayerSubtitleStyleRules.onOff(on)).font(Theme.Font.meta).lineLimit(1).frame(minWidth: 90)
         }
-        .disabled(!PlayerSubtitleStyleRules.controlEnabled(focusValue, capability))
+        .disabled(!PlayerSubtitleStyleRules.controlEnabled(focusValue, capability, backgroundOutcome: backgroundOutcome))
         .focused($focus, equals: focusValue)
         .accessibilityLabel(Text(title))
         .accessibilityValue(Text(PlayerSubtitleStyleRules.onOff(on)))

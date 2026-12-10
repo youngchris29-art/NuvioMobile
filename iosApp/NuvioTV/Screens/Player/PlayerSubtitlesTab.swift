@@ -54,7 +54,7 @@ struct PlayerSubtitlesTab: View {
         VStack(alignment: .leading, spacing: 0) {
             switch model.subtitlesSubview {
             case .style:
-                PlayerSubtitleStyleView(model: model)
+                PlayerSubtitleStyleView(model: model, backgroundOutcome: nil)
             case .syncLine(let session):
                 syncLineList(session)
             case nil:

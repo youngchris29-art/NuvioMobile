@@ -739,8 +739,10 @@ private struct AVPlayerContainer: UIViewControllerRepresentable {
         tools.onSubtitleStyle = { [weak host, weak coordinator] in
             guard let host else { return }
             let box = WeakPanelBox()
-            let panel = PlayerPanelHostController(rootView: NativeSubtitleStyleSheet(
-                model: model, onDone: { box.panel?.close(animated: true) }))
+            // S5-fix F2: MediaAccessibility is read here, before the sheet exists; the sheet owns the
+            // outcome from then on (a refused presentation drops the sheet and leaves nothing behind).
+            let panel = PlayerPanelHostController(rootView: NativeSubtitleStyleSheet.make(
+                model: model, read: AppleCaptionAppearanceReader.read, onDone: { box.panel?.close(animated: true) }))
             box.panel = panel
             host.presentWhenClear(panel: panel) { [weak coordinator] presented in
                 guard presented, let coordinator else { return }

@@ -44,7 +44,8 @@ final class NativePlayerPanelAdapter {
         model.syncLineCapturePositionMs = { [weak self] in self?.coordinator.currentPositionMs() ?? 0 }
         model.syncLineCues = { [weak self] in await self?.coordinator.selectedAddonSubtitleCues() }
         // Spec S5 3.2: the Subtitle Style sheet. The Apple rule enables every control and says
-        // "Changes show now" (only text renditions are listed here); presses go through
+        // "Changes show on the next subtitle line" (S5-fix F2; only text renditions are listed here;
+        // the sheet itself dims Background when the system caption style decides it); presses go through
         // `SubtitleStyleEdits` like mpv and Aether, and the coordinator's style watcher applies the
         // new value to the playing item (S5-H, wave W2).
         model.styleEngine = .apple

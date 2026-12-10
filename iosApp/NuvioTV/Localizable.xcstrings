@@ -6026,36 +6026,36 @@
         }
       }
     },
-    "Adds a dark box behind subtitles to make them easier to read, from 10 to 100 percent opacity. Semi was 50 percent and Solid 100. Default: Off.": {
+    "Adds a dark box behind subtitles to make them easier to read, from 10 to 100 percent opacity. Semi was 50 percent and Solid 100. On the Apple player, the Apple TV's subtitle style (Settings › Accessibility › Subtitles and Captioning) decides the background and can draw its own box whatever this setting says. Default: Off.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fügt hinter Untertiteln ein dunkles Feld hinzu, damit sie leichter lesbar sind, mit 10 bis 100 Prozent Deckkraft. Halb war 50 Prozent und Fest 100. Standard: Aus."
+            "value": "Fügt hinter Untertiteln ein dunkles Feld hinzu, damit sie leichter lesbar sind, mit 10 bis 100 Prozent Deckkraft. Halb war 50 Prozent und Fest 100. Im Apple-Player bestimmt der Untertitelstil des Apple TV (Einstellungen › Bedienungshilfen › Untertitel & erweiterte Untertitel) den Hintergrund und kann unabhängig von dieser Einstellung ein eigenes Feld zeichnen. Standard: Aus."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Añade un recuadro oscuro detrás de los subtítulos para que se lean mejor, con una opacidad del 10 al 100 por ciento. Semi era el 50 por ciento y Sólido el 100. Por defecto: Desactivado."
+            "value": "Añade un recuadro oscuro detrás de los subtítulos para que se lean mejor, con una opacidad del 10 al 100 por ciento. Semi era el 50 por ciento y Sólido el 100. En el reproductor de Apple, el estilo de subtítulos del Apple TV (Ajustes › Accesibilidad › Subtítulos y subtítulos opcionales) decide el fondo y puede dibujar su propio recuadro, diga lo que diga este ajuste. Por defecto: Desactivado."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ajoute un fond sombre derrière les sous-titres pour les rendre plus lisibles, avec une opacité de 10 à 100 pour cent. Légère valait 50 pour cent et Intense 100. Par défaut : Désactivé."
+            "value": "Ajoute un fond sombre derrière les sous-titres pour les rendre plus lisibles, avec une opacité de 10 à 100 pour cent. Légère valait 50 pour cent et Intense 100. Sur le lecteur Apple, le style de sous-titres de l'Apple TV (Réglages › Accessibilité › Sous-titres et sous-titrage) décide du fond et peut afficher son propre fond, quel que soit ce réglage. Par défaut : Désactivé."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aggiunge un riquadro scuro dietro i sottotitoli per renderli più leggibili, con un'opacità dal 10 al 100 per cento. Semi era il 50 per cento e Solido il 100. Predefinito: Disattivato."
+            "value": "Aggiunge un riquadro scuro dietro i sottotitoli per renderli più leggibili, con un'opacità dal 10 al 100 per cento. Semi era il 50 per cento e Solido il 100. Nel player Apple, lo stile dei sottotitoli di Apple TV (Impostazioni › Accessibilità › Sottotitoli e didascalie) decide lo sfondo e può disegnare un proprio riquadro, qualunque sia questa impostazione. Predefinito: Disattivato."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thêm một khung tối phía sau phụ đề để dễ đọc hơn, với độ đậm từ 10 đến 100 phần trăm. Bán phần trước đây là 50 phần trăm và Đặc là 100. Mặc định: Tắt."
+            "value": "Thêm một khung tối phía sau phụ đề để dễ đọc hơn, với độ đậm từ 10 đến 100 phần trăm. Bán phần trước đây là 50 phần trăm và Đặc là 100. Trên trình phát Apple, kiểu phụ đề của Apple TV (Cài đặt › Trợ năng › Phụ đề & Chú thích) quyết định nền và có thể tự vẽ khung riêng bất kể cài đặt này. Mặc định: Tắt."
           }
         }
       }
@@ -43751,6 +43751,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Đặt mã PIN"
+          }
+        }
+      }
+    },
+    "Set by Apple TV": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Von Apple TV festgelegt"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo define el Apple TV"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Défini par l'Apple TV"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impostato da Apple TV"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Do Apple TV đặt"
           }
         }
       }
