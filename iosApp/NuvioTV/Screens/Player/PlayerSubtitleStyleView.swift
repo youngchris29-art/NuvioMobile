@@ -138,21 +138,27 @@ struct PlayerSubtitleStyleView: View {
                                                          assSizeAvailable: false)
         let style = model.subtitleStyle ?? SubtitleStyleState.companion.DEFAULT
         VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
+            // The header and every row are full-width focus sections (S5-fix F3): the focus engine looks
+            // for the next control in the strip straight above or below the focused one, and Back sits
+            // in the 240 pt label column left of every control, so without a section per row an Up from
+            // Size - or Size + found nothing (Back unreachable) and a control with no neighbour straight
+            // above or below (a swatch, Background +) stayed put or skipped a row. The expected moves are
+            // `PlayerSubtitleStyleFocusMap`; the UI legs compare the live engine with it.
             header(capability, style: style)
-            // The rows are one focus section: the header's Back target sits left of every control
-            // (the 240 pt label column), so without it Down from Back found nothing below (sim,
-            // review r2 P3-2) and a user on Back could not reach the rows.
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .focusSection()
             VStack(alignment: .leading, spacing: Theme.Spacing.sm) {
-                sizeRow(capability, style: style)
-                backgroundRow(capability, style: style)
-                colorRow(capability, style: style)
-                toggleRow(capability, style: style)
+                sizeRow(capability, style: style).focusSection()
+                backgroundRow(capability, style: style).focusSection()
+                colorRow(capability, style: style).focusSection()
+                toggleRow(capability, style: style).focusSection()
                 resetRow(capability)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .focusSection()
                     #if DEBUG
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { probe?.lastRowMaxY = $0 }
                     #endif
             }
-            .focusSection()
         }
         .frame(maxWidth: 1100, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .topLeading)
