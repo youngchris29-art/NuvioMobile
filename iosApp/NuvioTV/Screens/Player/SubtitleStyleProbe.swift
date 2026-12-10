@@ -92,7 +92,7 @@ struct SubtitleStyleProbeLabel: View {
              + "sample=\(probe.sampleDrawn ? 1 : 0) cues=\(probe.cues) badges=\(probe.badgeText) "
              + "view1=\(SubtitleStyleProbe.rect1(probe.styleView)) szVal=\(SubtitleStyleProbe.rect1(probe.sizeValue)) "
              + "bgLabel=\(SubtitleStyleProbe.rect1(probe.backgroundValue)) bgMinus=\(SubtitleStyleProbe.rect1(probe.backgroundMinus)) "
-             + "bgPlus=\(SubtitleStyleProbe.rect1(probe.backgroundPlus))")
+             + "bgPlus=\(SubtitleStyleProbe.rect1(probe.backgroundPlus)) ma=\(AppleCaptionAppearanceReader.lastRead)")
             .font(.system(size: 8))
             .opacity(0.011)
             .accessibilityIdentifier("debug_subtitleStyleProbe")

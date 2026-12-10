@@ -41,6 +41,29 @@ enum StyleFocusWalk {
         "reset": ("bold", "reset"),
     ]
 
+    /// S5-fix F2: the Background row dimmed (the Apple sheet when the system caption style decides the
+    /// background). The spec's column for it, inferred from the same nearest-control rule (a disabled
+    /// target hands the move on in the same direction); the native leg walks it against the live engine.
+    static let backgroundRow: Set<String> = ["background.minus", "background.plus"]
+    static let expectedBackgroundDimmed: [String: (up: String, down: String)] = {
+        var t = expected
+        for id in backgroundRow { t.removeValue(forKey: id) }
+        t["size.minus"] = ("back", "color.0")
+        t["size.plus"] = ("back", "color.3")
+        t["color.0"] = ("size.minus", "bold")
+        t["color.1"] = ("size.minus", "bold")
+        t["color.2"] = ("size.minus", "bold")
+        t["color.3"] = ("size.plus", "outline")
+        return t
+    }()
+
+    /// The row number counting only rows with an enabled control (Back is 0): the number of one-row
+    /// moves from Back to `id` when the rows in `skipped` cannot take focus.
+    static func enabledRowNumber(_ id: String, skipped: Set<String>) -> Int {
+        let row = rowNumber(id)
+        return (1...max(row, 1)).filter { r in r <= row && rows[r].contains { !skipped.contains($0) } }.count
+    }
+
     /// The focused Style control as its suffix; `OUT(<identifier or label>)` when focus is on something
     /// else, `-` when nothing reports focus.
     static func focused(_ app: XCUIApplication) -> String {
@@ -67,9 +90,10 @@ enum StyleFocusWalk {
     /// Reaches control `id` from wherever focus is: Left x5 and Up x6 park on Back (or on Size when Up
     /// cannot reach Back), one Down off Back to Size -, Down along the left column to the row, Right
     /// along the row. Returns whether `id` has focus.
-    static func reach(_ app: XCUIApplication, _ id: String) -> Bool {
+    static func reach(_ app: XCUIApplication, _ id: String, skipped: Set<String> = []) -> Bool {
         let remote = XCUIRemote.shared
         let row = rowNumber(id)
+        let downs = enabledRowNumber(id, skipped: skipped) - 1
         let col = rows[row].firstIndex(of: id) ?? 0
         for _ in 0..<5 { remote.press(.left); pause(0.25) }
         for _ in 0..<6 { remote.press(.up); pause(0.3) }
@@ -81,7 +105,7 @@ enum StyleFocusWalk {
             return false
         }
         for _ in 0..<5 { remote.press(.left); pause(0.25) }
-        for _ in 0..<(row - 1) { remote.press(.down); pause(0.4) }
+        for _ in 0..<downs { remote.press(.down); pause(0.4) }
         for _ in 0..<5 { remote.press(.left); pause(0.25) }
         for _ in 0..<col { remote.press(.right); pause(0.35) }
         pause(0.2)
@@ -102,13 +126,24 @@ enum StyleFocusWalk {
     /// further Up presses until Back, and the count must stay within the control's row number.
     /// Returns every measured move and the failures (strings, ready for XCTFail).
     static func walkAllEnabled(_ app: XCUIApplication, tag: String, countUpToBack: Bool) -> (moves: [Move], failures: [String]) {
+        walk(app, tag: tag, table: expected, skipped: [], countUpToBack: countUpToBack)
+    }
+
+    /// S5-fix F2: the Background-dimmed pattern against `expectedBackgroundDimmed` (Background − / + are
+    /// not walked: they cannot take focus). Up repeated must reach Back within the number of enabled rows.
+    static func walkBackgroundDimmed(_ app: XCUIApplication, tag: String) -> (moves: [Move], failures: [String]) {
+        walk(app, tag: tag, table: expectedBackgroundDimmed, skipped: backgroundRow, countUpToBack: true)
+    }
+
+    static func walk(_ app: XCUIApplication, tag: String, table: [String: (up: String, down: String)],
+                     skipped: Set<String>, countUpToBack: Bool) -> (moves: [Move], failures: [String]) {
         let remote = XCUIRemote.shared
         var moves: [Move] = []
         var failures: [String] = []
-        for id in controls {
+        for id in controls where !skipped.contains(id) {
             for (name, button) in [("up", XCUIRemote.Button.up), ("down", XCUIRemote.Button.down)] {
-                let want = name == "up" ? expected[id]!.up : expected[id]!.down
-                guard reach(app, id) else {
+                let want = name == "up" ? table[id]!.up : table[id]!.down
+                guard reach(app, id, skipped: skipped) else {
                     let line = "[FocusMap] \(tag) from=\(id) \(name)=UNREACHED(at \(focused(app))) want=\(want)"
                     print(line)
                     moves.append(Move(id: id, direction: name, landed: "UNREACHED", want: want))
@@ -131,7 +166,7 @@ enum StyleFocusWalk {
                         at = focused(app)
                         presses += 1
                     }
-                    let row = rowNumber(id)
+                    let row = enabledRowNumber(id, skipped: skipped)
                     print("[FocusMap] \(tag) from=\(id) up-to-back presses=\(presses) at=\(at) limit=\(row)")
                     if at != "back" { failures.append("\(tag): Up from \(id) never reached Back (at \(at))") }
                     else if presses > row { failures.append("\(tag): Up from \(id) needed \(presses) presses, row number is \(row)") }
@@ -156,6 +191,16 @@ enum StyleFocusWalk {
         controls.filter { id in
             let el = app.descendants(matching: .any).matching(identifier: prefix + id).firstMatch
             return !(el.exists && el.isEnabled)
+        }
+    }
+
+    /// S5-fix F2: the Background-dimmed pattern holds: Background − / + exist and are not enabled, every
+    /// other control is enabled. Returns the controls that break it.
+    static func backgroundDimmedBreaks(_ app: XCUIApplication) -> [String] {
+        controls.filter { id in
+            let el = app.descendants(matching: .any).matching(identifier: prefix + id).firstMatch
+            guard el.exists else { return true }
+            return backgroundRow.contains(id) ? el.isEnabled : !el.isEnabled
         }
     }
 

@@ -36,6 +36,8 @@ enum AppleCaptionAppearanceReader {
     /// `-debug.captionBackgroundUsesContent YES`: the read reports `useContentIfAvailable` (the `.app`
     /// outcome), so a UI leg can show the view's state for it. Proves nothing about what AVKit draws.
     static let usesContentOverrideKey = "debug.captionBackgroundUsesContent"
+    /// The last read as logged (the Style probe's `ma=` field), so UI legs record what this simulator reports.
+    static var lastRead = "-"
     #endif
 
     static func read() -> AppleCaptionBackgroundRule.Input {
@@ -53,8 +55,12 @@ enum AppleCaptionAppearanceReader {
         }
         #endif
         // Diagnostics only: the window opacity is not an input (the system's window draws regardless).
-        print("[CaptionAppearance] backgroundOpacity=\(opacity) (\(name(behavior))) windowOpacity=\(windowOpacity) "
-              + "(\(name(windowBehavior))) -> \(AppleCaptionBackgroundRule.outcome(input))\(note)")
+        let line = "backgroundOpacity=\(opacity)/\(name(behavior)) windowOpacity=\(windowOpacity)/\(name(windowBehavior)) "
+            + "-> \(AppleCaptionBackgroundRule.outcome(input))\(note)"
+        print("[CaptionAppearance] \(line)")
+        #if DEBUG
+        lastRead = line.replacingOccurrences(of: " ", with: "_")
+        #endif
         return input
     }
 

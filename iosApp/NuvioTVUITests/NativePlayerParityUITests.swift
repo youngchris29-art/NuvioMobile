@@ -908,6 +908,73 @@ class NativePlayerParityUITests: XCTestCase {
         return CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
     }
 
+    /// Raises the bar (playing again if the Select paused it), focuses the round Subtitle Style button
+    /// (`title`: its label in the UI language) and opens the Style sheet. Returns the sheet's Back target.
+    @discardableResult
+    func openStyleSheet(_ app: XCUIApplication, title: String = "Subtitle Style") throws -> XCUIElement {
+        waitBarSettled(app)
+        remote.press(.select)                       // raise the bar
+        XCTAssertTrue(waitNative(app, timeout: 4) { $0["bar"] == "1" }, "bar did not show: \(nativeProbeText(app))")
+        // On the simulator the Select that raises the bar also pauses AVKit; play again.
+        if nativeProbe(app)["paused"] == "1" {
+            remote.press(.playPause)
+            XCTAssertTrue(waitNative(app, timeout: 4) { $0["paused"] == "0" }, "did not resume: \(nativeProbeText(app))")
+        }
+        let button = app.cells[title]
+        XCTAssertTrue(button.waitForExistence(timeout: 5),
+                      "no \(title) button: \(app.cells.allElementsBoundByIndex.map(\.label))")
+        for _ in 0..<4 where !button.hasFocus {
+            remote.press(.up)
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        try PlayerChrome.require(button.hasFocus || focusWalk(app, to: button, maxSteps: 10), "focus never reached \(title)")
+        remote.press(.select)
+        let back = element(app, "player.panel.style.back")
+        try PlayerChrome.require(back.waitForExistence(timeout: 6), "the Style sheet did not open")
+        Thread.sleep(forTimeInterval: 1.0)          // the sheet's fade and the 0.35 s default focus
+        return back
+    }
+
+    /// S5-fix F2: the Background row in the `.system` state (the simulator's default caption style):
+    /// − and + not enabled, the value slot reads `label`.
+    func assertBackgroundSetBySystem(_ app: XCUIApplication, label: String = "Set by Apple TV",
+                                     file: StaticString = #filePath, line: UInt = #line) {
+        let minus = element(app, "player.panel.style.background.minus")
+        let plus = element(app, "player.panel.style.background.plus")
+        XCTAssertTrue(minus.exists && plus.exists, "no Background − / +", file: file, line: line)
+        XCTAssertFalse(minus.isEnabled, "Background − is enabled in the system state", file: file, line: line)
+        XCTAssertFalse(plus.isEnabled, "Background + is enabled in the system state", file: file, line: line)
+        XCTAssertEqual(element(app, "player.panel.style.background.value").label, label,
+                       "the Background value slot does not read \(label)", file: file, line: line)
+        XCTAssertEqual(minus.value as? String, label, "VoiceOver: Background − reads another value", file: file, line: line)
+    }
+
+    /// S5-fix F2 "Presentation": the label's laid-out frame (probe `bgLabel=`, global) stays in the
+    /// value slot between Background − and +, one line (the Size value's height). Returns the frames.
+    @discardableResult
+    func assertBackgroundLabelInSlot(_ app: XCUIApplication, tag: String,
+                                     file: StaticString = #filePath, line: UInt = #line) throws -> CGRect {
+        let s = styleProbe(app)
+        let label = try XCTUnwrap(Self.probeRect(s["bgLabel"]), "no bgLabel frame: \(s["bgLabel"] ?? "absent")", file: file, line: line)
+        let minus = try XCTUnwrap(Self.probeRect(s["bgMinus"]), "no bgMinus frame", file: file, line: line)
+        let plus = try XCTUnwrap(Self.probeRect(s["bgPlus"]), "no bgPlus frame", file: file, line: line)
+        let size = try XCTUnwrap(Self.probeRect(s["szVal"]), "no szVal frame", file: file, line: line)
+        print("[StyleGeom] F2 \(tag) bgLabel=\(label) bgMinus=\(minus) bgPlus=\(plus) szVal=\(size) view1=\(s["view1"] ?? "-")")
+        XCTAssertLessThanOrEqual(label.width, 220.5, "\(tag): the label is wider than its slot", file: file, line: line)
+        XCTAssertGreaterThanOrEqual(label.minX, minus.maxX, "\(tag): the label runs into Background −", file: file, line: line)
+        XCTAssertLessThanOrEqual(label.maxX, plus.minX, "\(tag): the label runs into Background +", file: file, line: line)
+        XCTAssertEqual(label.height, size.height, accuracy: 0.5, "\(tag): the label is not one line (Size value height)",
+                       file: file, line: line)
+        return label
+    }
+
+    /// One in-process return-from-background cycle now (`DebugBackgroundCycle.runOnDemand`, 3 s away).
+    func backgroundCycle() {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFNotificationName("com.nuvio.debug.backgroundCycle" as CFString),
+                                             nil, nil, true)
+    }
+
     /// Spec S5 3.2 / G3: with "Smoke EN" (the generated SRT, a cue every 2 s) selected, the round
     /// Subtitle Style button sits in the transport bar, Select opens the Style sheet over the playing
     /// video, the sheet's laid-out frame (the DEBUG probe, never accessibility frames) ends by y 580,
@@ -921,33 +988,19 @@ class NativePlayerParityUITests: XCTestCase {
                                            "-preferred_subtitle_language_1", "en", "-preferred_audio_language_1", "en"])
         XCTAssertTrue(waitNative(app, timeout: 20) { $0["subsel"]?.removingPercentEncoding == "Smoke EN" },
                       "Smoke EN is not selected: \(nativeProbeText(app))")
-        waitBarSettled(app)
-        remote.press(.select)                       // raise the bar
-        XCTAssertTrue(waitNative(app, timeout: 4) { $0["bar"] == "1" }, "bar did not show: \(nativeProbeText(app))")
-        // On the simulator the Select that raises the bar also pauses AVKit; play again so the leg
-        // can show the sheet leaves playback running.
-        if nativeProbe(app)["paused"] == "1" {
-            remote.press(.playPause)
-            XCTAssertTrue(waitNative(app, timeout: 4) { $0["paused"] == "0" }, "did not resume: \(nativeProbeText(app))")
-        }
         let button = app.cells["Subtitle Style"]
-        XCTAssertTrue(button.waitForExistence(timeout: 5),
-                      "no Subtitle Style button: \(app.cells.allElementsBoundByIndex.map(\.label))")
-        for _ in 0..<4 where !button.hasFocus {
-            remote.press(.up)
-            Thread.sleep(forTimeInterval: 0.6)
-        }
-        try PlayerChrome.require(button.hasFocus || focusWalk(app, to: button, maxSteps: 10), "focus never reached Subtitle Style")
-        remote.press(.select)
-        let back = element(app, "player.panel.style.back")
-        try PlayerChrome.require(back.waitForExistence(timeout: 6), "the Style sheet did not open")
-        Thread.sleep(forTimeInterval: 1.0)          // the sheet's fade and the 0.35 s default focus
+        let back = try openStyleSheet(app)
         let s = styleProbe(app)
         print("[StyleSheetLeg] opened: \(app.descendants(matching: .any)["debug_subtitleStyleProbe"].label)")
         XCTAssertEqual(s["sub"], "style", "the panel model is not on the Style sub-view")
+        // S5-fix F2 (C3): AVKit applies a style from the next cue on; mpv's wording.
         XCTAssertEqual(element(app, "player.panel.style.status").label,
-                       "Changes show now and are saved to this profile.", "wrong status line")
+                       "Changes show on the next subtitle line and are saved to this profile.", "wrong status line")
         XCTAssertEqual(back.label, "‹ Back", "decision AN: the Apple player's sheet reads ‹ Back")
+        // S5-fix F2: the simulator's default caption style pins the background opacity (useValue), so
+        // the system decides: Background dimmed, "Set by Apple TV" in its slot, in one line.
+        assertBackgroundSetBySystem(app)
+        try assertBackgroundLabelInSlot(app, tag: "en")
         // G3: the laid-out sheet, in screen points on the 1920 × 1080 canvas.
         let sheet = try XCTUnwrap(Self.probeRect(s["pop"]), "no sheet frame on the probe")
         let view = try XCTUnwrap(Self.probeRect(s["view"]), "no Style view frame on the probe")
@@ -972,7 +1025,8 @@ class NativePlayerParityUITests: XCTestCase {
         // read from the item, not the setting). The teardown puts the stored size back whatever
         // happens, so a failure here never leaves the shared fixture changed.
         // S5 W4 r2 P3-2: no size press without the teardown restore installed.
-        let captured = try FixtureSizeRestore.register(self, probe: { self.styleProbe(app) })
+        // S5-fix F2: the background too (the Reset check below stores 50 %).
+        let captured = try FixtureSizeRestore.register(self, probe: { self.styleProbe(app) }, restoreBackground: true)
         let start = captured.sp
         let slot = String(captured.slot)
         let up = start < 40
@@ -1031,38 +1085,92 @@ class NativePlayerParityUITests: XCTestCase {
             print("[StyleSheetLeg] after Menu (decision AM): bar hidden by AVKit while playing; Up raised it with focus on "
                   + "\(focused.exists ? focused.label : "none")")
         }
+
+        // S5-fix F2, Reset in the system state: with the stored background at 50 % and the size at 24
+        // (both written by the fixture restore helper, put back by the teardown registered above), Reset
+        // to Default returns Size to 18 and leaves the background at 50 %.
+        app.terminate()
+        let seeded = FixtureSizeRestore.run(self, sp: 24, slot: captured.slot, bga: 128)
+        if let why = FixtureSizeRestore.failure(seeded, sp: 24, slot: captured.slot, bga: 128) {
+            XCTFail("could not store 24 sp and a 50 % background for the Reset check: \(why)")
+            return
+        }
+        let app2 = try launchNative(extra: ["-debug.mpvSmokeSubtitleURL", srt,
+                                            "-preferred_subtitle_language_1", "en", "-preferred_audio_language_1", "en"])
+        XCTAssertTrue(waitNative(app2, timeout: 20) { $0["subsel"]?.removingPercentEncoding == "Smoke EN" },
+                      "Smoke EN is not selected after the relaunch: \(nativeProbeText(app2))")
+        try openStyleSheet(app2)
+        let r0 = styleProbe(app2)
+        print("[StyleSheetLeg] reset setup: \(app2.descendants(matching: .any)["debug_subtitleStyleProbe"].label)")
+        XCTAssertEqual(r0["slot"], slot, "the relaunch is on another profile slot")
+        try PlayerChrome.require(r0["sp"] == "24" && r0["bga"] == "128", "the stored size/background are not 24 / 128: \(r0)")
+        assertBackgroundSetBySystem(app2)
+        // One DEBUG return-from-background cycle with the sheet open: it re-reads the caption style on
+        // becoming active; the sheet stays, with the same label.
+        backgroundCycle()
+        Thread.sleep(forTimeInterval: 5.0)
+        XCTAssertTrue(element(app2, "player.panel.style.back").exists, "the Style sheet closed on the background cycle")
+        XCTAssertEqual(styleProbe(app2)["sub"], "style", "the panel model left the Style sub-view on the background cycle")
+        assertBackgroundSetBySystem(app2)
+        print("[StyleSheetLeg] after the background cycle: \(nativeProbeText(app2))")
+        let reset = element(app2, "player.panel.style.reset")
+        try PlayerChrome.require(focusWalk(app2, to: reset, maxSteps: 12), "focus never reached Reset to Default")
+        remote.press(.select)
+        XCTAssertTrue(wait(5) { self.styleProbe(app2)["sp"] == "18" }, "Reset did not return Size to 18: \(styleProbe(app2))")
+        Thread.sleep(forTimeInterval: 1.5)
+        let r1 = styleProbe(app2)
+        print("[StyleSheetLeg] after Reset: sp=\(r1["sp"] ?? "-") bga=\(r1["bga"] ?? "-")")
+        XCTAssertEqual(r1["bga"], "128", "Reset changed the stored background in the system state")
+        XCTAssertEqual(r1["slot"], slot, "Reset stored to another profile slot")
+        assertBackgroundSetBySystem(app2)
     }
 
-    /// S5-fix F3: every Up and Down in the Apple player's Style sheet moves one row, compared with the same
-    /// table the mpv popover is walked against (pattern all enabled: in F3 the Background row is not yet
-    /// dimmed and no override exists, so the sheet is walked as the code stands). Fixture `box-grey.mkv`
-    /// (25 min, embedded "BOX SRT" default track, so AVKit selects it and the sheet is enabled; the
-    /// post-play card never comes). The walk never presses Select.
+    /// S5-fix F3 + F2: every Up and Down in the Apple player's Style sheet moves one row, compared with
+    /// the table the mpv popover is walked against. Two launches: (1) the simulator's default caption
+    /// style (the system decides the background): pattern **Background dimmed**, against the dimmed
+    /// column; (2) `-debug.captionBackgroundUsesContent YES` (the `.app` outcome): pattern **all
+    /// enabled**, the stored value in the Background slot, the view the same height as in (1). Fixture
+    /// `box-grey.mkv` (25 min, embedded "BOX SRT" default track, so AVKit selects it and the sheet is
+    /// enabled; the post-play card never comes). The walks never press Select.
     func testNativeStyleSheetUpAndDownMoveOneRow() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["PLAYER_NATIVE_PROBE"] == "1", "PLAYER_NATIVE_PROBE not set")
         let box = try requiredEnv("PLAYER_SMOKE_BOX_URL")
-        let app = try launchNative(url: box, extra: ["-preferred_subtitle_language_1", "en", "-preferred_audio_language_1", "en"])
+        let langs = ["-preferred_subtitle_language_1", "en", "-preferred_audio_language_1", "en"]
+
+        // (1) Background dimmed.
+        let dimmedApp = try launchNative(url: box, extra: langs)
+        XCTAssertTrue(waitNative(dimmedApp, timeout: 20) { ($0["subsel"]?.removingPercentEncoding ?? "").contains("BOX SRT") },
+                      "BOX SRT is not selected: \(nativeProbeText(dimmedApp))")
+        try openStyleSheet(dimmedApp)
+        let breaks = StyleFocusWalk.backgroundDimmedBreaks(dimmedApp)
+        try PlayerChrome.require(breaks.isEmpty, "the Background-dimmed pattern needs only Background − / + disabled; breaks: \(breaks)")
+        assertBackgroundSetBySystem(dimmedApp)
+        try assertBackgroundLabelInSlot(dimmedApp, tag: "en-box")
+        let dimmedView = try XCTUnwrap(Self.probeRect(styleProbe(dimmedApp)["view1"]), "no view frame on the probe")
+        let dimShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        dimShot.name = "s5-f2-native-focus-walk-dimmed"
+        dimShot.lifetime = .keepAlways
+        add(dimShot)
+        let dimmed = StyleFocusWalk.walkBackgroundDimmed(dimmedApp, tag: "native-bgdimmed")
+        print("[FocusMap] native-bgdimmed summary: \(dimmed.moves.filter { $0.ok }.count)/\(dimmed.moves.count) moves match")
+        for f in dimmed.failures { XCTFail(f) }
+        XCTAssertTrue(dimmedApp.otherElements["player.native"].exists, "the native player left during the dimmed walk")
+        dimmedApp.terminate()
+
+        // (2) All enabled, with the DEBUG override (the `.app` outcome).
+        let app = try launchNative(url: box, extra: langs + ["-debug.captionBackgroundUsesContent", "YES"])
         XCTAssertTrue(waitNative(app, timeout: 20) { ($0["subsel"]?.removingPercentEncoding ?? "").contains("BOX SRT") },
                       "BOX SRT is not selected: \(nativeProbeText(app))")
-        waitBarSettled(app)
-        remote.press(.select)                       // raise the bar
-        XCTAssertTrue(waitNative(app, timeout: 4) { $0["bar"] == "1" }, "bar did not show: \(nativeProbeText(app))")
-        if nativeProbe(app)["paused"] == "1" {
-            remote.press(.playPause)
-            XCTAssertTrue(waitNative(app, timeout: 4) { $0["paused"] == "0" }, "did not resume: \(nativeProbeText(app))")
-        }
-        let button = app.cells["Subtitle Style"]
-        XCTAssertTrue(button.waitForExistence(timeout: 5),
-                      "no Subtitle Style button: \(app.cells.allElementsBoundByIndex.map(\.label))")
-        for _ in 0..<4 where !button.hasFocus {
-            remote.press(.up)
-            Thread.sleep(forTimeInterval: 0.6)
-        }
-        try PlayerChrome.require(button.hasFocus || focusWalk(app, to: button, maxSteps: 10), "focus never reached Subtitle Style")
-        remote.press(.select)
-        try PlayerChrome.require(element(app, "player.panel.style.back").waitForExistence(timeout: 6), "the Style sheet did not open")
-        Thread.sleep(forTimeInterval: 1.0)          // the sheet's fade and the 0.35 s default focus
+        try openStyleSheet(app)
+        let p = styleProbe(app)
+        let bga = try XCTUnwrap(p["bga"].flatMap(Int.init), "no stored background on the probe")
+        let storedLabel = bga == 0 ? "Off" : "\(max(1, Int((Double(bga) * 100 / 255).rounded())))%"
+        XCTAssertEqual(element(app, "player.panel.style.background.value").label, storedLabel,
+                       "with the override the Background slot does not show the stored value")
+        let view = try XCTUnwrap(Self.probeRect(p["view1"]), "no view frame on the probe")
+        print("[StyleGeom] F2 view height dimmed=\(dimmedView.height) override=\(view.height)")
+        XCTAssertEqual(view.height, dimmedView.height, accuracy: 0.5, "the view's height differs between the two outcomes")
         let notEnabled = StyleFocusWalk.disabledControls(app)
         try PlayerChrome.require(notEnabled.isEmpty, "the all-enabled pattern needs every control enabled; not enabled: \(notEnabled)")
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -1073,6 +1181,26 @@ class NativePlayerParityUITests: XCTestCase {
         print("[FocusMap] native-all summary: \(all.moves.filter { $0.ok }.count)/\(all.moves.count) moves match")
         for f in all.failures { XCTFail(f) }
         XCTAssertTrue(app.otherElements["player.native"].exists, "the native player left during the walk")
+    }
+
+    /// S5-fix F2 "Presentation": in German (the widest proposal, "Von Apple TV festgelegt", about 300 pt
+    /// at full size, 210 at the 0.7 floor) the label stays in its 220 pt slot between Background − and +,
+    /// in one line. Fixture `box-grey.mkv`, the simulator's default caption style.
+    func testNativeStyleSheetBackgroundLabelFitsInGerman() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["PLAYER_NATIVE_PROBE"] == "1", "PLAYER_NATIVE_PROBE not set")
+        let box = try requiredEnv("PLAYER_SMOKE_BOX_URL")
+        let app = try launchNative(url: box, extra: ["-preferred_subtitle_language_1", "en", "-preferred_audio_language_1", "en",
+                                                     "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"])
+        XCTAssertTrue(waitNative(app, timeout: 20) { ($0["subsel"]?.removingPercentEncoding ?? "").contains("BOX SRT") },
+                      "BOX SRT is not selected: \(nativeProbeText(app))")
+        try openStyleSheet(app, title: "Untertitelstil")
+        assertBackgroundSetBySystem(app, label: "Von Apple TV festgelegt")
+        try assertBackgroundLabelInSlot(app, tag: "de")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "s5-f2-native-label-de"
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     private func wait(_ timeout: TimeInterval, _ cond: () -> Bool) -> Bool {
