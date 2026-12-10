@@ -122,7 +122,7 @@ enum StyleFocusWalk {
                 moves.append(move)
                 print("[FocusMap] \(tag) from=\(id) \(name)=\(landed) want=\(want) \(move.ok ? "OK" : "MISMATCH")")
                 if !move.ok { failures.append("\(tag): \(id) \(name) landed on \(landed), table says \(want)") }
-                if countUpToBack && name == "up" {
+                if countUpToBack && name == "up" && id != "back" {
                     var at = landed
                     var presses = 1
                     while at != "back" && presses < 8 {
