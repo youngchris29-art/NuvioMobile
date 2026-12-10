@@ -420,6 +420,17 @@ final class SubtitleStyleUITests: XCTestCase {
         return app
     }
 
+    /// The box fixture at 120 s with "BOX SRT" picked and the Style view open.
+    private func openBoxStyleView() throws -> XCUIApplication {
+        let app = try launchMpvBox(resumeSec: 120)
+        let popover = PlayerChrome.openDisc(app, "subtitles")
+        XCTAssertTrue(popover.exists, "no Subtitles popover")
+        try pick(app, "BOX SRT")
+        XCTAssertTrue(subtitleRow(app, "BOX SRT").value as? String == "selected", "BOX SRT not selected")
+        try openStyleView(app)
+        return app
+    }
+
     /// Presses the Background control (`plus` or `minus`) `presses` times and waits for the stored alpha.
     private func stepBackground(_ app: XCUIApplication, plus: Bool, presses: Int, expectedAlpha: Int,
                                 file: StaticString = #filePath, line: UInt = #line) throws {
@@ -442,29 +453,33 @@ final class SubtitleStyleUITests: XCTestCase {
     /// taken with Background Off and kept; at each opacity a patch inside the box (6 to 18 pt above the
     /// ink top, where the 100 % box reaches 24 pt) must read the expected ratio, a patch 48 to 60 pt above
     /// the ink must stay 1.00, and the white-glyph bounds must equal the kept ones within 1 device pixel.
+    ///
+    /// S5-fix review r3: the leg never measures the profile's stored style. After registering the
+    /// `.style` restore it seeds `KnownStyle.measuring` (white text, black 2-wide outline on, Bold off,
+    /// Background Off, 18 sp, bottom offset 20: mpv `sub-pos` 98, where run m5 measured the caption)
+    /// and measures only once the probe shows it whole. `STYLE_LEG_PROOF_PRESET=hostile` (gate manifest
+    /// env, proof runs only) first stores `KnownStyle.hostileProof` the same way, so the run shows the
+    /// seed overrides a hostile profile and teardown puts it back.
     func testMpvBackgroundDrawsABoxWithTheOutlineOn() throws {
-        let app = try launchMpvBox(resumeSec: 120)
-        let popover = PlayerChrome.openDisc(app, "subtitles")
-        XCTAssertTrue(popover.exists, "no Subtitles popover")
-        try pick(app, "BOX SRT")
-        XCTAssertTrue(subtitleRow(app, "BOX SRT").value as? String == "selected", "BOX SRT not selected")
+        var app = try openBoxStyleView()
+        if ProcessInfo.processInfo.environment["STYLE_LEG_PROOF_PRESET"] == "hostile" {
+            let first = app
+            app = try FixtureSizeRestore.seed(self, .hostileProof, app: first, probe: { self.style(first) },
+                                              relaunch: { let a = try self.openBoxStyleView(); return (a, { self.style(a) }) }).app
+            print("[BoxLeg] proof preset stored: \(styleText(app))")
+        }
+        let unseeded = app
+        let seeded = try FixtureSizeRestore.seed(self, .measuring, app: unseeded, probe: { self.style(unseeded) },
+                                                 relaunch: { let a = try self.openBoxStyleView(); return (a, { self.style(a) }) })
+        app = seeded.app
+        sizeSlot = String(seeded.slot)
+        print("[BoxLeg] measuring on: \(styleText(app))")
+        XCTAssertFalse(element(app, "player.panel.style.hint").exists, "the background hint is gone")
+        XCTAssertEqual(element(app, "player.panel.style.outline").value as? String, "On", "the seed did not turn the outline on")
+        XCTAssertEqual(Int(style(app)["sp"] ?? ""), 18, "the leg measures at sp 18: \(styleText(app))")
+        try PlayerChrome.require(waitStyle(app) { $0["bga"] == "0" }, "Background is not Off: \(styleText(app))")
         let position = pos(app)
         XCTAssertTrue(position >= 110 && position <= 590, "not inside the one-line cues: pos \(position)")
-        try openStyleView(app)
-        XCTAssertFalse(element(app, "player.panel.style.hint").exists, "the background hint is gone")
-        XCTAssertEqual(element(app, "player.panel.style.outline").value as? String, "On", "the leg needs the outline on")
-
-        // Capture size and background before the first write; both are put back in teardown.
-        let captured = try FixtureSizeRestore.register(self, probe: { self.style(app) }, scope: .style)
-        sizeSlot = String(captured.slot)
-        if captured.sp != 18 {
-            try stepSize(app, presses: abs(captured.sp - 18), minus: captured.sp > 18, expected: 18)
-        }
-        XCTAssertEqual(Int(style(app)["sp"] ?? ""), 18, "the leg measures at sp 18: \(styleText(app))")
-        if let bga = Int(style(app)["bga"] ?? ""), bga != 0 {
-            try stepBackground(app, plus: false, presses: 11, expectedAlpha: 0)
-        }
-        try PlayerChrome.require(waitStyle(app) { $0["bga"] == "0" }, "Background is not Off: \(styleText(app))")
         Thread.sleep(forTimeInterval: 1.0)
 
         // The scan starts below the popover's laid-out bottom edge plus 8 pt.
@@ -855,9 +870,17 @@ final class SubtitleStyleUITests: XCTestCase {
     /// more. At 222 % (G2) playback runs into the first cue: the sample line goes, the cue shows, and
     /// the cue's text block clears the popover and the disc row (the rest of the chrome is faded).
     /// The size is put back at the end.
+    ///
+    /// S5-fix review r3: seeded with `KnownStyle.measuring` before any check (Vision reads white text on
+    /// no background; the G2 blocks sit at bottom offset 20 with Bold off; the size steps start at 18 sp).
     func testAetherStyleViewSampleLineAndSize() throws {
-        let app = try launchAether(resume: 14)
-        try openStyleView(app)
+        let unseeded = try launchAether(resume: 14)
+        try openStyleView(unseeded)
+        let seeded = try FixtureSizeRestore.seed(self, .measuring, app: unseeded, probe: { self.style(unseeded) },
+                                                 relaunch: { let a = try self.launchAether(resume: 14); try self.openStyleView(a)
+                                                             return (a, { self.style(a) }) })
+        let app = seeded.app
+        sizeSlot = String(seeded.slot)
         XCTAssertEqual(element(app, "player.panel.style.status").label, "Changes show now and are saved to this profile.")
         XCTAssertFalse(element(app, "player.panel.style.hint").exists, "the background hint is gone on Aether")
 
@@ -877,9 +900,9 @@ final class SubtitleStyleUITests: XCTestCase {
         XCTAssertLessThanOrEqual(view.height, pop.height - 48, "G1: the Style view is taller than the popover's content box")
         XCTAssertLessThanOrEqual(last, Double(pop.maxY) - 24, "G1: the last row runs into the popover's bottom padding")
 
-        // Size + twice: stored value and the overlay's font.
-        let start = try restoreSizeInTeardown(app)
-        try PlayerChrome.require(start <= 38, "stored size out of the leg's range: \(styleText(app))")
+        // Size + twice: stored value and the overlay's font (from the seeded 18 sp).
+        let start = FixtureSizeRestore.KnownStyle.measuring.sp
+        XCTAssertEqual(Int(style(app)["sp"] ?? ""), start, "the leg starts at the seeded size: \(styleText(app))")
         let font0 = try XCTUnwrap(Double(s["font"] ?? ""), "no overlay font: \(styleText(app))")
         let sampleRect0 = rect(s["text"])
         try stepSize(app, presses: 2, minus: false, expected: start + 2)

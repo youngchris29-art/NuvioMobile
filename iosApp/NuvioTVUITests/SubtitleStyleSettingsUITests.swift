@@ -71,10 +71,18 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
     /// at 222 % the sample line stays on one line (its laid-out height equals its unwrapped one-line
     /// height and its width fits the box's inner width). Read from `debug_subtitlePreviewProbe`; the
     /// size is set to 222 % through the Size list and put back.
+    ///
+    /// S5-fix review r3: seeded with `KnownStyle.measuring` first (Bold and the outline change the
+    /// line's laid-out width at 222 %).
     func testPreviewFitsTheRowAndTheLargestSizeStaysOnOneLine() throws {
-        let app = launch()
-        try openSubtitlesPane(app)
-        try restoreSizeInTeardown(app)
+        let unseeded = launch()
+        try openSubtitlesPane(unseeded)
+        XCTAssertTrue(waitFor(timeout: 5) { self.previewProbe(unseeded)["slot"] != nil }, "no preview probe before the seed")
+        let seeded = try FixtureSizeRestore.seed(self, .measuring, app: unseeded, probe: { self.previewProbe(unseeded) },
+                                                 relaunch: { let a = self.launch(); try self.openSubtitlesPane(a)
+                                                             return (a, { self.previewProbe(a) }) })
+        let app = seeded.app
+        sizeSlot = String(seeded.slot)
         let probe = app.descendants(matching: .any)["debug_subtitlePreviewProbe"]
         XCTAssertTrue(probe.waitForExistence(timeout: 5), "no preview probe in the Subtitles & Audio pane")
         XCTAssertTrue(waitFor(timeout: 3) { (Double(previewProbe(app)["row"] ?? "") ?? 0) > 0 }, "the probe has no row width: \(probe.label)")
@@ -177,7 +185,10 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
         let otherStyle = FixtureSizeRestore.StyleSnapshot(
             background: startStyle.background == "C0112233" ? "40332211" : "C0112233",
             textColor: startStyle.textColor == "FF00FF00" ? "FFFF00FF" : "FF00FF00",
-            bold: !startStyle.bold, outline: !startStyle.outline)
+            bold: !startStyle.bold, outline: !startStyle.outline,
+            outlineColor: startStyle.outlineColor == "FF0000FF" ? "FFFF0000" : "FF0000FF",
+            outlineWidth: startStyle.outlineWidth == 4 ? 3 : 4,
+            bottomOffset: startStyle.bottomOffset == 150 ? 120 : 150)
         let fields = FixtureSizeRestore.run(self, sp: other_sp, slot: other, enter: slot, style: otherStyle)
         print("[SizeRestore] refusal leg: entered slot \(slot) (sp \(start) \(startStyle.fields)), asked for slot \(other) "
               + "(sp \(other_sp) \(otherStyle.fields)): \(fields)")

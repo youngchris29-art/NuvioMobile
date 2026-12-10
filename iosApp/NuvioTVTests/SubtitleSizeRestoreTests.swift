@@ -55,6 +55,27 @@ final class SubtitleSizeRestoreTests: XCTestCase {
         for bad in ["yes", "2", ""] { XCTAssertNil(SubtitleStyleRestoreRequest.flag(bad), bad) }
     }
 
+    /// S5-fix review r3: the outline's colour and width and the bottom offset, parsed and written.
+    func testTheRequestCarriesTheOutlineAndTheBottomOffset() {
+        let d = UserDefaults(suiteName: "SubtitleSizeRestoreTests.\(UUID().uuidString)")!
+        d.set("FF0000FF", forKey: SubtitleStyleRestoreRequest.outlineColorKey)
+        d.set("4", forKey: SubtitleStyleRestoreRequest.outlineWidthKey)
+        d.set("150", forKey: SubtitleStyleRestoreRequest.bottomOffsetKey)
+        let req = SubtitleStyleRestoreRequest(defaults: d)
+        XCTAssertEqual(req, SubtitleStyleRestoreRequest(outlineColor: 0xFF00_00FF, outlineWidth: 4, bottomOffset: 150))
+        XCTAssertFalse(req.isEmpty)
+        let to = req.applied(to: style())
+        XCTAssertEqual(to.outlineColor, 0xFF00_00FF)
+        XCTAssertEqual(to.outlineWidth, 4)
+        XCTAssertEqual(to.bottomOffset, 150)
+        XCTAssertEqual(to.textColor, style().textColor, "fields the request does not name are kept")
+        XCTAssertEqual(SubtitleStyleSnapshotText.fields(to), "bg=00000000 tc=FFFFFFFF bold=0 ol=1 oc=FF0000FF ow=4 off=150")
+        for bad in ["-1", "1001", "x", ""] { XCTAssertNil(SubtitleStyleRestoreRequest.count(bad), bad) }
+        let signed = style()
+        XCTAssertEqual(SubtitleStyleRestoreRequest(outlineColor: 0xFF00_0000).applied(to: signed).outlineColor, signed.outlineColor,
+                       "a stored outline colour with the same low 32 bits is kept as stored")
+    }
+
     func testTheRequestWritesExactlyItsFieldsAndKeepsTheRest() {
         let from = style(text: 0xFFFF_FFFF, background: 0, bold: false, outline: true)
         let req = SubtitleStyleRestoreRequest(background: 0x8011_2233, textColor: 0xFFFF_FF00, bold: true, outline: false)
@@ -66,7 +87,9 @@ final class SubtitleSizeRestoreTests: XCTestCase {
         XCTAssertEqual(to.fontSizeSp, from.fontSizeSp)
         XCTAssertEqual(to.stripSdh, from.stripSdh)
         XCTAssertEqual(to.outlineWidth, from.outlineWidth)
-        XCTAssertEqual(SubtitleStyleSnapshotText.fields(to), "bg=80112233 tc=FFFFFF00 bold=1 ol=0")
+        XCTAssertEqual(to.outlineColor, from.outlineColor, "fields the request does not name are kept")
+        XCTAssertEqual(to.bottomOffset, from.bottomOffset)
+        XCTAssertEqual(SubtitleStyleSnapshotText.fields(to), "bg=80112233 tc=FFFFFF00 bold=1 ol=0 oc=FF000000 ow=2 off=20")
         XCTAssertEqual(SubtitleStyleRestoreRequest().applied(to: from), from, "an empty request changes nothing")
     }
 

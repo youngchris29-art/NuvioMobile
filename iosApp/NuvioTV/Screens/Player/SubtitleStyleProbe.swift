@@ -21,8 +21,8 @@ import SwiftUI
     /// The background alpha byte as last published.
     @Published var backgroundAlpha = 0
     /// S5-fix review r1 P2: the stored fields Reset writes besides the size, as last published
-    /// (`SubtitleStyleSnapshotText.fields`: `bg= tc= bold= ol=`), for the teardown snapshot.
-    @Published var styleFields = "bg=- tc=- bold=- ol=-"
+    /// (`SubtitleStyleSnapshotText.fields`: `bg= tc= bold= ol= oc= ow= off=`), for the teardown snapshot.
+    @Published var styleFields = "bg=- tc=- bold=- ol=- oc=- ow=- off=-"
 
     /// Every style field the probe shows, from one published style.
     func note(_ style: SubtitleStyleState) {

@@ -88,10 +88,12 @@ final class SubtitleSizeRestore: ObservableObject {
         return (sp, slot)
     }
 
-    /// S5-fix review r1 P2: the other fields Reset to Default writes, put back with the size as one
-    /// snapshot: `-debug.subtitleBackgroundRestoreARGB <AARRGGBB>`, `-debug.subtitleTextColorRestoreARGB
-    /// <AARRGGBB>`, `-debug.subtitleBoldRestore 0|1`, `-debug.subtitleOutlineRestore 0|1`. Each is
-    /// optional; a leg's snapshot sends all four.
+    /// S5-fix review r1 P2 / r3: the other fields Reset to Default writes, and the rest the players draw
+    /// a caption from, put back (or seeded) with the size as one snapshot:
+    /// `-debug.subtitleBackgroundRestoreARGB <AARRGGBB>`, `-debug.subtitleTextColorRestoreARGB
+    /// <AARRGGBB>`, `-debug.subtitleBoldRestore 0|1`, `-debug.subtitleOutlineRestore 0|1`,
+    /// `-debug.subtitleOutlineColorRestoreARGB <AARRGGBB>`, `-debug.subtitleOutlineWidthRestore <n>`,
+    /// `-debug.subtitleBottomOffsetRestore <n>`. Each is optional; a leg's snapshot sends all seven.
     static var styleRequest: SubtitleStyleRestoreRequest {
         SubtitleStyleRestoreRequest(defaults: UserDefaults.standard)
     }
@@ -206,32 +208,56 @@ nonisolated struct SubtitleStyleRestoreRequest: Equatable {
     var textColor: Int64?
     var bold: Bool?
     var outline: Bool?
+    /// S5-fix review r3: the rest of what the players draw a caption from (the outline's colour and
+    /// width, and the bottom offset that places it: mpv `sub-pos`, Aether's bottom padding).
+    var outlineColor: Int64?
+    var outlineWidth: Int32?
+    var bottomOffset: Int32?
 
     static let backgroundKey = "debug.subtitleBackgroundRestoreARGB"
     static let textColorKey = "debug.subtitleTextColorRestoreARGB"
     static let boldKey = "debug.subtitleBoldRestore"
     static let outlineKey = "debug.subtitleOutlineRestore"
+    static let outlineColorKey = "debug.subtitleOutlineColorRestoreARGB"
+    static let outlineWidthKey = "debug.subtitleOutlineWidthRestore"
+    static let bottomOffsetKey = "debug.subtitleBottomOffsetRestore"
 
-    init(background: Int64? = nil, textColor: Int64? = nil, bold: Bool? = nil, outline: Bool? = nil) {
+    init(background: Int64? = nil, textColor: Int64? = nil, bold: Bool? = nil, outline: Bool? = nil,
+         outlineColor: Int64? = nil, outlineWidth: Int32? = nil, bottomOffset: Int32? = nil) {
         self.background = background
         self.textColor = textColor
         self.bold = bold
         self.outline = outline
+        self.outlineColor = outlineColor
+        self.outlineWidth = outlineWidth
+        self.bottomOffset = bottomOffset
     }
 
     init(defaults: UserDefaults) {
         self.init(background: defaults.string(forKey: Self.backgroundKey).flatMap(Self.argb),
                   textColor: defaults.string(forKey: Self.textColorKey).flatMap(Self.argb),
                   bold: defaults.string(forKey: Self.boldKey).flatMap(Self.flag),
-                  outline: defaults.string(forKey: Self.outlineKey).flatMap(Self.flag))
+                  outline: defaults.string(forKey: Self.outlineKey).flatMap(Self.flag),
+                  outlineColor: defaults.string(forKey: Self.outlineColorKey).flatMap(Self.argb),
+                  outlineWidth: defaults.string(forKey: Self.outlineWidthKey).flatMap(Self.count),
+                  bottomOffset: defaults.string(forKey: Self.bottomOffsetKey).flatMap(Self.count))
     }
 
-    var isEmpty: Bool { background == nil && textColor == nil && bold == nil && outline == nil }
+    var isEmpty: Bool {
+        background == nil && textColor == nil && bold == nil && outline == nil
+            && outlineColor == nil && outlineWidth == nil && bottomOffset == nil
+    }
 
     /// `AARRGGBB` (8 hex digits) → the unsigned 32-bit value; nil otherwise.
     static func argb(_ text: String) -> Int64? {
         guard text.count == 8, let v = UInt32(text, radix: 16) else { return nil }
         return Int64(v)
+    }
+
+    /// A whole number 0…1000 (outline width, bottom offset); nil otherwise.
+    static func count(_ text: String) -> Int32? {
+        guard let v = Int32(text), (0...1000).contains(v) else { return nil }
+        return v
     }
 
     static func flag(_ text: String) -> Bool? {
@@ -247,20 +273,22 @@ nonisolated struct SubtitleStyleRestoreRequest: Equatable {
         }
         return style.doCopy(textColor: keep(style.textColor, textColor),
                             backgroundColor: keep(style.backgroundColor, background),
-                            outlineColor: style.outlineColor, outlineEnabled: outline ?? style.outlineEnabled,
-                            outlineWidth: style.outlineWidth, bold: bold ?? style.bold, fontSizeSp: style.fontSizeSp,
-                            bottomOffset: style.bottomOffset, stripSdh: style.stripSdh,
+                            outlineColor: keep(style.outlineColor, outlineColor), outlineEnabled: outline ?? style.outlineEnabled,
+                            outlineWidth: outlineWidth ?? style.outlineWidth, bold: bold ?? style.bold, fontSizeSp: style.fontSizeSp,
+                            bottomOffset: bottomOffset ?? style.bottomOffset, stripSdh: style.stripSdh,
                             useForcedSubtitles: style.useForcedSubtitles,
                             showOnlyPreferredLanguages: style.showOnlyPreferredLanguages)
     }
 }
 
-/// The probe text for those fields: `bg=AARRGGBB tc=AARRGGBB bold=0|1 ol=0|1` (low 32 bits, upper case).
+/// The probe text for those fields: `bg=AARRGGBB tc=AARRGGBB bold=0|1 ol=0|1 oc=AARRGGBB ow=<n> off=<n>`
+/// (colours: low 32 bits, upper case).
 nonisolated enum SubtitleStyleSnapshotText {
     static func hex(_ argb: Int64) -> String { String(format: "%08X", UInt32(truncatingIfNeeded: argb)) }
 
     static func fields(_ style: SubtitleStyleState) -> String {
-        "bg=\(hex(style.backgroundColor)) tc=\(hex(style.textColor)) bold=\(style.bold ? 1 : 0) ol=\(style.outlineEnabled ? 1 : 0)"
+        "bg=\(hex(style.backgroundColor)) tc=\(hex(style.textColor)) bold=\(style.bold ? 1 : 0) ol=\(style.outlineEnabled ? 1 : 0) "
+            + "oc=\(hex(style.outlineColor)) ow=\(style.outlineWidth) off=\(style.bottomOffset)"
     }
 }
 #endif

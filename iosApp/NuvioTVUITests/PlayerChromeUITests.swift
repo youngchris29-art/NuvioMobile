@@ -215,22 +215,91 @@ enum FixtureSizeRestore {
 
     /// S5-fix review r1 P2: the stored fields Reset to Default writes besides the size, from the Style
     /// probe's `bg=` and `tc=` (`AARRGGBB`, the whole colour) and `bold=`, `ol=` (0 or 1).
+    /// S5-fix review r3: also `oc=` (outline colour), `ow=` (outline width) and `off=` (bottom offset),
+    /// the rest of what the players draw a caption from. Their defaults are the app's defaults.
     struct StyleSnapshot: Equatable {
         var background: String
         var textColor: String
         var bold: Bool
         var outline: Bool
+        var outlineColor: String = "FF000000"
+        var outlineWidth: Int = 2
+        var bottomOffset: Int = 20
 
         /// The restore launch's arguments for this snapshot.
         var launchArguments: [String] {
             ["-debug.subtitleBackgroundRestoreARGB", background, "-debug.subtitleTextColorRestoreARGB", textColor,
-             "-debug.subtitleBoldRestore", bold ? "1" : "0", "-debug.subtitleOutlineRestore", outline ? "1" : "0"]
+             "-debug.subtitleBoldRestore", bold ? "1" : "0", "-debug.subtitleOutlineRestore", outline ? "1" : "0",
+             "-debug.subtitleOutlineColorRestoreARGB", outlineColor, "-debug.subtitleOutlineWidthRestore", String(outlineWidth),
+             "-debug.subtitleBottomOffsetRestore", String(bottomOffset)]
         }
 
         /// The probe fields that show this snapshot stored.
         var fields: [String: String] {
-            ["bg": background, "tc": textColor, "bold": bold ? "1" : "0", "ol": outline ? "1" : "0"]
+            ["bg": background, "tc": textColor, "bold": bold ? "1" : "0", "ol": outline ? "1" : "0",
+             "oc": outlineColor, "ow": String(outlineWidth), "off": String(bottomOffset)]
         }
+    }
+
+    /// S5-fix review r3: a style a leg measures against. A leg never depends on what the profile
+    /// happens to have stored: it seeds one of these (`seed`) before its first measurement.
+    struct KnownStyle: Equatable {
+        var name: String
+        var sp: Int
+        var snapshot: StyleSnapshot
+
+        /// The app's defaults: white text, black 2-wide outline on, Bold off, Background Off, Medium
+        /// (18 sp), bottom offset 20. What the pixel, Vision and geometry checks were measured on.
+        static let measuring = KnownStyle(
+            name: "white text, outline on, bold off, Background Off, 18 sp, offset 20", sp: 18,
+            snapshot: StyleSnapshot(background: "00000000", textColor: "FFFFFFFF", bold: false, outline: true))
+
+        /// Proof runs only (`STYLE_LEG_PROOF_PRESET=hostile`): a profile every unseeded measurement would
+        /// fail on. Green text, outline off (blue, 4 wide), Bold on, 50 % background, 24 sp, offset 150.
+        static let hostileProof = KnownStyle(
+            name: "proof preset: green text, outline off, bold on, 50 % background, 24 sp, offset 150", sp: 24,
+            snapshot: StyleSnapshot(background: "80000000", textColor: "FF00FF00", bold: true, outline: false,
+                                    outlineColor: "FF0000FF", outlineWidth: 4, bottomOffset: 150))
+    }
+
+    /// Pure: nil when `probe` shows `known` stored whole on `slot`, else what differs.
+    static func seedFailure(_ probe: [String: String], known: KnownStyle, slot: Int) -> String? {
+        guard probe["slot"] == String(slot) else { return "the leg reads slot \(probe["slot"] ?? "-"), the seed went to \(slot): \(probe)" }
+        guard probe["sp"] == String(known.sp) else { return "sp=\(probe["sp"] ?? "-"), not \(known.sp): \(probe)" }
+        for (key, want) in known.snapshot.fields.sorted(by: { $0.key < $1.key }) where probe[key] != want {
+            return "\(key)=\(probe[key] ?? "-"), not \(want): \(probe)"
+        }
+        return nil
+    }
+
+    /// S5-fix review r3: registers the `.style` restore from `probe` (read on `app`, before any write),
+    /// stores `known` on that slot through the restore launch (the DEBUG path teardown uses), relaunches
+    /// with `relaunch` and waits up to 10 s for its probe to show `known` whole (`seedFailure`). Throws,
+    /// after an XCTFail, when any step fails, so nothing is measured on an unknown style. Returns the
+    /// relaunched app and the slot.
+    static func seed(_ test: XCTestCase, _ known: KnownStyle, app: XCUIApplication, probe read: () -> [String: String],
+                     relaunch: () throws -> (app: XCUIApplication, probe: () -> [String: String]),
+                     file: StaticString = #filePath, line: UInt = #line) throws -> (app: XCUIApplication, slot: Int) {
+        let captured = try register(test, probe: read, scope: .style, file: file, line: line)
+        app.terminate()
+        let stored = run(test, sp: known.sp, slot: captured.slot, style: known.snapshot)
+        if let why = failure(stored, sp: known.sp, slot: captured.slot, style: known.snapshot) {
+            XCTFail("could not seed \(known.name): \(why)", file: file, line: line)
+            throw PlayerChrome.LegPreconditionFailed()
+        }
+        let next = try relaunch()
+        var seen = next.probe()
+        let end = Date().addingTimeInterval(10)
+        while seedFailure(seen, known: known, slot: captured.slot) != nil, Date() < end {
+            Thread.sleep(forTimeInterval: 0.5)
+            seen = next.probe()
+        }
+        if let why = seedFailure(seen, known: known, slot: captured.slot) {
+            XCTFail("the leg does not read the seeded \(known.name): \(why)", file: file, line: line)
+            throw PlayerChrome.LegPreconditionFailed()
+        }
+        print("[SizeRestore] seeded slot=\(captured.slot) sp=\(known.sp) \(known.snapshot.fields) (\(known.name))")
+        return (next.app, captured.slot)
     }
 
     /// Pure: the snapshot in `probe`, nil unless all four fields are there and well formed.
@@ -242,8 +311,13 @@ enum FixtureSizeRestore {
         func flag(_ key: String) -> Bool? {
             switch probe[key] { case "1": return true; case "0": return false; default: return nil }
         }
-        guard let bg = colour("bg"), let tc = colour("tc"), let bold = flag("bold"), let ol = flag("ol") else { return nil }
-        return StyleSnapshot(background: bg, textColor: tc, bold: bold, outline: ol)
+        func count(_ key: String) -> Int? {
+            guard let v = probe[key].flatMap(Int.init), (0...1000).contains(v) else { return nil }
+            return v
+        }
+        guard let bg = colour("bg"), let tc = colour("tc"), let bold = flag("bold"), let ol = flag("ol"),
+              let oc = colour("oc"), let ow = count("ow"), let off = count("off") else { return nil }
+        return StyleSnapshot(background: bg, textColor: tc, bold: bold, outline: ol, outlineColor: oc, outlineWidth: ow, bottomOffset: off)
     }
 
     /// Whether the leg should read the probe again before deciding: the PIN state is unknown (the
