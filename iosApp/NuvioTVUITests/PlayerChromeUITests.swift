@@ -162,8 +162,10 @@ final class PlayerChromeUITests: XCTestCase {
 
 /// The one teardown for every leg that changes the stored subtitle size (S5 W4 r1 P2-1; replaces the
 /// player-launched restore of B2 r2), used by `SubtitleStyleUITests`, `SubtitleStyleSettingsUITests`
-/// and `NativePlayerParityUITests` (the only classes that write the stored size; none writes another
-/// style value). No player and no media fixture: the leg captures the profile slot and the size from
+/// and `NativePlayerParityUITests` (the only classes that write the stored size). S5-fix review r1 P2:
+/// a leg that presses Reset to Default or changes any other style value registers scope `.style`, and
+/// teardown puts back, as one snapshot taken before the leg's first write, every field Reset writes
+/// (size, background colour, text colour, bold, outline). No player and no media fixture: the leg captures the profile slot and the size from
 /// its probe (`slot=`, `sp=`) before its first write; teardown relaunches with
 /// `-debug.subtitleSizeRestoreSp <sp> -debug.subtitleSizeRestoreSlot <slot>`, enters THAT slot's tile
 /// on the picker (`profile.tile.<slot>`, stage review r1 P2-2: never a profile by name, so a leg
@@ -203,11 +205,52 @@ enum FixtureSizeRestore {
         }
     }
 
-    /// S5-fix F1: the background alpha a leg that steps the background restores, from the probe's
-    /// `bga=`; nil unless it is one of the eleven marks (the restore puts a mark back).
-    static func backgroundToRestore(probe: [String: String]) -> Int? {
-        let marks = [0, 26, 51, 77, 102, 128, 153, 179, 204, 230, 255]
-        return probe["bga"].flatMap(Int.init).flatMap { marks.contains($0) ? $0 : nil }
+    /// What teardown puts back besides the size.
+    enum Scope: Equatable {
+        /// The size only (legs that write nothing else).
+        case size
+        /// Every field Reset to Default writes: the size plus `StyleSnapshot`.
+        case style
+    }
+
+    /// S5-fix review r1 P2: the stored fields Reset to Default writes besides the size, from the Style
+    /// probe's `bg=` and `tc=` (`AARRGGBB`, the whole colour) and `bold=`, `ol=` (0 or 1).
+    struct StyleSnapshot: Equatable {
+        var background: String
+        var textColor: String
+        var bold: Bool
+        var outline: Bool
+
+        /// The restore launch's arguments for this snapshot.
+        var launchArguments: [String] {
+            ["-debug.subtitleBackgroundRestoreARGB", background, "-debug.subtitleTextColorRestoreARGB", textColor,
+             "-debug.subtitleBoldRestore", bold ? "1" : "0", "-debug.subtitleOutlineRestore", outline ? "1" : "0"]
+        }
+
+        /// The probe fields that show this snapshot stored.
+        var fields: [String: String] {
+            ["bg": background, "tc": textColor, "bold": bold ? "1" : "0", "ol": outline ? "1" : "0"]
+        }
+    }
+
+    /// Pure: the snapshot in `probe`, nil unless all four fields are there and well formed.
+    static func styleSnapshot(probe: [String: String]) -> StyleSnapshot? {
+        func colour(_ key: String) -> String? {
+            guard let v = probe[key], v.count == 8, UInt32(v, radix: 16) != nil else { return nil }
+            return v.uppercased()
+        }
+        func flag(_ key: String) -> Bool? {
+            switch probe[key] { case "1": return true; case "0": return false; default: return nil }
+        }
+        guard let bg = colour("bg"), let tc = colour("tc"), let bold = flag("bold"), let ol = flag("ol") else { return nil }
+        return StyleSnapshot(background: bg, textColor: tc, bold: bold, outline: ol)
+    }
+
+    /// Whether the leg should read the probe again before deciding: the PIN state is unknown (the
+    /// profile list loads), or, for `.style`, the style has not been published to the probe yet.
+    static func waits(_ probe: [String: String], scope: Scope) -> Bool {
+        if waitsForPinState(probe) { return true }
+        return scope == .style && probe["slot"] != nil && styleSnapshot(probe: probe) == nil
     }
 
     /// Unknown is the only state that can still change while the leg waits (the profile list loads).
@@ -236,8 +279,12 @@ enum FixtureSizeRestore {
     }
 
     /// Pure: nil when the probe says the wanted slot was restored to the wanted size, else why not.
-    static func failure(_ f: [String: String], sp: Int, slot: Int, bga: Int? = nil) -> String? {
-        if let bga, f["bga"] != String(bga) { return "the restore left the background at \(f["bga"] ?? "-"), not \(bga): \(f)" }
+    static func failure(_ f: [String: String], sp: Int, slot: Int, style: StyleSnapshot? = nil) -> String? {
+        if let style {
+            for (key, want) in style.fields.sorted(by: { $0.key < $1.key }) where f[key] != want {
+                return "the restore left \(key)=\(f[key] ?? "-"), not \(want): \(f)"
+            }
+        }
         guard f["restore"] == "restored" else { return "teardown did not restore slot \(slot) to \(sp) sp: \(f)" }
         guard f["slot"] == String(slot) else { return "the restore wrote another slot: \(f)" }
         guard f["sp"] == String(sp) else { return "the restore stored another size: \(f)" }
@@ -261,12 +308,12 @@ enum FixtureSizeRestore {
     /// One restore launch for `slot`: the restore probe's fields (empty when it never appeared, or
     /// `restore=noslot` when the picker had no tile for the slot). Terminates the app. `enter` is the
     /// tile to select, the wanted slot unless a leg provokes the app's refusal on purpose.
-    static func run(_ test: XCTestCase, sp: Int, slot: Int, enter: Int? = nil, bga: Int? = nil) -> [String: String] {
+    static func run(_ test: XCTestCase, sp: Int, slot: Int, enter: Int? = nil, style: StyleSnapshot? = nil) -> [String: String] {
         let target = enter ?? slot
         let app = XCUIApplication()
         app.launchArguments += ["-home_layout", "classic", "-debug.subtitleSizeRestoreSp", String(sp),
                                 "-debug.subtitleSizeRestoreSlot", String(slot)]
-        if let bga { app.launchArguments += ["-debug.subtitleBackgroundRestoreAlpha", String(bga)] }
+        if let style { app.launchArguments += style.launchArguments }
         app.launch()
         let probe = app.descendants(matching: .any)["debug_subtitleSizeRestoreProbe"]
         var fields: [String: String] = [:]
@@ -303,9 +350,9 @@ enum FixtureSizeRestore {
     }
 
     /// Restores and asserts: "restored" on the wanted slot with the wanted size, else a failure.
-    static func restore(_ test: XCTestCase, sp: Int, slot: Int, bga: Int? = nil,
+    static func restore(_ test: XCTestCase, sp: Int, slot: Int, style: StyleSnapshot? = nil,
                         file: StaticString = #filePath, line: UInt = #line) {
-        if let why = failure(run(test, sp: sp, slot: slot, bga: bga), sp: sp, slot: slot, bga: bga) {
+        if let why = failure(run(test, sp: sp, slot: slot, style: style), sp: sp, slot: slot, style: style) {
             XCTFail(why, file: file, line: line)
         }
     }
@@ -314,14 +361,14 @@ enum FixtureSizeRestore {
     /// P3-2 / stage review r2 P2: throws (the leg stops before any size press) unless `plan` accepts
     /// the slot, so no leg writes the size without a restore teardown can carry out. `read` is
     /// re-read for up to `timeout` seconds while the PIN state is still unknown.
-    /// `restoreBackground` (S5-fix F1) also puts the stored background (the probe's `bga=`, which must be
-    /// one of the marks) back; refused up front otherwise.
+    /// `scope: .style` (S5-fix review r1 P2) also captures the `StyleSnapshot` and puts it back in the
+    /// same restore launch; refused up front when the probe does not show it.
     static func register(_ test: XCTestCase, probe read: () -> [String: String], timeout: TimeInterval = 10,
-                         restoreBackground: Bool = false,
+                         scope: Scope = .size,
                          file: StaticString = #filePath, line: UInt = #line) throws -> (slot: Int, sp: Int) {
         var probe = read()
         let end = Date().addingTimeInterval(timeout)
-        while waitsForPinState(probe), Date() < end {
+        while waits(probe, scope: scope), Date() < end {
             Thread.sleep(forTimeInterval: 0.5)
             probe = read()
         }
@@ -330,15 +377,16 @@ enum FixtureSizeRestore {
             XCTFail("no size write: \(reason)", file: file, line: line)
             throw PlayerChrome.LegPreconditionFailed()
         case let .accept(slot, sp):
-            var bga: Int?
-            if restoreBackground {
-                bga = backgroundToRestore(probe: probe)
-                if bga == nil {
-                    XCTFail("no background write: the stored background is not one of the marks: \(probe)", file: file, line: line)
+            var style: StyleSnapshot?
+            if scope == .style {
+                style = styleSnapshot(probe: probe)
+                if style == nil {
+                    XCTFail("no style write: the probe does not show the stored style to restore: \(probe)", file: file, line: line)
                     throw PlayerChrome.LegPreconditionFailed()
                 }
             }
-            test.addTeardownBlock { restore(test, sp: sp, slot: slot, bga: bga, file: file, line: line) }
+            print("[SizeRestore] registered slot=\(slot) sp=\(sp) style=\(style.map { "\($0.fields)" } ?? "-")")
+            test.addTeardownBlock { restore(test, sp: sp, slot: slot, style: style, file: file, line: line) }
             return (slot, sp)
         }
     }

@@ -1,4 +1,5 @@
 #if DEBUG
+import SharedCore
 import XCTest
 @testable import NuvioTV
 
@@ -29,6 +30,52 @@ final class SubtitleSizeRestoreTests: XCTestCase {
         XCTAssertEqual(SubtitleSizeRestore.Outcome.busy(active: 1).probeText, "restore=refused active=1 transition=1")
         XCTAssertEqual(SubtitleSizeRestore.Outcome.failed(slot: 1, wanted: 18, read: nil).probeText,
                        "restore=failed slot=1 wanted=18 read=-")
+    }
+
+    // S5-fix review r1 P2: the style snapshot the restore puts back with the size.
+
+    private func style(text: Int64 = 0xFFFF_FFFF, background: Int64 = 0, bold: Bool = false,
+                       outline: Bool = true) -> SubtitleStyleState {
+        SubtitleStyleState(textColor: text, backgroundColor: background, outlineColor: 0xFF00_0000,
+                           outlineEnabled: outline, outlineWidth: 2, bold: bold, fontSizeSp: 24,
+                           bottomOffset: 20, stripSdh: true, useForcedSubtitles: false,
+                           showOnlyPreferredLanguages: false)
+    }
+
+    func testTheRequestParsesItsFourLaunchArguments() {
+        let d = UserDefaults(suiteName: "SubtitleSizeRestoreTests.\(UUID().uuidString)")!
+        XCTAssertTrue(SubtitleStyleRestoreRequest(defaults: d).isEmpty)
+        d.set("80000000", forKey: SubtitleStyleRestoreRequest.backgroundKey)
+        d.set("FFFFFF00", forKey: SubtitleStyleRestoreRequest.textColorKey)
+        d.set("1", forKey: SubtitleStyleRestoreRequest.boldKey)
+        d.set("0", forKey: SubtitleStyleRestoreRequest.outlineKey)
+        XCTAssertEqual(SubtitleStyleRestoreRequest(defaults: d),
+                       SubtitleStyleRestoreRequest(background: 0x8000_0000, textColor: 0xFFFF_FF00, bold: true, outline: false))
+        for bad in ["8000000", "800000000", "GG000000", ""] { XCTAssertNil(SubtitleStyleRestoreRequest.argb(bad), bad) }
+        for bad in ["yes", "2", ""] { XCTAssertNil(SubtitleStyleRestoreRequest.flag(bad), bad) }
+    }
+
+    func testTheRequestWritesExactlyItsFieldsAndKeepsTheRest() {
+        let from = style(text: 0xFFFF_FFFF, background: 0, bold: false, outline: true)
+        let req = SubtitleStyleRestoreRequest(background: 0x8011_2233, textColor: 0xFFFF_FF00, bold: true, outline: false)
+        let to = req.applied(to: from)
+        XCTAssertEqual(to.backgroundColor, 0x8011_2233, "the whole background colour, not only its alpha")
+        XCTAssertEqual(to.textColor, 0xFFFF_FF00)
+        XCTAssertTrue(to.bold)
+        XCTAssertFalse(to.outlineEnabled)
+        XCTAssertEqual(to.fontSizeSp, from.fontSizeSp)
+        XCTAssertEqual(to.stripSdh, from.stripSdh)
+        XCTAssertEqual(to.outlineWidth, from.outlineWidth)
+        XCTAssertEqual(SubtitleStyleSnapshotText.fields(to), "bg=80112233 tc=FFFFFF00 bold=1 ol=0")
+        XCTAssertEqual(SubtitleStyleRestoreRequest().applied(to: from), from, "an empty request changes nothing")
+    }
+
+    /// A colour already stored in its signed form is kept as stored (same colour on the low 32 bits).
+    func testASignedStoredColourIsKept() {
+        let signed = style(text: -1)
+        let to = SubtitleStyleRestoreRequest(textColor: 0xFFFF_FFFF).applied(to: signed)
+        XCTAssertEqual(to.textColor, -1)
+        XCTAssertEqual(SubtitleStyleSnapshotText.hex(-1), "FFFFFFFF")
     }
 }
 #endif

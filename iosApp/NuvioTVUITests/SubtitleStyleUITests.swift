@@ -74,7 +74,8 @@ final class SubtitleStyleUITests: XCTestCase {
     /// Captures the slot and size from the Style probe before the leg's first write and registers the
     /// one fixture restore (`FixtureSizeRestore`): no player, no media fixture, the named slot only.
     private func restoreSizeInTeardown(_ app: XCUIApplication) throws -> Int {
-        let captured = try FixtureSizeRestore.register(self, probe: { self.style(app) })
+        // Scope .style (S5-fix review r1 P2): the size legs restore every field Reset writes too.
+        let captured = try FixtureSizeRestore.register(self, probe: { self.style(app) }, scope: .style)
         sizeSlot = String(captured.slot)
         return captured.sp
     }
@@ -454,7 +455,7 @@ final class SubtitleStyleUITests: XCTestCase {
         XCTAssertEqual(element(app, "player.panel.style.outline").value as? String, "On", "the leg needs the outline on")
 
         // Capture size and background before the first write; both are put back in teardown.
-        let captured = try FixtureSizeRestore.register(self, probe: { self.style(app) }, restoreBackground: true)
+        let captured = try FixtureSizeRestore.register(self, probe: { self.style(app) }, scope: .style)
         sizeSlot = String(captured.slot)
         if captured.sp != 18 {
             try stepSize(app, presses: abs(captured.sp - 18), minus: captured.sp > 18, expected: 18)

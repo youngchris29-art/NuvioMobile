@@ -86,10 +86,7 @@ struct NativeSubtitleStyleSheet: View {
             .environment(\.subtitleStyleProbe, probe)
             .overlay(alignment: .topLeading) { SubtitleStyleProbeLabel(probe: probe) }
             .onReceive(model.$subtitleStyle) { style in
-                if let style {
-                    probe.sizeSp = Int(style.fontSizeSp)
-                    probe.backgroundAlpha = Int(SubtitleBackgroundOpacity.shared.alpha(argb: style.backgroundColor))
-                }
+                if let style { probe.note(style) }
             }
             #endif
             // A view-owned subscription, gone with the view: nothing to register or remove.
@@ -101,6 +98,7 @@ struct NativeSubtitleStyleSheet: View {
                 // The on-demand return-from-background cycle (`com.nuvio.debug.backgroundCycle`), which
                 // the mpv and Aether bars install; the Apple player has no such bar.
                 TransportDebugDarwinBridge.install()
+                AppleCaptionAppearanceReader.installDebugBridge()
                 #endif
                 model.openStyleView()
             }

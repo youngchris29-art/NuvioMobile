@@ -77,18 +77,57 @@ final class FixtureSizeRestoreDecisionTests: XCTestCase {
         for f in bad { XCTAssertNotNil(FixtureSizeRestore.failure(f, sp: 18, slot: 1), "\(f)") }
     }
 
-    /// S5-fix F1: a leg that steps the background also restores it; only a mark can be put back.
-    func testTheBackgroundRestoreNeedsAMarkAndIsJudgedOnTheBgaField() {
-        for alpha in [0, 26, 51, 77, 102, 128, 153, 179, 204, 230, 255] {
-            XCTAssertEqual(FixtureSizeRestore.backgroundToRestore(probe: ["bga": String(alpha)]), alpha)
+    /// S5-fix review r1 P2: the snapshot of every field Reset writes besides the size, read from the
+    /// probe whole or not at all.
+    func testTheStyleSnapshotIsReadWholeOrNotAtAll() {
+        let probe = ["bg": "80112233", "tc": "ffffff00", "bold": "1", "ol": "0"]
+        let snap = FixtureSizeRestore.StyleSnapshot(background: "80112233", textColor: "FFFFFF00", bold: true, outline: false)
+        XCTAssertEqual(FixtureSizeRestore.styleSnapshot(probe: probe), snap)
+        for key in ["bg", "tc", "bold", "ol"] {
+            var missing = probe
+            missing[key] = nil
+            XCTAssertNil(FixtureSizeRestore.styleSnapshot(probe: missing), "without \(key)")
         }
-        for probe in [["bga": "100"], ["bga": "x"], [:], ["bga": "256"]] as [[String: String]] {
-            XCTAssertNil(FixtureSizeRestore.backgroundToRestore(probe: probe), "\(probe)")
+        for (key, bad) in [("bg", "-"), ("bg", "8011223"), ("tc", "GG000000"), ("bold", "2"), ("ol", "-")] {
+            var wrong = probe
+            wrong[key] = bad
+            XCTAssertNil(FixtureSizeRestore.styleSnapshot(probe: wrong), "\(key)=\(bad)")
         }
-        let ok = ["restore": "restored", "slot": "1", "sp": "18", "bga": "0"]
-        XCTAssertNil(FixtureSizeRestore.failure(ok, sp: 18, slot: 1, bga: 0))
-        XCTAssertNil(FixtureSizeRestore.failure(ok, sp: 18, slot: 1), "no background wanted: the field is not judged")
-        XCTAssertNotNil(FixtureSizeRestore.failure(ok, sp: 18, slot: 1, bga: 128))
-        XCTAssertNotNil(FixtureSizeRestore.failure(["restore": "restored", "slot": "1", "sp": "18"], sp: 18, slot: 1, bga: 0))
+        XCTAssertEqual(snap.launchArguments, ["-debug.subtitleBackgroundRestoreARGB", "80112233",
+                                              "-debug.subtitleTextColorRestoreARGB", "FFFFFF00",
+                                              "-debug.subtitleBoldRestore", "1", "-debug.subtitleOutlineRestore", "0"])
+    }
+
+    /// The restore passes only when every snapshot field reads back as captured, with the size.
+    func testTheStyleRestoreIsJudgedOnEveryField() {
+        let snap = FixtureSizeRestore.StyleSnapshot(background: "00000000", textColor: "FFFFFF00", bold: true, outline: false)
+        let ok = ["restore": "restored", "slot": "1", "sp": "18", "bg": "00000000", "tc": "FFFFFF00", "bold": "1", "ol": "0"]
+        XCTAssertNil(FixtureSizeRestore.failure(ok, sp: 18, slot: 1, style: snap))
+        XCTAssertNil(FixtureSizeRestore.failure(["restore": "restored", "slot": "1", "sp": "18"], sp: 18, slot: 1),
+                     "scope .size: the style fields are not judged")
+        for (key, other) in [("bg", "80000000"), ("tc", "FFFFFFFF"), ("bold", "0"), ("ol", "1")] {
+            var f = ok
+            f[key] = other
+            let why = FixtureSizeRestore.failure(f, sp: 18, slot: 1, style: snap)
+            XCTAssertNotNil(why, key)
+            XCTAssertTrue(why?.contains(key + "=") == true, why ?? "")
+            f[key] = nil
+            XCTAssertNotNil(FixtureSizeRestore.failure(f, sp: 18, slot: 1, style: snap), "\(key) absent")
+        }
+        var wrongSize = ok
+        wrongSize["sp"] = "19"
+        XCTAssertNotNil(FixtureSizeRestore.failure(wrongSize, sp: 18, slot: 1, style: snap))
+    }
+
+    /// A `.style` leg waits for the style to reach the probe; a `.size` leg does not.
+    func testAStyleLegWaitsForTheStyleFields() {
+        let noStyle = ["slot": "1", "sp": "18", "pin": "0", "bg": "-", "tc": "-", "bold": "-", "ol": "-"]
+        XCTAssertTrue(FixtureSizeRestore.waits(noStyle, scope: .style))
+        XCTAssertFalse(FixtureSizeRestore.waits(noStyle, scope: .size))
+        var full = noStyle
+        full.merge(["bg": "00000000", "tc": "FFFFFFFF", "bold": "0", "ol": "1"]) { $1 }
+        XCTAssertFalse(FixtureSizeRestore.waits(full, scope: .style))
+        full["pin"] = "?"
+        XCTAssertTrue(FixtureSizeRestore.waits(full, scope: .style), "the PIN state still decides")
     }
 }

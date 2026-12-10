@@ -38,6 +38,30 @@ enum AppleCaptionAppearanceReader {
     static let usesContentOverrideKey = "debug.captionBackgroundUsesContent"
     /// The last read as logged (the Style probe's `ma=` field), so UI legs record what this simulator reports.
     static var lastRead = "-"
+
+    /// S5-fix review r1 P3: a value a UI leg can change while the sheet is open (Darwin notifications
+    /// `com.nuvio.debug.captionUsesContent.on` / `.off`; the simulator's caption style cannot be changed
+    /// from a leg). When set it decides the read, over the launch argument and MediaAccessibility. The
+    /// sheet sees it only on its next read (becoming active), which is what the leg proves.
+    static var debugUsesContent: Bool?
+    private static var bridgeInstalled = false
+
+    static func installDebugBridge() {
+        guard !bridgeInstalled else { return }
+        bridgeInstalled = true
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), nil,
+            { _, _, _, _, _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { AppleCaptionAppearanceReader.debugUsesContent = true } }
+            },
+            "com.nuvio.debug.captionUsesContent.on" as CFString, nil, .deliverImmediately)
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), nil,
+            { _, _, _, _, _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { AppleCaptionAppearanceReader.debugUsesContent = false } }
+            },
+            "com.nuvio.debug.captionUsesContent.off" as CFString, nil, .deliverImmediately)
+    }
     #endif
 
     static func read() -> AppleCaptionBackgroundRule.Input {
@@ -49,7 +73,10 @@ enum AppleCaptionAppearanceReader {
         var input = AppleCaptionBackgroundRule.Input(backgroundOpacityUsesContent: usesContent)
         var note = ""
         #if DEBUG
-        if UserDefaults.standard.bool(forKey: usesContentOverrideKey) {
+        if let forced = debugUsesContent {
+            input.backgroundOpacityUsesContent = forced
+            note = " (DEBUG switch: usesContent=\(forced))"
+        } else if UserDefaults.standard.bool(forKey: usesContentOverrideKey) {
             input.backgroundOpacityUsesContent = true
             note = " (DEBUG override: usesContent)"
         }

@@ -85,10 +85,12 @@ final class SubtitleSizeRestore: ObservableObject {
         return (sp, slot)
     }
 
-    /// S5-fix F1: `-debug.subtitleBackgroundRestoreAlpha <alpha byte>` (a background mark's alpha, 0 = Off)
-    /// puts the stored background back with the size, for the legs that step the background.
-    static var backgroundAlphaRequest: Int? {
-        UserDefaults.standard.string(forKey: "debug.subtitleBackgroundRestoreAlpha").flatMap { Int($0) }
+    /// S5-fix review r1 P2: the other fields Reset to Default writes, put back with the size as one
+    /// snapshot: `-debug.subtitleBackgroundRestoreARGB <AARRGGBB>`, `-debug.subtitleTextColorRestoreARGB
+    /// <AARRGGBB>`, `-debug.subtitleBoldRestore 0|1`, `-debug.subtitleOutlineRestore 0|1`. Each is
+    /// optional; a leg's snapshot sends all four.
+    static var styleRequest: SubtitleStyleRestoreRequest {
+        SubtitleStyleRestoreRequest(defaults: UserDefaults.standard)
     }
 
     /// Pure: may the size be written now? Only on the requested slot, outside a profile transition.
@@ -99,8 +101,9 @@ final class SubtitleSizeRestore: ObservableObject {
     }
 
     @Published private(set) var outcome: Outcome?
-    /// The stored background alpha after a requested background restore; nil when none was requested.
-    @Published private(set) var backgroundRead: Int?
+    /// The stored style fields after a requested style restore (`SubtitleStyleSnapshotText.fields`); nil
+    /// when none was requested.
+    @Published private(set) var styleRead: String?
     private var ran = false
 
     func runIfRequested() {
@@ -116,11 +119,15 @@ final class SubtitleSizeRestore: ObservableObject {
             let read = (repo.uiState.value_ as? PlayerSettingsUiState)?.subtitleStyle.fontSizeSp
             outcome = read == request.sp ? .restored(slot: active, sp: Int(request.sp))
                                           : .failed(slot: active, wanted: Int(request.sp), read: read.map(Int.init))
-            if let alpha = Self.backgroundAlphaRequest {
-                let k = SubtitleBackgroundOpacity.shared.markIndex(argb: Int64(alpha) << 24)
-                if k >= 0 { SubtitleStyleEdits.apply(SubtitleStyleEdit.SetOpacityMark(k: k)) }
+            let styleRequest = Self.styleRequest
+            if !styleRequest.isEmpty {
+                // One write of the whole snapshot, on the same slot check as the size.
+                if let current = (repo.uiState.value_ as? PlayerSettingsUiState)?.subtitleStyle {
+                    let next = styleRequest.applied(to: current)
+                    if next != current { repo.setSubtitleStyle(style: next) }
+                }
                 let style = (repo.uiState.value_ as? PlayerSettingsUiState)?.subtitleStyle
-                backgroundRead = style.map { Int(SubtitleBackgroundOpacity.shared.alpha(argb: $0.backgroundColor)) }
+                styleRead = style.map(SubtitleStyleSnapshotText.fields)
             }
         }
         print("[SubtitleSizeRestore] \(outcome?.probeText ?? "-")")
@@ -138,7 +145,7 @@ struct SubtitleSizeRestoreHook: ViewModifier {
             .overlay(alignment: .topLeading) {
                 if SubtitleSizeRestore.request != nil {
                     Text(verbatim: (restore.outcome?.probeText ?? "restore=pending")
-                         + (restore.backgroundRead.map { " bga=\($0)" } ?? ""))
+                         + (restore.styleRead.map { " " + $0 } ?? ""))
                         .font(.system(size: 8))
                         .opacity(0.011)
                         .allowsHitTesting(false)
@@ -167,6 +174,71 @@ nonisolated enum SubtitleSizeRestorePin {
         var pins: [Int: Bool] = [:]
         for p in profiles { pins[Int(p.profileIndex)] = p.pinEnabled }
         return field(slot: Int(ActiveProfileProvider.shared.activeProfileId), pins: pins)
+    }
+}
+
+/// S5-fix review r1 P2: the snapshot of the stored fields Reset to Default writes besides the size
+/// (background, text colour, bold, outline), as a teardown restore asks for it. Pure.
+nonisolated struct SubtitleStyleRestoreRequest: Equatable {
+    var background: Int64?
+    var textColor: Int64?
+    var bold: Bool?
+    var outline: Bool?
+
+    static let backgroundKey = "debug.subtitleBackgroundRestoreARGB"
+    static let textColorKey = "debug.subtitleTextColorRestoreARGB"
+    static let boldKey = "debug.subtitleBoldRestore"
+    static let outlineKey = "debug.subtitleOutlineRestore"
+
+    init(background: Int64? = nil, textColor: Int64? = nil, bold: Bool? = nil, outline: Bool? = nil) {
+        self.background = background
+        self.textColor = textColor
+        self.bold = bold
+        self.outline = outline
+    }
+
+    init(defaults: UserDefaults) {
+        self.init(background: defaults.string(forKey: Self.backgroundKey).flatMap(Self.argb),
+                  textColor: defaults.string(forKey: Self.textColorKey).flatMap(Self.argb),
+                  bold: defaults.string(forKey: Self.boldKey).flatMap(Self.flag),
+                  outline: defaults.string(forKey: Self.outlineKey).flatMap(Self.flag))
+    }
+
+    var isEmpty: Bool { background == nil && textColor == nil && bold == nil && outline == nil }
+
+    /// `AARRGGBB` (8 hex digits) → the unsigned 32-bit value; nil otherwise.
+    static func argb(_ text: String) -> Int64? {
+        guard text.count == 8, let v = UInt32(text, radix: 16) else { return nil }
+        return Int64(v)
+    }
+
+    static func flag(_ text: String) -> Bool? {
+        switch text { case "1": return true; case "0": return false; default: return nil }
+    }
+
+    /// `style` with the requested fields; a colour already stored (same low 32 bits, signed or not)
+    /// keeps the stored number. Everything else is kept.
+    func applied(to style: SubtitleStyleState) -> SubtitleStyleState {
+        func keep(_ current: Int64, _ wanted: Int64?) -> Int64 {
+            guard let wanted else { return current }
+            return (current & 0xFFFF_FFFF) == (wanted & 0xFFFF_FFFF) ? current : wanted
+        }
+        return style.doCopy(textColor: keep(style.textColor, textColor),
+                            backgroundColor: keep(style.backgroundColor, background),
+                            outlineColor: style.outlineColor, outlineEnabled: outline ?? style.outlineEnabled,
+                            outlineWidth: style.outlineWidth, bold: bold ?? style.bold, fontSizeSp: style.fontSizeSp,
+                            bottomOffset: style.bottomOffset, stripSdh: style.stripSdh,
+                            useForcedSubtitles: style.useForcedSubtitles,
+                            showOnlyPreferredLanguages: style.showOnlyPreferredLanguages)
+    }
+}
+
+/// The probe text for those fields: `bg=AARRGGBB tc=AARRGGBB bold=0|1 ol=0|1` (low 32 bits, upper case).
+nonisolated enum SubtitleStyleSnapshotText {
+    static func hex(_ argb: Int64) -> String { String(format: "%08X", UInt32(truncatingIfNeeded: argb)) }
+
+    static func fields(_ style: SubtitleStyleState) -> String {
+        "bg=\(hex(style.backgroundColor)) tc=\(hex(style.textColor)) bold=\(style.bold ? 1 : 0) ol=\(style.outlineEnabled ? 1 : 0)"
     }
 }
 #endif

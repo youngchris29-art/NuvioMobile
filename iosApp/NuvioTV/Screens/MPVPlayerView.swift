@@ -4707,8 +4707,7 @@ struct MPVPlayerScreen: View {
                 }
                 .onReceive(panelModel.$subtitleStyle) { style in
                     guard let style else { return }
-                    state.styleProbe.sizeSp = Int(style.fontSizeSp)
-                    state.styleProbe.backgroundAlpha = Int(SubtitleBackgroundOpacity.shared.alpha(argb: style.backgroundColor))
+                    state.styleProbe.note(style)
                 }
             #endif
 

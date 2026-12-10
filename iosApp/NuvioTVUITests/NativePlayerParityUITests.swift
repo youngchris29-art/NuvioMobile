@@ -974,6 +974,14 @@ class NativePlayerParityUITests: XCTestCase {
         return label
     }
 
+    /// Review r1 P3: what the app's caption reader returns from now on (DEBUG switch, read by the sheet
+    /// only on its next re-read).
+    func captionSwitch(usesContent: Bool) {
+        let name = "com.nuvio.debug.captionUsesContent." + (usesContent ? "on" : "off")
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFNotificationName(name as CFString), nil, nil, true)
+    }
+
     /// One in-process return-from-background cycle now (`DebugBackgroundCycle.runOnDemand`, 3 s away).
     func backgroundCycle() {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
@@ -1031,8 +1039,8 @@ class NativePlayerParityUITests: XCTestCase {
         // read from the item, not the setting). The teardown puts the stored size back whatever
         // happens, so a failure here never leaves the shared fixture changed.
         // S5 W4 r2 P3-2: no size press without the teardown restore installed.
-        // S5-fix F2: the background too (the Reset check below stores 50 %).
-        let captured = try FixtureSizeRestore.register(self, probe: { self.styleProbe(app) }, restoreBackground: true)
+        // S5-fix review r1 P2: every field Reset writes (the Reset check below presses it).
+        let captured = try FixtureSizeRestore.register(self, probe: { self.styleProbe(app) }, scope: .style)
         let start = captured.sp
         let slot = String(captured.slot)
         let up = start < 40
@@ -1092,13 +1100,16 @@ class NativePlayerParityUITests: XCTestCase {
                   + "\(focused.exists ? focused.label : "none")")
         }
 
-        // S5-fix F2, Reset in the system state: with the stored background at 50 % and the size at 24
-        // (both written by the fixture restore helper, put back by the teardown registered above), Reset
-        // to Default returns Size to 18 and leaves the background at 50 %.
+        // S5-fix F2, Reset in the system state, from a non-default start (review r1 P2): the fixture
+        // restore helper stores 24 sp, a 50 % background, yellow text, Bold on and Outline off. The
+        // leg registers a second `.style` teardown from that state, so teardown first puts these back
+        // and asserts every field (the proof that the snapshot covers what Reset writes), then the
+        // first teardown puts the fixture's own values back.
         app.terminate()
-        let seeded = FixtureSizeRestore.run(self, sp: 24, slot: captured.slot, bga: 128)
-        if let why = FixtureSizeRestore.failure(seeded, sp: 24, slot: captured.slot, bga: 128) {
-            XCTFail("could not store 24 sp and a 50 % background for the Reset check: \(why)")
+        let seed = FixtureSizeRestore.StyleSnapshot(background: "80000000", textColor: "FFFFFF00", bold: true, outline: false)
+        let seeded = FixtureSizeRestore.run(self, sp: 24, slot: captured.slot, style: seed)
+        if let why = FixtureSizeRestore.failure(seeded, sp: 24, slot: captured.slot, style: seed) {
+            XCTFail("could not store the non-default start for the Reset check: \(why)")
             return
         }
         let app2 = try launchNative(extra: ["-debug.mpvSmokeSubtitleURL", srt,
@@ -1109,24 +1120,51 @@ class NativePlayerParityUITests: XCTestCase {
         let r0 = styleProbe(app2)
         print("[StyleSheetLeg] reset setup: \(app2.descendants(matching: .any)["debug_subtitleStyleProbe"].label)")
         XCTAssertEqual(r0["slot"], slot, "the relaunch is on another profile slot")
-        try PlayerChrome.require(r0["sp"] == "24" && r0["bga"] == "128", "the stored size/background are not 24 / 128: \(r0)")
+        try PlayerChrome.require(r0["sp"] == "24" && FixtureSizeRestore.styleSnapshot(probe: r0) == seed,
+                                 "the non-default start is not stored: \(r0)")
+        _ = try FixtureSizeRestore.register(self, probe: { self.styleProbe(app2) }, scope: .style)
         assertBackgroundSetBySystem(app2)
-        // One DEBUG return-from-background cycle with the sheet open: it re-reads the caption style on
-        // becoming active; the sheet stays, with the same label.
+
+        // Review r1 P3: the sheet re-reads the caption style when the app becomes active, both ways.
+        // The DEBUG switch changes what the reader returns; only the sheet's own re-read on the cycle's
+        // didBecomeActive can show it (the sheet was built from the earlier read).
+        let bgMinus = element(app2, "player.panel.style.background.minus")
+        let bgPlus = element(app2, "player.panel.style.background.plus")
+        let bgValue = element(app2, "player.panel.style.background.value")
+        captionSwitch(usesContent: true)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(bgValue.label, "Set by Apple TV", "the row changed before the app became active")
         backgroundCycle()
-        Thread.sleep(forTimeInterval: 5.0)
+        XCTAssertTrue(wait(10) { bgPlus.isEnabled && bgMinus.isEnabled && bgValue.label == "50%" },
+                      "system → app: the row did not follow the re-read on becoming active "
+                      + "(value \(bgValue.label), − \(bgMinus.isEnabled), + \(bgPlus.isEnabled)): \(styleProbe(app2))")
         XCTAssertTrue(element(app2, "player.panel.style.back").exists, "the Style sheet closed on the background cycle")
-        XCTAssertEqual(styleProbe(app2)["sub"], "style", "the panel model left the Style sub-view on the background cycle")
+        print("[StyleSheetLeg] after system → app: value=\(bgValue.label) ma=\(styleProbe(app2)["ma"] ?? "-")")
+        captionSwitch(usesContent: false)
+        backgroundCycle()
+        XCTAssertTrue(wait(10) { !bgPlus.isEnabled && !bgMinus.isEnabled && bgValue.label == "Set by Apple TV" },
+                      "app → system: the row did not follow the re-read on becoming active "
+                      + "(value \(bgValue.label), − \(bgMinus.isEnabled), + \(bgPlus.isEnabled)): \(styleProbe(app2))")
+        XCTAssertTrue(element(app2, "player.panel.style.back").exists, "the Style sheet closed on the second cycle")
+        XCTAssertEqual(styleProbe(app2)["sub"], "style", "the panel model left the Style sub-view on the background cycles")
         assertBackgroundSetBySystem(app2)
-        print("[StyleSheetLeg] after the background cycle: \(nativeProbeText(app2))")
+        print("[StyleSheetLeg] after app → system: value=\(bgValue.label) ma=\(styleProbe(app2)["ma"] ?? "-") \(nativeProbeText(app2))")
+
+        // Reset in the system state after the flips: Size 18 and the four Reset fields to default,
+        // except the background, which stays at 50 %.
         let reset = element(app2, "player.panel.style.reset")
         try PlayerChrome.require(focusWalk(app2, to: reset, maxSteps: 12), "focus never reached Reset to Default")
         remote.press(.select)
         XCTAssertTrue(wait(5) { self.styleProbe(app2)["sp"] == "18" }, "Reset did not return Size to 18: \(styleProbe(app2))")
         Thread.sleep(forTimeInterval: 1.5)
         let r1 = styleProbe(app2)
-        print("[StyleSheetLeg] after Reset: sp=\(r1["sp"] ?? "-") bga=\(r1["bga"] ?? "-")")
+        print("[StyleSheetLeg] after Reset: sp=\(r1["sp"] ?? "-") bga=\(r1["bga"] ?? "-") bg=\(r1["bg"] ?? "-") "
+              + "tc=\(r1["tc"] ?? "-") bold=\(r1["bold"] ?? "-") ol=\(r1["ol"] ?? "-")")
         XCTAssertEqual(r1["bga"], "128", "Reset changed the stored background in the system state")
+        XCTAssertEqual(r1["bg"], "80000000", "Reset changed the stored background colour in the system state")
+        XCTAssertEqual(r1["tc"], "FFFFFFFF", "Reset did not reset the text colour")
+        XCTAssertEqual(r1["bold"], "0", "Reset did not reset Bold")
+        XCTAssertEqual(r1["ol"], "1", "Reset did not reset Outline")
         XCTAssertEqual(r1["slot"], slot, "Reset stored to another profile slot")
         assertBackgroundSetBySystem(app2)
     }

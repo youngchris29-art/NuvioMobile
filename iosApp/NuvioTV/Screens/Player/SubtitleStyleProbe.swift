@@ -20,6 +20,16 @@ import SwiftUI
     @Published var sizeSp = 0
     /// The background alpha byte as last published.
     @Published var backgroundAlpha = 0
+    /// S5-fix review r1 P2: the stored fields Reset writes besides the size, as last published
+    /// (`SubtitleStyleSnapshotText.fields`: `bg= tc= bold= ol=`), for the teardown snapshot.
+    @Published var styleFields = "bg=- tc=- bold=- ol=-"
+
+    /// Every style field the probe shows, from one published style.
+    func note(_ style: SubtitleStyleState) {
+        sizeSp = Int(style.fontSizeSp)
+        backgroundAlpha = Int(SubtitleBackgroundOpacity.shared.alpha(argb: style.backgroundColor))
+        styleFields = SubtitleStyleSnapshotText.fields(style)
+    }
     @Published var styleView: CGRect?
     /// The Style view's last row (Reset to Default), its bottom edge.
     @Published var lastRowMaxY: CGFloat?
@@ -92,7 +102,7 @@ struct SubtitleStyleProbeLabel: View {
              + "sample=\(probe.sampleDrawn ? 1 : 0) cues=\(probe.cues) badges=\(probe.badgeText) "
              + "view1=\(SubtitleStyleProbe.rect1(probe.styleView)) szVal=\(SubtitleStyleProbe.rect1(probe.sizeValue)) "
              + "bgLabel=\(SubtitleStyleProbe.rect1(probe.backgroundValue)) bgMinus=\(SubtitleStyleProbe.rect1(probe.backgroundMinus)) "
-             + "bgPlus=\(SubtitleStyleProbe.rect1(probe.backgroundPlus)) ma=\(AppleCaptionAppearanceReader.lastRead)")
+             + "bgPlus=\(SubtitleStyleProbe.rect1(probe.backgroundPlus)) ma=\(AppleCaptionAppearanceReader.lastRead) \(probe.styleFields)")
             .font(.system(size: 8))
             .opacity(0.011)
             .accessibilityIdentifier("debug_subtitleStyleProbe")
