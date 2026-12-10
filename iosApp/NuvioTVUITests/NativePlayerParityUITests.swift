@@ -963,8 +963,14 @@ class NativePlayerParityUITests: XCTestCase {
         XCTAssertLessThanOrEqual(label.width, 220.5, "\(tag): the label is wider than its slot", file: file, line: line)
         XCTAssertGreaterThanOrEqual(label.minX, minus.maxX, "\(tag): the label runs into Background −", file: file, line: line)
         XCTAssertLessThanOrEqual(label.maxX, plus.minX, "\(tag): the label runs into Background +", file: file, line: line)
-        XCTAssertEqual(label.height, size.height, accuracy: 0.5, "\(tag): the label is not one line (Size value height)",
-                       file: file, line: line)
+        // Spec revision 5: one line at any scale the slot allows (0.7 … 1); a second line is at least
+        // 1.4 × the Size value's height and fails the upper bound.
+        XCTAssertLessThanOrEqual(label.height, size.height + 0.5,
+                                 "\(tag): the label is not one line: height \(label.height), Size value \(size.height)",
+                                 file: file, line: line)
+        XCTAssertGreaterThanOrEqual(label.height, 0.7 * size.height - 0.5,
+                                    "\(tag): the label is below the 0.7 scale floor: height \(label.height), Size value \(size.height)",
+                                    file: file, line: line)
         return label
     }
 

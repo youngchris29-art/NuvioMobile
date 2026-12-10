@@ -27,8 +27,8 @@ import Foundation
 /// A move whose target is disabled goes on to where that target would go in the same direction, so
 /// with the Background row dimmed (the Apple player when the system caption style decides the
 /// background) Size - Down lands on White, Size + Down on Green, and White, Yellow and Cyan Up on
-/// Size -, Green Up on Size +. That column follows the same nearest-control rule and is inferred
-/// until F2 walks it. With every row disabled (a picture track, styled ASS on mpv) nothing but Back
+/// Size -, Green Up on Size +. That column follows the same nearest-control rule and was measured on
+/// the Apple sheet (F2 walk, 20 of 20). With every row disabled (a picture track, styled ASS on mpv) nothing but Back
 /// takes focus and every move from Back stays.
 enum PlayerSubtitleStyleFocusMap {
     typealias Focus = PlayerSubtitleStyleRules.Focus
