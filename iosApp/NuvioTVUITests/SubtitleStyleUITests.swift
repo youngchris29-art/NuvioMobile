@@ -796,6 +796,38 @@ final class SubtitleStyleUITests: XCTestCase {
                       "the Style view or the fade survived the cover: \(styleText(app))")
     }
 
+    // MARK: - Focus map (S5-fix F3)
+
+    /// F3, mpv: every Up and Down in the Style view moves one row, compared with the table. Fixture
+    /// `box-grey.mkv` (25 min, so the walk never meets the post-play card), resumed at 120 s.
+    /// Pattern all enabled ("BOX SRT"): for every control, reach it along the left column, press Up and
+    /// compare with the table; reach it again, press Down and compare; from every control Up repeated
+    /// reaches Back within its row number. Pattern Back only ("BOX ASS", the styled track keeps its
+    /// look): Up, Down, Left and Right from Back all stay. The walk never presses Select.
+    func testMpvUpAndDownMoveOneRowFromEveryControl() throws {
+        let app = try launchMpvBox(resumeSec: 120)
+        PlayerChrome.openDisc(app, "subtitles")
+        try pick(app, "BOX SRT")
+        try openStyleView(app)
+        let notEnabled = StyleFocusWalk.disabledControls(app)
+        try PlayerChrome.require(notEnabled.isEmpty, "the all-enabled pattern needs every control enabled; not enabled: \(notEnabled)")
+        shot("mpv_focus_walk_open")
+        let all = StyleFocusWalk.walkAllEnabled(app, tag: "mpv-all", countUpToBack: true)
+        print("[FocusMap] mpv-all summary: \(all.moves.filter { $0.ok }.count)/\(all.moves.count) moves match; position \(pos(app))")
+        for f in all.failures { XCTFail(f) }
+        XCTAssertLessThan(pos(app), 1500 - 60, "the walk ran into the end of the fixture: pos \(pos(app))")
+
+        // Styled ASS keeps its look: every row disabled, only Back takes focus.
+        remote.press(.menu)
+        Thread.sleep(forTimeInterval: 1.5)
+        try pick(app, "BOX ASS")
+        try openStyleView(app)
+        let enabled = StyleFocusWalk.onlyBackEnabled(app)
+        try PlayerChrome.require(enabled.ok, "the Back-only pattern needs every other control disabled; still enabled: \(enabled.enabled)")
+        shot("mpv_focus_walk_ass")
+        for f in StyleFocusWalk.walkBackOnly(app, tag: "mpv-ass") { XCTFail(f) }
+    }
+
     // MARK: - Aether
 
     /// Aether on the subtitles fixture at `resume` s, paused, bar hidden, with "Embedded EN" picked and
@@ -957,5 +989,18 @@ final class SubtitleStyleUITests: XCTestCase {
         let gone = waitForText("LOOK LIKE THIS", present: false, timeout: 6)
         XCTAssertTrue(gone.ok, "the sample line is still on screen after the return: \(gone.seen)")
         shot("aether_style_after_return")
+    }
+
+    /// F3, Aether: every Up and Down in the Style view's popover moves one row, compared with the same
+    /// table (pattern all enabled, "Embedded EN"). Paused at 14 s, so nothing moves under the walk.
+    func testAetherUpAndDownMoveOneRow() throws {
+        let app = try launchAether(resume: 14)
+        try openStyleView(app)
+        let notEnabled = StyleFocusWalk.disabledControls(app)
+        try PlayerChrome.require(notEnabled.isEmpty, "the all-enabled pattern needs every control enabled; not enabled: \(notEnabled)")
+        shot("aether_focus_walk_open")
+        let all = StyleFocusWalk.walkAllEnabled(app, tag: "aether-all", countUpToBack: false)
+        print("[FocusMap] aether-all summary: \(all.moves.filter { $0.ok }.count)/\(all.moves.count) moves match")
+        for f in all.failures { XCTFail(f) }
     }
 }

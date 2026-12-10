@@ -1033,6 +1033,48 @@ class NativePlayerParityUITests: XCTestCase {
         }
     }
 
+    /// S5-fix F3: every Up and Down in the Apple player's Style sheet moves one row, compared with the same
+    /// table the mpv popover is walked against (pattern all enabled: in F3 the Background row is not yet
+    /// dimmed and no override exists, so the sheet is walked as the code stands). Fixture `box-grey.mkv`
+    /// (25 min, embedded "BOX SRT" default track, so AVKit selects it and the sheet is enabled; the
+    /// post-play card never comes). The walk never presses Select.
+    func testNativeStyleSheetUpAndDownMoveOneRow() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["PLAYER_NATIVE_PROBE"] == "1", "PLAYER_NATIVE_PROBE not set")
+        let box = try requiredEnv("PLAYER_SMOKE_BOX_URL")
+        let app = try launchNative(url: box, extra: ["-preferred_subtitle_language_1", "en", "-preferred_audio_language_1", "en"])
+        XCTAssertTrue(waitNative(app, timeout: 20) { ($0["subsel"]?.removingPercentEncoding ?? "").contains("BOX SRT") },
+                      "BOX SRT is not selected: \(nativeProbeText(app))")
+        waitBarSettled(app)
+        remote.press(.select)                       // raise the bar
+        XCTAssertTrue(waitNative(app, timeout: 4) { $0["bar"] == "1" }, "bar did not show: \(nativeProbeText(app))")
+        if nativeProbe(app)["paused"] == "1" {
+            remote.press(.playPause)
+            XCTAssertTrue(waitNative(app, timeout: 4) { $0["paused"] == "0" }, "did not resume: \(nativeProbeText(app))")
+        }
+        let button = app.cells["Subtitle Style"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5),
+                      "no Subtitle Style button: \(app.cells.allElementsBoundByIndex.map(\.label))")
+        for _ in 0..<4 where !button.hasFocus {
+            remote.press(.up)
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        try PlayerChrome.require(button.hasFocus || focusWalk(app, to: button, maxSteps: 10), "focus never reached Subtitle Style")
+        remote.press(.select)
+        try PlayerChrome.require(element(app, "player.panel.style.back").waitForExistence(timeout: 6), "the Style sheet did not open")
+        Thread.sleep(forTimeInterval: 1.0)          // the sheet's fade and the 0.35 s default focus
+        let notEnabled = StyleFocusWalk.disabledControls(app)
+        try PlayerChrome.require(notEnabled.isEmpty, "the all-enabled pattern needs every control enabled; not enabled: \(notEnabled)")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "s5-f3-native-focus-walk-open"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let all = StyleFocusWalk.walkAllEnabled(app, tag: "native-all", countUpToBack: true)
+        print("[FocusMap] native-all summary: \(all.moves.filter { $0.ok }.count)/\(all.moves.count) moves match")
+        for f in all.failures { XCTFail(f) }
+        XCTAssertTrue(app.otherElements["player.native"].exists, "the native player left during the walk")
+    }
+
     private func wait(_ timeout: TimeInterval, _ cond: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
