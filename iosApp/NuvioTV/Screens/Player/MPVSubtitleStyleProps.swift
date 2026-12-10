@@ -15,9 +15,9 @@ import SharedCore
 /// - `sub-font-size` = `Int(sp × 55 / 18)` clamped 36…122 (the 12…40 sp band the three players share;
 ///   every sp in it maps to a distinct value);
 /// - `sub-outline-size` = `sub-border-size` = `max(1, Int(width × 1.5))`, 0 with the outline off;
-/// - `sub-border-style`: `opaque-box` only with the outline off and a background alpha above 0, else
-///   `outline-and-shadow` (libass draws the box only without the outline; spec S5-D keeps this rule
-///   until `background-box` is confirmed on MPVKit 0.41);
+/// - `sub-border-style` is always `background-box` (S5-fix F1): one box behind the caption, the outline
+///   kept; the background alpha alone decides whether a box is seen (alpha 0 draws none), so the style
+///   never switches while playing. `sub-shadow-offset` is the box margin, `max(2, round(font / 10))`;
 /// - colours as `#AARRGGBB`, the alpha byte included, so a finer background opacity reaches mpv as is;
 /// - `sub-pos` = `100 − bottomOffset / 10` clamped 0…100.
 nonisolated struct MPVSubtitleStyleProps: Equatable, Sendable {
@@ -37,6 +37,7 @@ nonisolated struct MPVSubtitleStyleProps: Equatable, Sendable {
         "sub-outline-color",
         "sub-border-color",
         "sub-border-style",
+        "sub-shadow-offset",
         "sub-bold",
         "sub-font-size",
         "sub-outline-size",
@@ -53,6 +54,7 @@ nonisolated struct MPVSubtitleStyleProps: Equatable, Sendable {
     var outlineColor: String
     var borderColor: String
     var borderStyle: String
+    var shadowOffset: Double
     var bold: Bool
     var fontSize: Int64
     var outlineSize: Int64
@@ -71,6 +73,7 @@ nonisolated struct MPVSubtitleStyleProps: Equatable, Sendable {
             ("sub-outline-color", .string(outlineColor)),
             ("sub-border-color", .string(borderColor)),
             ("sub-border-style", .string(borderStyle)),
+            ("sub-shadow-offset", .double(shadowOffset)),
             ("sub-bold", .string(bold ? "yes" : "no")),
             ("sub-font-size", .int(fontSize)),
             ("sub-outline-size", .int(outlineSize)),
@@ -108,6 +111,7 @@ nonisolated struct MPVSubtitleStyleProps: Equatable, Sendable {
     /// same for every kind; `.unknown` is what the controller passes until W5 reads the track).
     static func resolve(_ style: Input, kind: SubtitleTrackKind) -> MPVSubtitleStyleProps {
         let outline = outlineSize(enabled: style.outlineEnabled, width: style.outlineWidth)
+        let font = fontSize(sp: style.fontSizeSp)
         return MPVSubtitleStyleProps(
             assOverride: "no",
             scale: 1.0,
@@ -115,9 +119,10 @@ nonisolated struct MPVSubtitleStyleProps: Equatable, Sendable {
             backColor: colorString(style.backgroundARGB),
             outlineColor: colorString(style.outlineARGB),
             borderColor: colorString(style.outlineARGB),
-            borderStyle: borderStyle(outlineEnabled: style.outlineEnabled, backgroundARGB: style.backgroundARGB),
+            borderStyle: borderStyle,
+            shadowOffset: boxMargin(fontSize: font),
             bold: style.bold,
-            fontSize: fontSize(sp: style.fontSizeSp),
+            fontSize: font,
             outlineSize: outline,
             borderSize: outline,
             pos: pos(bottomOffset: style.bottomOffset),
@@ -150,9 +155,13 @@ nonisolated struct MPVSubtitleStyleProps: Equatable, Sendable {
         return Int64(max(1, Int(Double(width) * 1.5)))
     }
 
-    static func borderStyle(outlineEnabled: Bool, backgroundARGB: Int64) -> String {
-        if outlineEnabled { return "outline-and-shadow" }
-        return (backgroundARGB >> 24) & 0xFF > 0 ? "opaque-box" : "outline-and-shadow"
+    /// The one border style (see the type's notes): `background-box` for every style.
+    static let borderStyle = "background-box"
+
+    /// The box margin on all four sides, in mpv's 720-line units: `max(2, round(font / 10))`
+    /// (36 gives 4, 55 gives 6, 122 gives 12).
+    static func boxMargin(fontSize: Int64) -> Double {
+        Double(max(2, Int((Double(fontSize) / 10).rounded())))
     }
 
     /// `100 − bottomOffset / 10` (integer division), clamped to 0…100.

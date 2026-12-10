@@ -24,8 +24,8 @@ final class MPVSubtitleStylePropsTests: XCTestCase {
     // MARK: - Completeness
 
     func testEveryResultCarriesEveryPropertyOnceInOrder() {
-        XCTAssertEqual(MPVSubtitleStyleProps.propertyNames.count, 14)
-        XCTAssertEqual(Set(MPVSubtitleStyleProps.propertyNames).count, 14)
+        XCTAssertEqual(MPVSubtitleStyleProps.propertyNames.count, 15)
+        XCTAssertEqual(Set(MPVSubtitleStyleProps.propertyNames).count, 15)
         let styles = [input(), input(bg: 0x8000_0000, outline: false), input(bold: true, sp: 40, offset: 0, sdh: true),
                       input(text: -1, bg: 0x1A11_1827, sp: 6, offset: 2000)]
         for style in styles {
@@ -66,7 +66,8 @@ final class MPVSubtitleStylePropsTests: XCTestCase {
             ("sub-back-color", .string("#00000000")),
             ("sub-outline-color", .string("#FF000000")),
             ("sub-border-color", .string("#FF000000")),
-            ("sub-border-style", .string("outline-and-shadow")),
+            ("sub-border-style", .string("background-box")),
+            ("sub-shadow-offset", .double(6.0)),
             ("sub-bold", .string("no")),
             ("sub-font-size", .int(55)),
             ("sub-outline-size", .int(3)),
@@ -87,19 +88,49 @@ final class MPVSubtitleStylePropsTests: XCTestCase {
         XCTAssertEqual(MPVSubtitleStyleProps.fontSize(sp: 30), 91)
     }
 
-    /// Spec S5-D fallback until `background-box` is confirmed in the sim: with Outline on the box is
-    /// not drawn on mpv (today's rule); with Outline off a non-zero alpha boxes.
-    func testOutlineOnWithFiftyPercentBoxKeepsTodaysBorderStyle() {
+    /// F1: one border style for every style; the background alpha alone decides whether a box is seen.
+    func testBackgroundAlwaysUsesTheBackgroundBox() {
+        for alpha: Int64 in [0, 1, 26, 128, 255] {
+            for outline in [true, false] {
+                let props = MPVSubtitleStyleProps.resolve(input(bg: (alpha << 24) | 0x11_1827, outline: outline), kind: .text)
+                XCTAssertEqual(props.borderStyle, "background-box", "alpha \(alpha) outline \(outline)")
+                XCTAssertEqual(value(props, "sub-border-style"), .string("background-box"))
+            }
+        }
+    }
+
+    func testBoxMarginForEveryFontSize() {
+        for sp in 12...40 {
+            let font = MPVSubtitleStyleProps.fontSize(sp: sp)
+            let expected = Double(max(2, Int((Double(font) / 10).rounded())))
+            let props = MPVSubtitleStyleProps.resolve(input(sp: sp), kind: .text)
+            XCTAssertEqual(props.shadowOffset, expected, "sp \(sp)")
+            XCTAssertEqual(value(props, "sub-shadow-offset"), .double(expected))
+        }
+        XCTAssertEqual(MPVSubtitleStyleProps.boxMargin(fontSize: 36), 4)
+        XCTAssertEqual(MPVSubtitleStyleProps.boxMargin(fontSize: 55), 6)
+        XCTAssertEqual(MPVSubtitleStyleProps.boxMargin(fontSize: 122), 12)
+    }
+
+    func testBackgroundColourCarriesItsAlpha() {
+        for (argb, text) in [(0x8000_0000 as Int64, "#80000000"), (0x1A00_0000, "#1A000000"), (0x0000_0000, "#00000000"),
+                             (0xFF11_1827, "#FF111827")] {
+            for outline in [true, false] {
+                XCTAssertEqual(MPVSubtitleStyleProps.resolve(input(bg: argb, outline: outline), kind: .text).backColor, text)
+            }
+        }
+    }
+
+    func testOutlineOffZeroesOutlineAndBorderOnly() {
         let on = MPVSubtitleStyleProps.resolve(input(bg: 0x8000_0000, outline: true), kind: .text)
-        XCTAssertEqual(on.borderStyle, "outline-and-shadow")
-        XCTAssertEqual(on.backColor, "#80000000", "the colour still carries the alpha")
         XCTAssertEqual(on.outlineSize, 3)
+        XCTAssertEqual(on.borderSize, 3)
         let off = MPVSubtitleStyleProps.resolve(input(bg: 0x8000_0000, outline: false), kind: .text)
-        XCTAssertEqual(off.borderStyle, "opaque-box")
         XCTAssertEqual(off.outlineSize, 0)
         XCTAssertEqual(off.borderSize, 0)
-        let none = MPVSubtitleStyleProps.resolve(input(bg: 0x0011_1827, outline: false), kind: .text)
-        XCTAssertEqual(none.borderStyle, "outline-and-shadow", "alpha 0 is Off whatever the tint")
+        XCTAssertEqual(off.borderStyle, on.borderStyle)
+        XCTAssertEqual(off.shadowOffset, on.shadowOffset)
+        XCTAssertEqual(off.backColor, on.backColor)
     }
 
     func testBoldStripSdhAndOutlineColour() {
@@ -139,7 +170,7 @@ final class MPVSubtitleStylePropsTests: XCTestCase {
             let argb = (alpha << 24) | 0x11_1827
             let props = MPVSubtitleStyleProps.resolve(input(bg: argb, outline: false), kind: .text)
             XCTAssertEqual(props.backColor, String(format: "#%02llX111827", alpha))
-            XCTAssertEqual(props.borderStyle, alpha == 0 ? "outline-and-shadow" : "opaque-box", "alpha \(alpha)")
+            XCTAssertEqual(props.borderStyle, "background-box", "alpha \(alpha)")
         }
     }
 
