@@ -173,6 +173,23 @@ sealed class SubtitleStyleEdit {
      * Strip SDH, forced subtitles, preferred-only, outline colour and width, and bottom offset are kept.
      */
     data object ResetFive : SubtitleStyleEdit()
+
+    /**
+     * Reset to Default for Size, Text Color, Bold and Outline; Background is kept (S5-fix F2: the Apple
+     * player when the Apple TV's caption style sets the background. The row is dimmed there, and the
+     * stored value still applies on mpv and Aether). Everything [ResetFive] keeps is kept too.
+     */
+    data object ResetKeepingBackground : SubtitleStyleEdit()
+}
+
+/** Which reset the Style view's Reset to Default sends (S5-fix F2). Pure. */
+object SubtitleStyleResetRule {
+    /**
+     * @param backgroundSetBySystem the Apple TV's caption style decides the background on the Apple
+     *   player (the Background row shows "Set by Apple TV"); false on mpv and Aether.
+     */
+    fun edit(backgroundSetBySystem: Boolean): SubtitleStyleEdit =
+        if (backgroundSetBySystem) SubtitleStyleEdit.ResetKeepingBackground else SubtitleStyleEdit.ResetFive
 }
 
 /**
@@ -219,6 +236,15 @@ object SubtitleStyleReducer {
                     outlineEnabled = d.outlineEnabled,
                 )
             }
+            SubtitleStyleEdit.ResetKeepingBackground -> {
+                val d = SubtitleStyleState.DEFAULT
+                style.copy(
+                    textColor = keepOrUnsigned(style.textColor, d.textColor.argb),
+                    bold = d.bold,
+                    fontSizeSp = d.fontSizeSp,
+                    outlineEnabled = d.outlineEnabled,
+                )
+            }
         }
         return if (next == style) style else next
     }
@@ -249,10 +275,10 @@ enum class SubtitleTrackKind {
 
 /** Which status line the Style view shows; the Swift side owns the text. */
 enum class SubtitleStyleStatus {
-    /** "Changes show now and are saved to this profile." */
+    /** "Changes show now and are saved to this profile." (Aether) */
     SHOWS_NOW,
 
-    /** "Changes show on the next subtitle line and are saved to this profile." */
+    /** "Changes show on the next subtitle line and are saved to this profile." (mpv, the Apple player) */
     NEXT_LINE,
 
     /** "No subtitle is on. Changes apply when you pick one." */
@@ -317,8 +343,9 @@ object SubtitleStyleCapabilityRule {
         val k = if (kind == SubtitleTrackKind.UNKNOWN) SubtitleTrackKind.TEXT else kind
         val engine = if (player == SubtitlePlayer.AETHER && routedToMpv) SubtitlePlayer.MPV else player
         return when (engine) {
-            // Only text tracks are listed on the Apple player; every control applies.
-            SubtitlePlayer.APPLE -> all(SubtitleStyleStatus.SHOWS_NOW)
+            // Only text tracks are listed on the Apple player; every control applies. AVKit applies a
+            // changed style from the next cue on, never to the cue on screen (S5-fix F2, C3).
+            SubtitlePlayer.APPLE -> all(SubtitleStyleStatus.NEXT_LINE)
             SubtitlePlayer.AETHER -> when (k) {
                 SubtitleTrackKind.OFF -> all(SubtitleStyleStatus.NO_SUBTITLE)
                 SubtitleTrackKind.IMAGE -> none(SubtitleStyleStatus.PICTURE)

@@ -226,4 +226,56 @@ class SubtitleStyleReducerTest {
         val signedWhite = SubtitleStyleState.DEFAULT.copy(textColor = SubtitleColor(-1L))
         assertSame(signedWhite, reduce(signedWhite, SubtitleStyleEdit.ResetFive))
     }
+
+    // S5-fix F2: Reset on the Apple player when the Apple TV's caption style sets the background.
+
+    @Test
+    fun resetKeepingBackgroundResetsTheFourAndKeepsACustomBackground() {
+        val reset = reduce(custom, SubtitleStyleEdit.ResetKeepingBackground)
+        val d = SubtitleStyleState.DEFAULT
+        assertEquals(d.textColor, reset.textColor)
+        assertEquals(d.bold, reset.bold)
+        assertEquals(d.fontSizeSp, reset.fontSizeSp)
+        assertEquals(d.outlineEnabled, reset.outlineEnabled)
+        assertEquals(custom.backgroundColor, reset.backgroundColor, "the stored background is kept as stored")
+        assertEquals(custom.copy(textColor = d.textColor, bold = d.bold, fontSizeSp = d.fontSizeSp,
+                                 outlineEnabled = d.outlineEnabled), reset, "nothing else changes")
+    }
+
+    @Test
+    fun resetKeepingBackgroundKeepsTheBackgroundSignedAndUnsigned() {
+        val unsigned = custom.copy(backgroundColor = SubtitleColor(0x80000000L))
+        val signed = custom.copy(backgroundColor = SubtitleColor(0x80000000.toInt().toLong()))
+        assertEquals(0x80000000L, reduce(unsigned, SubtitleStyleEdit.ResetKeepingBackground).backgroundColor.argb)
+        assertEquals(0x80000000.toInt().toLong(), reduce(signed, SubtitleStyleEdit.ResetKeepingBackground).backgroundColor.argb,
+                     "the signed form stays signed")
+        val opaque = custom.copy(backgroundColor = SubtitleColor(-1L))
+        assertEquals(-1L, reduce(opaque, SubtitleStyleEdit.ResetKeepingBackground).backgroundColor.argb)
+    }
+
+    @Test
+    fun resetKeepingBackgroundKeepsTheOtherSixFields() {
+        val reset = reduce(custom, SubtitleStyleEdit.ResetKeepingBackground)
+        assertEquals(custom.stripSdh, reset.stripSdh)
+        assertEquals(custom.useForcedSubtitles, reset.useForcedSubtitles)
+        assertEquals(custom.showOnlyPreferredLanguages, reset.showOnlyPreferredLanguages)
+        assertEquals(custom.outlineColor, reset.outlineColor)
+        assertEquals(custom.outlineWidth, reset.outlineWidth)
+        assertEquals(custom.bottomOffset, reset.bottomOffset)
+    }
+
+    @Test
+    fun resetKeepingBackgroundOnTheDefaultsReturnsTheSameInstance() {
+        val d = SubtitleStyleState.DEFAULT
+        assertSame(d, reduce(d, SubtitleStyleEdit.ResetKeepingBackground))
+        // Default four with a custom background: nothing to reset, same instance.
+        val bg = d.copy(backgroundColor = SubtitleColor(0x80000000L))
+        assertSame(bg, reduce(bg, SubtitleStyleEdit.ResetKeepingBackground))
+    }
+
+    @Test
+    fun resetFiveStillResetsTheBackground() {
+        val bg = SubtitleStyleState.DEFAULT.copy(backgroundColor = SubtitleColor(0x80000000L))
+        assertEquals(SubtitleStyleState.DEFAULT.backgroundColor, reduce(bg, SubtitleStyleEdit.ResetFive).backgroundColor)
+    }
 }

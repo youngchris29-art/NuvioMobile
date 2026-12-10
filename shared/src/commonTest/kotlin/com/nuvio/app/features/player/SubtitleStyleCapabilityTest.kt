@@ -162,10 +162,11 @@ class SubtitleStyleCapabilityTest {
     // Apple player
 
     @Test
-    fun applePlayerIsAlwaysAllEnabledAndShowsNow() {
+    fun applePlayerIsAlwaysAllEnabledAndShowsOnTheNextLine() {
+        // S5-fix F2 (C3): AVKit applies a changed style from the next cue on.
         for (w5 in w5Variants) {
             for (kind in SubtitleTrackKind.entries) {
-                assertAllEnabled(resolve(SubtitlePlayer.APPLE, kind, assSizeAvailable = w5), SubtitleStyleStatus.SHOWS_NOW, "$kind w5 $w5")
+                assertAllEnabled(resolve(SubtitlePlayer.APPLE, kind, assSizeAvailable = w5), SubtitleStyleStatus.NEXT_LINE, "$kind w5 $w5")
             }
         }
     }
