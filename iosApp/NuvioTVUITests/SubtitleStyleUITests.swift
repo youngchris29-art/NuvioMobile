@@ -305,6 +305,265 @@ final class SubtitleStyleUITests: XCTestCase {
         assertPlayerStillPresented(app, "player.mpv", "Menu in a popover must not exit the player")
     }
 
+    // MARK: - mpv background box (S5-fix F1)
+
+    /// Pixel bounds, in device pixels (inclusive), of the pixels one scan selected.
+    private struct PixelBounds: Equatable, CustomStringConvertible {
+        var minX: Int, maxX: Int, minY: Int, maxY: Int
+        var description: String { "x \(minX)…\(maxX) y \(minY)…\(maxY)" }
+        /// True when every edge is within `tolerance` device pixels of `other`'s.
+        func matches(_ other: PixelBounds, tolerance: Int) -> Bool {
+            abs(minX - other.minX) <= tolerance && abs(maxX - other.maxX) <= tolerance
+                && abs(minY - other.minY) <= tolerance && abs(maxY - other.maxY) <= tolerance
+        }
+    }
+
+    /// One screenshot as sRGB RGBA bytes. `scale` is device pixels per screen point (`width / 1920`).
+    /// Every reading is a ratio to the row's reference: the player keeps a dark gradient over the video, and
+    /// a black layer at some opacity scales every pixel of a row by the same factor, so ratios survive it.
+    private struct PixelFrame {
+        let width: Int, height: Int, scale: Double
+        let rgba: [UInt8]
+
+        init?(_ shot: XCUIScreenshot) {
+            guard let image = shot.image.cgImage, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+            let w = image.width, h = image.height
+            width = w
+            height = h
+            scale = Double(w) / 1920
+            var data = [UInt8](repeating: 0, count: w * h * 4)
+            let drawn = data.withUnsafeMutableBytes { buffer -> Bool in
+                guard let ctx = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                          bytesPerRow: w * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return true
+            }
+            guard drawn else { return nil }
+            rgba = data
+        }
+
+        func luma(_ x: Int, _ y: Int) -> Double {
+            let i = (y * width + x) * 4
+            return 0.299 * Double(rgba[i]) + 0.587 * Double(rgba[i + 1]) + 0.114 * Double(rgba[i + 2])
+        }
+
+        /// The row's reference: the median luma over the columns from 2 % to 12 % of the width (video
+        /// under the gradient only, left of the popover and of the caption).
+        func rowReference(_ y: Int) -> Double {
+            let x0 = Int(Double(width) * 0.02), x1 = Int(Double(width) * 0.12)
+            let values = (x0..<x1).map { luma($0, y) }.sorted()
+            return values[values.count / 2]
+        }
+
+        /// `luma / row reference`; 1 where the reference is too dark to divide by.
+        func ratio(_ x: Int, _ y: Int, reference: Double) -> Double {
+            reference < 2 ? 1 : luma(x, y) / reference
+        }
+
+        /// First scanned row: below the popover's laid-out bottom edge plus 8 pt.
+        func firstRow(popoverMaxYPt: Double) -> Int { Int(((popoverMaxYPt + 8) * scale).rounded(.up)) }
+
+        /// The bounds of the pixels that satisfy `test` on their ratio, scanning rows from `firstRow` and
+        /// columns 20 % to 80 % of the width, or nil.
+        func bounds(firstRow: Int, _ test: (Double) -> Bool) -> PixelBounds? {
+            var out: PixelBounds?
+            let c0 = Int(Double(width) * 0.2), c1 = Int(Double(width) * 0.8)
+            for y in max(0, firstRow)..<height {
+                let reference = rowReference(y)
+                for x in c0..<c1 where test(ratio(x, y, reference: reference)) {
+                    if var b = out {
+                        b.minX = min(b.minX, x); b.maxX = max(b.maxX, x); b.minY = min(b.minY, y); b.maxY = max(b.maxY, y)
+                        out = b
+                    } else {
+                        out = PixelBounds(minX: x, maxX: x, minY: y, maxY: y)
+                    }
+                }
+            }
+            return out
+        }
+
+        /// Ink: a ratio outside 0.8 to 1.2 (glyphs, outline, box).
+        func inkBounds(firstRow: Int) -> PixelBounds? { bounds(firstRow: firstRow) { $0 < 0.8 || $0 > 1.2 } }
+        /// White glyph cores: white over grey is 2.0, so above 1.5; neither the outline nor a box reaches it.
+        func whiteBounds(firstRow: Int) -> PixelBounds? { bounds(firstRow: firstRow) { $0 > 1.5 } }
+
+        /// Mean ratio over a patch given in screen points (x range, y range).
+        func meanRatio(xPt: ClosedRange<Double>, yPt: ClosedRange<Double>) -> Double {
+            let x0 = max(0, Int((xPt.lowerBound * scale).rounded())), x1 = min(width - 1, Int((xPt.upperBound * scale).rounded()))
+            let y0 = max(0, Int((yPt.lowerBound * scale).rounded())), y1 = min(height - 1, Int((yPt.upperBound * scale).rounded()))
+            guard x1 >= x0, y1 >= y0 else { return -1 }
+            var sum = 0.0
+            for y in y0...y1 {
+                let reference = rowReference(y)
+                for x in x0...x1 { sum += ratio(x, y, reference: reference) }
+            }
+            return sum / Double((x1 - x0 + 1) * (y1 - y0 + 1))
+        }
+    }
+
+    /// F1: the embedded-track fixture `box-grey.mkv` (flat 0x808080), resumed inside its first cue.
+    private func launchMpvBox(resumeSec: Double) throws -> XCUIApplication {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["PLAYER_BAR_PROBE"] == "1", "PLAYER_BAR_PROBE not set")
+        guard let url = env["PLAYER_SMOKE_BOX_URL"], !url.isEmpty else { throw XCTSkip("PLAYER_SMOKE_BOX_URL not set") }
+        let app = XCUIApplication()
+        app.launchArguments += ["-debug.mpvSmokeURL", url, "-debug.mpvSmokeEngine", "mpv", "-player.nativeDolbyVision", "NO",
+                                "-player.bufferMB", "8", "-debug.mpvSmokeResumeSec", String(Int(resumeSec)),
+                                "-debug.postPlayStubTitles", "3", "-debug.mpvSmokePostPlay", "YES"]
+        app.launch()
+        XCTAssertTrue(app.otherElements["player.mpv"].waitForExistence(timeout: 40), "player did not appear")
+        XCTAssertTrue(waitSeek(app, timeout: 40) { (Double($0["pos"] ?? "") ?? 0) > resumeSec + 1 },
+                      "playback never started: \(seekText(app))")
+        XCTAssertTrue(PlayerChrome.waitBar(app, timeout: 20) { $0["vis"] == "0" }, "bar never hid: \(barText(app))")
+        return app
+    }
+
+    /// Presses the Background control (`plus` or `minus`) `presses` times and waits for the stored alpha.
+    private func stepBackground(_ app: XCUIApplication, plus: Bool, presses: Int, expectedAlpha: Int,
+                                file: StaticString = #filePath, line: UInt = #line) throws {
+        let target = element(app, plus ? "player.panel.style.background.plus" : "player.panel.style.background.minus")
+        try PlayerChrome.require(PlayerChrome.focusWalk(app, to: target), "focus never reached Background \(plus ? "+" : "−")",
+                                 file: file, line: line)
+        for _ in 0..<presses {
+            remote.press(.select)
+            Thread.sleep(forTimeInterval: 0.35)
+        }
+        try PlayerChrome.require(waitStyle(app) { Int($0["bga"] ?? "") == expectedAlpha },
+                                 "stored background alpha never reached \(expectedAlpha): \(styleText(app))", file: file, line: line)
+    }
+
+    /// F1 (spec S5-fix, revisions 3 and 4): with the outline on, a background draws ONE box behind the mpv
+    /// caption, and the glyphs do not move. Fixture `box-grey.mkv` (flat grey video, back-to-back 4 s
+    /// one-line cues for 10 min), resumed at 120 s with the explicitly picked "BOX SRT". Measured in
+    /// screen points on the screenshot (scale = width / 1920) as ratios to a per-row reference (the
+    /// player's bottom gradient scales every pixel of a row alike). Ink bounds and white-glyph bounds are
+    /// taken with Background Off and kept; at each opacity a patch inside the box (6 to 18 pt above the
+    /// ink top, where the 100 % box reaches 24 pt) must read the expected ratio, a patch 48 to 60 pt above
+    /// the ink must stay 1.00, and the white-glyph bounds must equal the kept ones within 1 device pixel.
+    func testMpvBackgroundDrawsABoxWithTheOutlineOn() throws {
+        let app = try launchMpvBox(resumeSec: 120)
+        let popover = PlayerChrome.openDisc(app, "subtitles")
+        XCTAssertTrue(popover.exists, "no Subtitles popover")
+        try pick(app, "BOX SRT")
+        XCTAssertTrue(subtitleRow(app, "BOX SRT").value as? String == "selected", "BOX SRT not selected")
+        let position = pos(app)
+        XCTAssertTrue(position >= 110 && position <= 590, "not inside the one-line cues: pos \(position)")
+        try openStyleView(app)
+        XCTAssertFalse(element(app, "player.panel.style.hint").exists, "the background hint is gone")
+        XCTAssertEqual(element(app, "player.panel.style.outline").value as? String, "On", "the leg needs the outline on")
+
+        // Capture size and background before the first write; both are put back in teardown.
+        let captured = try FixtureSizeRestore.register(self, probe: { self.style(app) }, restoreBackground: true)
+        sizeSlot = String(captured.slot)
+        if captured.sp != 18 {
+            try stepSize(app, presses: abs(captured.sp - 18), minus: captured.sp > 18, expected: 18)
+        }
+        XCTAssertEqual(Int(style(app)["sp"] ?? ""), 18, "the leg measures at sp 18: \(styleText(app))")
+        if let bga = Int(style(app)["bga"] ?? ""), bga != 0 {
+            try stepBackground(app, plus: false, presses: 11, expectedAlpha: 0)
+        }
+        try PlayerChrome.require(waitStyle(app) { $0["bga"] == "0" }, "Background is not Off: \(styleText(app))")
+        Thread.sleep(forTimeInterval: 1.0)
+
+        // The scan starts below the popover's laid-out bottom edge plus 8 pt.
+        let pop = try XCTUnwrap(rect(style(app)["pop"]), "no popover frame: \(styleText(app))")
+        let popMaxY = Double(pop.maxY)
+
+        // Kept for the rest of the leg (Background Off). No caption within 8 s fails here, with the screenshot.
+        var frame0: PixelFrame?
+        var white: PixelBounds?
+        let deadline = Date().addingTimeInterval(8)
+        repeat {
+            if let f = PixelFrame(XCUIScreen.main.screenshot()) {
+                frame0 = f
+                white = f.whiteBounds(firstRow: f.firstRow(popoverMaxYPt: popMaxY))
+            }
+            if white != nil { break }
+            Thread.sleep(forTimeInterval: 0.5)
+        } while Date() < deadline
+        shot("box_off_start")
+        guard let frame0, let white else {
+            XCTFail("no white glyph within 8 s of opening the Style view (no caption on screen): \(styleText(app))")
+            return
+        }
+        let firstRow = frame0.firstRow(popoverMaxYPt: popMaxY)
+        let scale = frame0.scale
+        let ink = try XCTUnwrap(frame0.inkBounds(firstRow: firstRow), "no caption ink with Background Off")
+        let inkTopPt = Double(ink.minY) / scale
+        let centrePt = (Double(ink.minX) + Double(ink.maxX)) / 2 / scale
+
+        // Sanity of the reference before trusting any ratio: a caption-free pixel mid-band reads 1.00, the
+        // white glyph reads about 2.0 on the same gradient.
+        let midY = (ink.minY + ink.maxY) / 2
+        let freeX = Int(Double(frame0.width) * 0.25)
+        let freeRatio = frame0.ratio(freeX, midY, reference: frame0.rowReference(midY))
+        let refTop = frame0.rowReference(ink.minY), refBottom = frame0.rowReference(ink.maxY)
+        var glyphRatios: [Double] = []
+        for y in stride(from: white.minY, through: white.maxY, by: 3) {
+            let reference = frame0.rowReference(y)
+            for x in stride(from: white.minX, through: white.maxX, by: 3) {
+                let r = frame0.ratio(x, y, reference: reference)
+                if r > 1.5 { glyphRatios.append(r) }
+            }
+        }
+        glyphRatios.sort()
+        let glyphMedian = glyphRatios.isEmpty ? 0 : glyphRatios[glyphRatios.count / 2]
+        print("[BoxLeg] scale=\(scale) firstRow=\(firstRow) ink=\(ink) white=\(white) inkTopPt=\(inkTopPt) centrePt=\(centrePt) "
+              + "refTop=\(refTop) refBottom=\(refBottom) freeRatio=\(freeRatio) glyphMedianRatio=\(glyphMedian)")
+        XCTAssertEqual(freeRatio, 1.0, accuracy: 0.03, "the row reference is not sound: a caption-free pixel reads \(freeRatio)")
+        XCTAssertEqual(glyphMedian, 2.0, accuracy: 0.25, "the gradient does not scale the glyph and the video alike: median glyph ratio \(glyphMedian)")
+        XCTAssertEqual(inkTopPt, 938.5, accuracy: 12, "the caption is not where run m5 measured it (sp 18)")
+        let insideX = (centrePt - 50)...(centrePt + 50)
+        let insideY = (inkTopPt - 18)...(inkTopPt - 6)
+        let outsideY = (inkTopPt - 60)...(inkTopPt - 48)
+
+        func check(_ label: String, insideWant: Double, insideTol: Double) {
+            var frame = PixelFrame(XCUIScreen.main.screenshot())
+            var whiteNow = frame?.whiteBounds(firstRow: firstRow)
+            if whiteNow == nil {                       // a cue boundary: retry once after 1 s
+                Thread.sleep(forTimeInterval: 1.0)
+                frame = PixelFrame(XCUIScreen.main.screenshot())
+                whiteNow = frame?.whiteBounds(firstRow: firstRow)
+            }
+            shot("box_\(label)")
+            guard let frame else { return XCTFail("\(label): no screenshot pixels") }
+            let inRatio = frame.meanRatio(xPt: insideX, yPt: insideY)
+            let outRatio = frame.meanRatio(xPt: insideX, yPt: outsideY)
+            print("[BoxLeg] \(label) inside=\(inRatio) outside=\(outRatio) white=\(whiteNow.map(\.description) ?? "-")")
+            if insideWant <= 0.08 {
+                XCTAssertLessThanOrEqual(inRatio, 0.08, "\(label): the inside patch is not black: \(inRatio)")
+            } else {
+                XCTAssertEqual(inRatio, insideWant, accuracy: insideTol, "\(label): inside patch \(inRatio), expected \(insideWant) ± \(insideTol)")
+            }
+            XCTAssertEqual(outRatio, 1.0, accuracy: 0.06, "\(label): the outside patch is not 1.00: \(outRatio)")
+            if let whiteNow {
+                XCTAssertTrue(whiteNow.matches(white, tolerance: 1), "cue changed or glyphs moved: \(white) → \(whiteNow) at \(label)")
+            } else {
+                XCTFail("cue changed or glyphs moved: \(white) → none at \(label)")
+            }
+        }
+
+        check("off", insideWant: 1.0, insideTol: 0.06)
+
+        try stepBackground(app, plus: true, presses: 1, expectedAlpha: 26)        // 10 %
+        Thread.sleep(forTimeInterval: 1.0)
+        check("10pct", insideWant: 0.90, insideTol: 0.05)
+
+        try stepBackground(app, plus: true, presses: 4, expectedAlpha: 128)       // 50 %
+        Thread.sleep(forTimeInterval: 1.0)
+        check("50pct", insideWant: 0.50, insideTol: 0.08)
+
+        try stepBackground(app, plus: true, presses: 5, expectedAlpha: 255)       // 100 %
+        Thread.sleep(forTimeInterval: 1.0)
+        check("100pct", insideWant: 0.0, insideTol: 0.08)
+
+        try stepBackground(app, plus: false, presses: 10, expectedAlpha: 0)       // back to Off
+        Thread.sleep(forTimeInterval: 1.0)
+        check("off_again", insideWant: 1.0, insideTol: 0.06)
+        XCTAssertEqual(Int(style(app)["sp"] ?? ""), 18, "the size moved during the leg: \(styleText(app))")
+    }
+
     /// The identifier of the focused Style view control, or nil.
     // MARK: - Format badge (S5 W4)
 

@@ -85,6 +85,12 @@ final class SubtitleSizeRestore: ObservableObject {
         return (sp, slot)
     }
 
+    /// S5-fix F1: `-debug.subtitleBackgroundRestoreAlpha <alpha byte>` (a background mark's alpha, 0 = Off)
+    /// puts the stored background back with the size, for the legs that step the background.
+    static var backgroundAlphaRequest: Int? {
+        UserDefaults.standard.string(forKey: "debug.subtitleBackgroundRestoreAlpha").flatMap { Int($0) }
+    }
+
     /// Pure: may the size be written now? Only on the requested slot, outside a profile transition.
     nonisolated static func decide(activeSlot: Int, transitioning: Bool, wantedSlot: Int) -> Outcome? {
         if activeSlot != wantedSlot { return .refused(active: activeSlot, wanted: wantedSlot) }
@@ -93,6 +99,8 @@ final class SubtitleSizeRestore: ObservableObject {
     }
 
     @Published private(set) var outcome: Outcome?
+    /// The stored background alpha after a requested background restore; nil when none was requested.
+    @Published private(set) var backgroundRead: Int?
     private var ran = false
 
     func runIfRequested() {
@@ -108,6 +116,12 @@ final class SubtitleSizeRestore: ObservableObject {
             let read = (repo.uiState.value_ as? PlayerSettingsUiState)?.subtitleStyle.fontSizeSp
             outcome = read == request.sp ? .restored(slot: active, sp: Int(request.sp))
                                           : .failed(slot: active, wanted: Int(request.sp), read: read.map(Int.init))
+            if let alpha = Self.backgroundAlphaRequest {
+                let k = SubtitleBackgroundOpacity.shared.markIndex(argb: Int64(alpha) << 24)
+                if k >= 0 { SubtitleStyleEdits.apply(SubtitleStyleEdit.SetOpacityMark(k: k)) }
+                let style = (repo.uiState.value_ as? PlayerSettingsUiState)?.subtitleStyle
+                backgroundRead = style.map { Int(SubtitleBackgroundOpacity.shared.alpha(argb: $0.backgroundColor)) }
+            }
         }
         print("[SubtitleSizeRestore] \(outcome?.probeText ?? "-")")
     }
@@ -123,7 +137,8 @@ struct SubtitleSizeRestoreHook: ViewModifier {
             .onAppear { restore.runIfRequested() }
             .overlay(alignment: .topLeading) {
                 if SubtitleSizeRestore.request != nil {
-                    Text(verbatim: restore.outcome?.probeText ?? "restore=pending")
+                    Text(verbatim: (restore.outcome?.probeText ?? "restore=pending")
+                         + (restore.backgroundRead.map { " bga=\($0)" } ?? ""))
                         .font(.system(size: 8))
                         .opacity(0.011)
                         .allowsHitTesting(false)

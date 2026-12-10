@@ -76,4 +76,19 @@ final class FixtureSizeRestoreDecisionTests: XCTestCase {
         ]
         for f in bad { XCTAssertNotNil(FixtureSizeRestore.failure(f, sp: 18, slot: 1), "\(f)") }
     }
+
+    /// S5-fix F1: a leg that steps the background also restores it; only a mark can be put back.
+    func testTheBackgroundRestoreNeedsAMarkAndIsJudgedOnTheBgaField() {
+        for alpha in [0, 26, 51, 77, 102, 128, 153, 179, 204, 230, 255] {
+            XCTAssertEqual(FixtureSizeRestore.backgroundToRestore(probe: ["bga": String(alpha)]), alpha)
+        }
+        for probe in [["bga": "100"], ["bga": "x"], [:], ["bga": "256"]] as [[String: String]] {
+            XCTAssertNil(FixtureSizeRestore.backgroundToRestore(probe: probe), "\(probe)")
+        }
+        let ok = ["restore": "restored", "slot": "1", "sp": "18", "bga": "0"]
+        XCTAssertNil(FixtureSizeRestore.failure(ok, sp: 18, slot: 1, bga: 0))
+        XCTAssertNil(FixtureSizeRestore.failure(ok, sp: 18, slot: 1), "no background wanted: the field is not judged")
+        XCTAssertNotNil(FixtureSizeRestore.failure(ok, sp: 18, slot: 1, bga: 128))
+        XCTAssertNotNil(FixtureSizeRestore.failure(["restore": "restored", "slot": "1", "sp": "18"], sp: 18, slot: 1, bga: 0))
+    }
 }
