@@ -357,6 +357,28 @@ enum FixtureSizeRestore {
         }
     }
 
+    /// What `register` does with the probe it read (S5-fix review r2: the end-to-end read found the
+    /// `.style` refusal outside any pure test).
+    enum Registration: Equatable {
+        case accept(slot: Int, sp: Int, style: StyleSnapshot?)
+        case refuse(String)
+    }
+
+    /// Pure: `plan` decides the slot and size; a `.style` leg is refused unless the probe shows the
+    /// whole snapshot. A `.size` leg registers no snapshot.
+    static func registration(probe: [String: String], scope: Scope) -> Registration {
+        switch plan(probe: probe) {
+        case let .refuse(reason):
+            return .refuse("no size write: \(reason)")
+        case let .accept(slot, sp):
+            guard scope == .style else { return .accept(slot: slot, sp: sp, style: nil) }
+            guard let style = styleSnapshot(probe: probe) else {
+                return .refuse("no style write: the probe does not show the stored style to restore: \(probe)")
+            }
+            return .accept(slot: slot, sp: sp, style: style)
+        }
+    }
+
     /// Registers the teardown restore from the probe read before the leg's first write. S5 W4 r2
     /// P3-2 / stage review r2 P2: throws (the leg stops before any size press) unless `plan` accepts
     /// the slot, so no leg writes the size without a restore teardown can carry out. `read` is
@@ -372,19 +394,11 @@ enum FixtureSizeRestore {
             Thread.sleep(forTimeInterval: 0.5)
             probe = read()
         }
-        switch plan(probe: probe) {
+        switch registration(probe: probe, scope: scope) {
         case let .refuse(reason):
-            XCTFail("no size write: \(reason)", file: file, line: line)
+            XCTFail(reason, file: file, line: line)
             throw PlayerChrome.LegPreconditionFailed()
-        case let .accept(slot, sp):
-            var style: StyleSnapshot?
-            if scope == .style {
-                style = styleSnapshot(probe: probe)
-                if style == nil {
-                    XCTFail("no style write: the probe does not show the stored style to restore: \(probe)", file: file, line: line)
-                    throw PlayerChrome.LegPreconditionFailed()
-                }
-            }
+        case let .accept(slot, sp, style):
             print("[SizeRestore] registered slot=\(slot) sp=\(sp) style=\(style.map { "\($0.fields)" } ?? "-")")
             test.addTeardownBlock { restore(test, sp: sp, slot: slot, style: style, file: file, line: line) }
             return (slot, sp)
@@ -396,6 +410,15 @@ enum FixtureSizeRestore {
 /// `PlayerAudioSpeedUITests`, `NativePlayerParityUITests`, `PlayerTransportUITests`,
 /// `SubtitleDelayProbeTests`): open a tool disc's popover or an info pill's shelf on the mpv route.
 enum PlayerChrome {
+    /// The served `box-grey.mkv` for the subtitle Style legs, or a skip that says how to make it.
+    static func boxFixtureURL() throws -> String {
+        guard let url = ProcessInfo.processInfo.environment["PLAYER_SMOKE_BOX_URL"], !url.isEmpty else {
+            throw XCTSkip("PLAYER_SMOKE_BOX_URL not set (pass it as TEST_RUNNER_PLAYER_SMOKE_BOX_URL); "
+                + "build box-grey.mkv with scripts/dev/box-smoke-fixture.sh and serve iosApp/build/smoke")
+        }
+        return url
+    }
+
     static func probe(_ app: XCUIApplication, _ id: String) -> [String: String] {
         let el = app.descendants(matching: .any)[id]
         guard el.waitForExistence(timeout: 5) else { return [:] }

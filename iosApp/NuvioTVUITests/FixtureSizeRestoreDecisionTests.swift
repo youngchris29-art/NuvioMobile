@@ -130,4 +130,30 @@ final class FixtureSizeRestoreDecisionTests: XCTestCase {
         full["pin"] = "?"
         XCTAssertTrue(FixtureSizeRestore.waits(full, scope: .style), "the PIN state still decides")
     }
+
+    /// S5-fix review r2: what `register` does with its probe. A `.style` leg without the whole
+    /// snapshot writes nothing; a `.size` leg carries no snapshot; the plan's refusal comes first.
+    func testRegistrationRefusesAStyleLegWithoutTheWholeSnapshot() {
+        let base = ["slot": "1", "sp": "18", "pin": "0"]
+        var full = base
+        full.merge(["bg": "00000000", "tc": "FFFFFFFF", "bold": "0", "ol": "1"]) { $1 }
+        XCTAssertEqual(FixtureSizeRestore.registration(probe: full, scope: .style),
+                       .accept(slot: 1, sp: 18, style: .init(background: "00000000", textColor: "FFFFFFFF", bold: false, outline: true)))
+        XCTAssertEqual(FixtureSizeRestore.registration(probe: full, scope: .size), .accept(slot: 1, sp: 18, style: nil))
+        for missing in ["bg", "tc", "bold", "ol"] {
+            var p = full
+            p[missing] = "-"
+            guard case let .refuse(reason) = FixtureSizeRestore.registration(probe: p, scope: .style) else {
+                return XCTFail("a style leg without \(missing) was accepted")
+            }
+            XCTAssertTrue(reason.hasPrefix("no style write"), reason)
+            XCTAssertEqual(FixtureSizeRestore.registration(probe: p, scope: .size), .accept(slot: 1, sp: 18, style: nil))
+        }
+        var locked = full
+        locked["pin"] = "1"
+        guard case let .refuse(reason) = FixtureSizeRestore.registration(probe: locked, scope: .style) else {
+            return XCTFail("a PIN-protected slot was accepted")
+        }
+        XCTAssertTrue(reason.hasPrefix("no size write"), reason)
+    }
 }

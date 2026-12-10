@@ -407,7 +407,7 @@ final class SubtitleStyleUITests: XCTestCase {
     private func launchMpvBox(resumeSec: Double) throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["PLAYER_BAR_PROBE"] == "1", "PLAYER_BAR_PROBE not set")
-        guard let url = env["PLAYER_SMOKE_BOX_URL"], !url.isEmpty else { throw XCTSkip("PLAYER_SMOKE_BOX_URL not set") }
+        let url = try PlayerChrome.boxFixtureURL()
         let app = XCUIApplication()
         app.launchArguments += ["-debug.mpvSmokeURL", url, "-debug.mpvSmokeEngine", "mpv", "-player.nativeDolbyVision", "NO",
                                 "-player.bufferMB", "8", "-debug.mpvSmokeResumeSec", String(Int(resumeSec)),

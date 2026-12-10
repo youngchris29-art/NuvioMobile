@@ -210,12 +210,14 @@ private struct SubtitleAppearanceControls: View {
     #if DEBUG
     /// `row=` the list row's content width, `box=` the preview frame, `line=` the sample line as laid
     /// out, `one=` the same line unwrapped, `sp=` the stored size. One line ⇔ `line` height equals
-    /// `one` height.
+    /// `one` height. `bg= tc= bold= ol=` are the stored style fields the fixture restore puts back
+    /// (S5-fix review r2 P3: the wrong-slot leg checks none of them moved).
     private var previewProbe: some View {
         func size(_ s: CGSize) -> String { String(format: "%.1f,%.1f", s.width, s.height) }
         return Text(verbatim: "row=\(String(format: "%.1f", probeRowWidth)) box=\(size(probeBox)) "
                     + "line=\(size(probeLine)) one=\(size(probeOneLine)) sp=\(style.fontSizeSp) "
-                    + "slot=\(ActiveProfileProvider.shared.activeProfileId) pin=\(SubtitleSizeRestorePin.active)")
+                    + "slot=\(ActiveProfileProvider.shared.activeProfileId) pin=\(SubtitleSizeRestorePin.active) "
+                    + SubtitleStyleSnapshotText.fields(style))
             .font(.system(size: 8))
             .opacity(0.011)
             .allowsHitTesting(false)

@@ -155,31 +155,52 @@ final class SubtitleStyleSettingsUITests: XCTestCase {
     /// S5 W4 r1 P2-1: the restore refuses a slot that is not the entered profile's, writes nothing,
     /// and the helper fails on it. Stage review r1 P2-2: the teardown enters the requested slot's own
     /// tile, so the refusal is provoked by entering this leg's slot while asking for the next one.
+    /// S5-fix review r2 P3: the request carries a full style snapshot too (size, background, text
+    /// colour, bold, outline, each different from the entered profile's), and after a relaunch every
+    /// one of the entered profile's fields is unchanged. The leg registers a `.style` restore of its own
+    /// slot first, so a write that escapes the refusal is put back after the failure is reported.
     func testSizeRestoreRefusesASlotThatIsNotActive() throws {
         let app = launch()
         try openSubtitlesPane(app)
-        XCTAssertTrue(waitFor(timeout: 5) { Int(previewProbe(app)["sp"] ?? "") != nil && previewProbe(app)["slot"] != nil },
-                      "the preview probe has no stored size or slot")
+        XCTAssertTrue(waitFor(timeout: 5) {
+            Int(previewProbe(app)["sp"] ?? "") != nil && previewProbe(app)["slot"] != nil
+                && FixtureSizeRestore.styleSnapshot(probe: previewProbe(app)) != nil
+        }, "the preview probe has no stored size, slot or style: \(previewProbe(app))")
         let p = previewProbe(app)
         let slot = try XCTUnwrap(p["slot"].flatMap(Int.init), "no slot: \(p)")
         let start = try XCTUnwrap(p["sp"].flatMap(Int.init), "no size: \(p)")
+        let startStyle = try XCTUnwrap(FixtureSizeRestore.styleSnapshot(probe: p), "no style: \(p)")
+        _ = try FixtureSizeRestore.register(self, probe: { self.previewProbe(app) }, scope: .style)
         app.terminate()
         let other = slot + 1
         let other_sp = start == 40 ? 39 : start + 1
-        let fields = FixtureSizeRestore.run(self, sp: other_sp, slot: other, enter: slot)
-        print("[SizeRestore] refusal leg: entered slot \(slot), asked for slot \(other): \(fields)")
+        let otherStyle = FixtureSizeRestore.StyleSnapshot(
+            background: startStyle.background == "C0112233" ? "40332211" : "C0112233",
+            textColor: startStyle.textColor == "FF00FF00" ? "FFFF00FF" : "FF00FF00",
+            bold: !startStyle.bold, outline: !startStyle.outline)
+        let fields = FixtureSizeRestore.run(self, sp: other_sp, slot: other, enter: slot, style: otherStyle)
+        print("[SizeRestore] refusal leg: entered slot \(slot) (sp \(start) \(startStyle.fields)), asked for slot \(other) "
+              + "(sp \(other_sp) \(otherStyle.fields)): \(fields)")
         XCTAssertEqual(fields["restore"], "refused", "a restore for slot \(other) was not refused: \(fields)")
         XCTAssertEqual(fields["active"], String(slot))
         XCTAssertEqual(fields["wanted"], String(other))
+        XCTAssertNil(fields["bg"], "a refused restore reported a style write: \(fields)")
         // The helper's verdict on that outcome is a failure (checked on the fields; a second launch
         // here would enter the other slot's own tile, if there is one, and really restore it).
-        XCTAssertNotNil(FixtureSizeRestore.failure(fields, sp: other_sp, slot: other), "a refused restore must fail the helper")
-        // Nothing was written: the entered profile still has its size.
+        XCTAssertNotNil(FixtureSizeRestore.failure(fields, sp: other_sp, slot: other, style: otherStyle),
+                        "a refused restore must fail the helper")
+        // Nothing was written: the entered profile still has its size and every style field.
         let again = launch()
         try openSubtitlesPane(again)
-        XCTAssertTrue(waitFor(timeout: 5) { previewProbe(again)["sp"] != nil }, "the preview probe has no stored size")
-        XCTAssertEqual(previewProbe(again)["sp"], String(start), "a refused restore changed the stored size")
-        XCTAssertEqual(previewProbe(again)["slot"], String(slot))
+        XCTAssertTrue(waitFor(timeout: 5) { FixtureSizeRestore.styleSnapshot(probe: previewProbe(again)) != nil },
+                      "the preview probe has no stored style")
+        let after = previewProbe(again)
+        print("[SizeRestore] refusal leg after relaunch: \(after)")
+        XCTAssertEqual(after["sp"], String(start), "a refused restore changed the stored size")
+        XCTAssertEqual(after["slot"], String(slot))
+        for (key, want) in startStyle.fields.sorted(by: { $0.key < $1.key }) {
+            XCTAssertEqual(after[key], want, "a refused restore changed \(key) (asked for \(otherStyle.fields[key] ?? "-")): \(after)")
+        }
         again.terminate()
     }
 

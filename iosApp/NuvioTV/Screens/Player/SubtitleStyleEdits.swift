@@ -56,7 +56,8 @@ enum SubtitleStyleEdits {
 /// `ActiveProfileProvider.activeProfileId` is the slot every profile-scoped key resolves to. The size
 /// is written through `SubtitleStyleEdits.apply` (the active profile's own path, no new storage) only
 /// when that slot is the requested one and no profile transition is in flight; otherwise nothing is
-/// written. The result is on `debug_subtitleSizeRestoreProbe`. Never switches profile.
+/// written. The requested style snapshot goes through the same decision (`plan`): a refusal writes
+/// neither. The result is on `debug_subtitleSizeRestoreProbe`. Never switches profile.
 @MainActor
 final class SubtitleSizeRestore: ObservableObject {
     static let shared = SubtitleSizeRestore()
@@ -78,8 +79,10 @@ final class SubtitleSizeRestore: ObservableObject {
     }
 
     /// The request from this launch's arguments, or nil when there is none.
-    static var request: (sp: Int32, slot: Int)? {
-        let d = UserDefaults.standard
+    static var request: (sp: Int32, slot: Int)? { parseRequest(defaults: UserDefaults.standard) }
+
+    /// Pure over `d`: both `debug.subtitleSizeRestoreSp` and `debug.subtitleSizeRestoreSlot`, as numbers.
+    nonisolated static func parseRequest(defaults d: UserDefaults) -> (sp: Int32, slot: Int)? {
         guard let sp = d.string(forKey: "debug.subtitleSizeRestoreSp").flatMap({ Int32($0) }),
               let slot = d.string(forKey: "debug.subtitleSizeRestoreSlot").flatMap({ Int($0) }) else { return nil }
         return (sp, slot)
@@ -91,6 +94,24 @@ final class SubtitleSizeRestore: ObservableObject {
     /// optional; a leg's snapshot sends all four.
     static var styleRequest: SubtitleStyleRestoreRequest {
         SubtitleStyleRestoreRequest(defaults: UserDefaults.standard)
+    }
+
+    /// What one restore launch does. S5-fix review r2 P3: one decision for the size AND the style
+    /// snapshot, so a refusal writes neither.
+    enum Plan: Equatable {
+        /// Nothing is written; the outcome names why.
+        case refuse(Outcome)
+        /// Write the size, then the style snapshot when one was requested (nil: none).
+        case write(sp: Int32, style: SubtitleStyleRestoreRequest?)
+    }
+
+    /// Pure: the whole restore for this launch, decided before any write.
+    nonisolated static func plan(activeSlot: Int, transitioning: Bool, wantedSlot: Int, sp: Int32,
+                                 style: SubtitleStyleRestoreRequest) -> Plan {
+        if let refusal = decide(activeSlot: activeSlot, transitioning: transitioning, wantedSlot: wantedSlot) {
+            return .refuse(refusal)
+        }
+        return .write(sp: sp, style: style.isEmpty ? nil : style)
     }
 
     /// Pure: may the size be written now? Only on the requested slot, outside a profile transition.
@@ -111,16 +132,17 @@ final class SubtitleSizeRestore: ObservableObject {
         ran = true
         let active = Int(ActiveProfileProvider.shared.activeProfileId)
         let transitioning = (ActiveProfileProvider.shared.transition.value_ as? ProfileTransition)?.changing ?? false
-        if let refusal = Self.decide(activeSlot: active, transitioning: transitioning, wantedSlot: request.slot) {
+        switch Self.plan(activeSlot: active, transitioning: transitioning, wantedSlot: request.slot,
+                         sp: request.sp, style: Self.styleRequest) {
+        case let .refuse(refusal):
             outcome = refusal
-        } else {
+        case let .write(sp, styleRequest):
             let repo = PlayerSettingsRepository.shared
-            SubtitleStyleEdits.apply(SubtitleStyleEdit.SetSize(sp: request.sp))
+            SubtitleStyleEdits.apply(SubtitleStyleEdit.SetSize(sp: sp))
             let read = (repo.uiState.value_ as? PlayerSettingsUiState)?.subtitleStyle.fontSizeSp
-            outcome = read == request.sp ? .restored(slot: active, sp: Int(request.sp))
-                                          : .failed(slot: active, wanted: Int(request.sp), read: read.map(Int.init))
-            let styleRequest = Self.styleRequest
-            if !styleRequest.isEmpty {
+            outcome = read == sp ? .restored(slot: active, sp: Int(sp))
+                                 : .failed(slot: active, wanted: Int(sp), read: read.map(Int.init))
+            if let styleRequest {
                 // One write of the whole snapshot, on the same slot check as the size.
                 if let current = (repo.uiState.value_ as? PlayerSettingsUiState)?.subtitleStyle {
                     let next = styleRequest.applied(to: current)

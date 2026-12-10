@@ -1179,7 +1179,7 @@ class NativePlayerParityUITests: XCTestCase {
     func testNativeStyleSheetUpAndDownMoveOneRow() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["PLAYER_NATIVE_PROBE"] == "1", "PLAYER_NATIVE_PROBE not set")
-        let box = try requiredEnv("PLAYER_SMOKE_BOX_URL")
+        let box = try PlayerChrome.boxFixtureURL()
         let langs = ["-preferred_subtitle_language_1", "en", "-preferred_audio_language_1", "en"]
 
         // (1) Background dimmed.
@@ -1233,7 +1233,7 @@ class NativePlayerParityUITests: XCTestCase {
     func testNativeStyleSheetBackgroundLabelFitsInGerman() throws {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["PLAYER_NATIVE_PROBE"] == "1", "PLAYER_NATIVE_PROBE not set")
-        let box = try requiredEnv("PLAYER_SMOKE_BOX_URL")
+        let box = try PlayerChrome.boxFixtureURL()
         let app = try launchNative(url: box, extra: ["-preferred_subtitle_language_1", "en", "-preferred_audio_language_1", "en",
                                                      "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"])
         XCTAssertTrue(waitNative(app, timeout: 20) { ($0["subsel"]?.removingPercentEncoding ?? "").contains("BOX SRT") },

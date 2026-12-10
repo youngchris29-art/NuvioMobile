@@ -77,5 +77,50 @@ final class SubtitleSizeRestoreTests: XCTestCase {
         XCTAssertEqual(to.textColor, -1)
         XCTAssertEqual(SubtitleStyleSnapshotText.hex(-1), "FFFFFFFF")
     }
+    // S5-fix review r2 P3: the slot decision and the style write in one plan, so a refused restore
+    // writes neither the size nor any style field.
+
+    private let fullStyle = SubtitleStyleRestoreRequest(background: 0x8000_0000, textColor: 0xFFFF_FF00, bold: true, outline: false)
+
+    func testAWrongSlotPlansNoWriteEvenWithAFullStyleSnapshot() {
+        XCTAssertEqual(SubtitleSizeRestore.plan(activeSlot: 1, transitioning: false, wantedSlot: 2, sp: 24, style: fullStyle),
+                       .refuse(.refused(active: 1, wanted: 2)))
+        XCTAssertEqual(SubtitleSizeRestore.plan(activeSlot: 3, transitioning: true, wantedSlot: 1, sp: 24, style: fullStyle),
+                       .refuse(.refused(active: 3, wanted: 1)))
+    }
+
+    func testATransitionPlansNoWriteEvenWithAFullStyleSnapshot() {
+        XCTAssertEqual(SubtitleSizeRestore.plan(activeSlot: 1, transitioning: true, wantedSlot: 1, sp: 24, style: fullStyle),
+                       .refuse(.busy(active: 1)))
+    }
+
+    func testTheRequestedSlotPlansTheSizeAndTheWholeSnapshot() {
+        XCTAssertEqual(SubtitleSizeRestore.plan(activeSlot: 2, transitioning: false, wantedSlot: 2, sp: 24, style: fullStyle),
+                       .write(sp: 24, style: fullStyle))
+        let partial = SubtitleStyleRestoreRequest(bold: false)
+        XCTAssertEqual(SubtitleSizeRestore.plan(activeSlot: 2, transitioning: false, wantedSlot: 2, sp: 18, style: partial),
+                       .write(sp: 18, style: partial), "a partial snapshot is written as asked")
+    }
+
+    func testNoStyleArgumentsPlanTheSizeOnly() {
+        XCTAssertEqual(SubtitleSizeRestore.plan(activeSlot: 1, transitioning: false, wantedSlot: 1, sp: 18,
+                                                style: SubtitleStyleRestoreRequest()),
+                       .write(sp: 18, style: nil))
+    }
+
+    /// The size request needs both arguments; the style arguments alone never start a restore.
+    func testTheSizeRequestNeedsItsSlotAndSize() {
+        let d = UserDefaults(suiteName: "SubtitleSizeRestoreTests.\(UUID().uuidString)")!
+        XCTAssertNil(SubtitleSizeRestore.parseRequest(defaults: d))
+        d.set("1", forKey: SubtitleStyleRestoreRequest.boldKey)
+        XCTAssertNil(SubtitleSizeRestore.parseRequest(defaults: d), "style arguments alone")
+        d.set("24", forKey: "debug.subtitleSizeRestoreSp")
+        XCTAssertNil(SubtitleSizeRestore.parseRequest(defaults: d), "no slot")
+        d.set("x", forKey: "debug.subtitleSizeRestoreSlot")
+        XCTAssertNil(SubtitleSizeRestore.parseRequest(defaults: d), "a slot that is not a number")
+        d.set("2", forKey: "debug.subtitleSizeRestoreSlot")
+        XCTAssertEqual(SubtitleSizeRestore.parseRequest(defaults: d)?.sp, 24)
+        XCTAssertEqual(SubtitleSizeRestore.parseRequest(defaults: d)?.slot, 2)
+    }
 }
 #endif
