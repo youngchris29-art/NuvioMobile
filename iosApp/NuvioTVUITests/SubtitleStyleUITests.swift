@@ -389,6 +389,45 @@ final class SubtitleStyleUITests: XCTestCase {
         /// White glyph cores: white over grey is 2.0, so above 1.5; neither the outline nor a box reaches it.
         func whiteBounds(firstRow: Int) -> PixelBounds? { bounds(firstRow: firstRow) { $0 > 1.5 } }
 
+        /// S5-fix review r4: how much of the glyphs' edge is outlined. An edge pixel is a white glyph pixel
+        /// (ratio above 1.5) with a 4-neighbour that is not; it counts as outlined when a pixel within
+        /// `radius` device pixels (a square window) reads below `dark` (the black outline reads near 0,
+        /// a 50 % box 0.50, the grey video 1.00, so only an outline gets below 0.25). Scanned inside
+        /// `glyphs` grown by `radius`. Returns the edge count and the outlined count.
+        func outlineCoverage(glyphs: PixelBounds, radius: Int = 4, dark: Double = 0.25) -> (edges: Int, outlined: Int) {
+            let x0 = max(0, glyphs.minX - radius), x1 = min(width - 1, glyphs.maxX + radius)
+            let y0 = max(0, glyphs.minY - radius), y1 = min(height - 1, glyphs.maxY + radius)
+            let w = x1 - x0 + 1, h = y1 - y0 + 1
+            var r = [Double](repeating: 1, count: w * h)
+            for y in 0..<h {
+                let reference = rowReference(y0 + y)
+                for x in 0..<w { r[y * w + x] = ratio(x0 + x, y0 + y, reference: reference) }
+            }
+            // Prefix sums of the dark mask, so each window is four lookups.
+            var sum = [Int](repeating: 0, count: (w + 1) * (h + 1))
+            for y in 0..<h {
+                var row = 0
+                for x in 0..<w {
+                    row += r[y * w + x] < dark ? 1 : 0
+                    sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row
+                }
+            }
+            func darkIn(_ ax: Int, _ ay: Int, _ bx: Int, _ by: Int) -> Int {
+                let a = max(0, ax), b = max(0, ay), c = min(w - 1, bx), d = min(h - 1, by)
+                return sum[(d + 1) * (w + 1) + c + 1] - sum[b * (w + 1) + c + 1] - sum[(d + 1) * (w + 1) + a] + sum[b * (w + 1) + a]
+            }
+            var edges = 0, outlined = 0
+            for y in 1..<(h - 1) {
+                for x in 1..<(w - 1) where r[y * w + x] > 1.5 {
+                    let edge = r[y * w + x - 1] <= 1.5 || r[y * w + x + 1] <= 1.5 || r[(y - 1) * w + x] <= 1.5 || r[(y + 1) * w + x] <= 1.5
+                    guard edge else { continue }
+                    edges += 1
+                    if darkIn(x - radius, y - radius, x + radius, y + radius) > 0 { outlined += 1 }
+                }
+            }
+            return (edges, outlined)
+        }
+
         /// Mean ratio over a patch given in screen points (x range, y range).
         func meanRatio(xPt: ClosedRange<Double>, yPt: ClosedRange<Double>) -> Double {
             let x0 = max(0, Int((xPt.lowerBound * scale).rounded())), x1 = min(width - 1, Int((xPt.upperBound * scale).rounded()))
@@ -445,6 +484,17 @@ final class SubtitleStyleUITests: XCTestCase {
                                  "stored background alpha never reached \(expectedAlpha): \(styleText(app))", file: file, line: line)
     }
 
+    /// Presses the Style view's Outline toggle, as a user would, until the stored value is `on`.
+    private func setOutline(_ app: XCUIApplication, on: Bool, file: StaticString = #filePath, line: UInt = #line) throws {
+        let toggle = element(app, "player.panel.style.outline")
+        try PlayerChrome.require(PlayerChrome.focusWalk(app, to: toggle), "focus never reached Outline", file: file, line: line)
+        remote.press(.select)
+        try PlayerChrome.require(waitStyle(app) { $0["ol"] == (on ? "1" : "0") },
+                                 "stored outline never became \(on ? "on" : "off"): \(styleText(app))", file: file, line: line)
+        XCTAssertEqual(toggle.value as? String, on ? "On" : "Off", "the Outline toggle does not read \(on ? "On" : "Off")",
+                       file: file, line: line)
+    }
+
     /// F1 (spec S5-fix, revisions 3 and 4): with the outline on, a background draws ONE box behind the mpv
     /// caption, and the glyphs do not move. Fixture `box-grey.mkv` (flat grey video, back-to-back 4 s
     /// one-line cues for 10 min), resumed at 120 s with the explicitly picked "BOX SRT". Measured in
@@ -453,6 +503,9 @@ final class SubtitleStyleUITests: XCTestCase {
     /// taken with Background Off and kept; at each opacity a patch inside the box (6 to 18 pt above the
     /// ink top, where the 100 % box reaches 24 pt) must read the expected ratio, a patch 48 to 60 pt above
     /// the ink must stay 1.00, and the white-glyph bounds must equal the kept ones within 1 device pixel.
+    /// S5-fix review r4: the outline is measured as well (`PixelFrame.outlineCoverage`). At Background Off
+    /// and at 50 % the glyphs' edge is outlined; the Style view's own Outline toggle then turns it off
+    /// (the outline goes, the box patch and the glyph bounds stay) and on again (it comes back).
     ///
     /// S5-fix review r3: the leg never measures the profile's stored style. After registering the
     /// `.style` restore it seeds `KnownStyle.measuring` (white text, black 2-wide outline on, Bold off,
@@ -534,7 +587,12 @@ final class SubtitleStyleUITests: XCTestCase {
         let insideY = (inkTopPt - 18)...(inkTopPt - 6)
         let outsideY = (inkTopPt - 60)...(inkTopPt - 48)
 
-        func check(_ label: String, insideWant: Double, insideTol: Double) {
+        // Review r4: the outline is measured too (`outlineCoverage`): the fraction of the glyphs' edge
+        // pixels with a dark (< 0.25) pixel within 4 device pixels. Measured (gate-s5-fix-r4fix-1, 2x
+        // screenshot): on 6411/6411 = 1.000 at Background Off, 10 %, 50 % and 100 %; off 0/6422 at 50 % and
+        // 0/6431 at Off. Thresholds: on ≥ 0.95, off ≤ 0.05.
+        let outlineOnMin = 0.95, outlineOffMax = 0.05
+        func check(_ label: String, insideWant: Double, insideTol: Double, outline: Bool? = nil) {
             var frame = PixelFrame(XCUIScreen.main.screenshot())
             var whiteNow = frame?.whiteBounds(firstRow: firstRow)
             if whiteNow == nil {                       // a cue boundary: retry once after 1 s
@@ -546,7 +604,19 @@ final class SubtitleStyleUITests: XCTestCase {
             guard let frame else { return XCTFail("\(label): no screenshot pixels") }
             let inRatio = frame.meanRatio(xPt: insideX, yPt: insideY)
             let outRatio = frame.meanRatio(xPt: insideX, yPt: outsideY)
-            print("[BoxLeg] \(label) inside=\(inRatio) outside=\(outRatio) white=\(whiteNow.map(\.description) ?? "-")")
+            let coverage = frame.outlineCoverage(glyphs: whiteNow ?? white)
+            let outlined = coverage.edges == 0 ? 0 : Double(coverage.outlined) / Double(coverage.edges)
+            print("[BoxLeg] \(label) inside=\(inRatio) outside=\(outRatio) white=\(whiteNow.map(\.description) ?? "-") "
+                  + "outline=\(coverage.outlined)/\(coverage.edges) (\(String(format: "%.3f", outlined)))")
+            if outline == true {
+                XCTAssertGreaterThanOrEqual(outlined, outlineOnMin,
+                                            "\(label): outline on, but only \(coverage.outlined) of \(coverage.edges) glyph edge pixels "
+                                            + "(\(String(format: "%.3f", outlined))) have a dark outline pixel beside them; want ≥ \(outlineOnMin)")
+            } else if outline == false {
+                XCTAssertLessThanOrEqual(outlined, outlineOffMax,
+                                         "\(label): outline off, but \(coverage.outlined) of \(coverage.edges) glyph edge pixels "
+                                         + "(\(String(format: "%.3f", outlined))) still have a dark pixel beside them; want ≤ \(outlineOffMax)")
+            }
             if insideWant <= 0.08 {
                 XCTAssertLessThanOrEqual(inRatio, 0.08, "\(label): the inside patch is not black: \(inRatio)")
             } else {
@@ -560,7 +630,7 @@ final class SubtitleStyleUITests: XCTestCase {
             }
         }
 
-        check("off", insideWant: 1.0, insideTol: 0.06)
+        check("off", insideWant: 1.0, insideTol: 0.06, outline: true)
 
         try stepBackground(app, plus: true, presses: 1, expectedAlpha: 26)        // 10 %
         Thread.sleep(forTimeInterval: 1.0)
@@ -568,7 +638,15 @@ final class SubtitleStyleUITests: XCTestCase {
 
         try stepBackground(app, plus: true, presses: 4, expectedAlpha: 128)       // 50 %
         Thread.sleep(forTimeInterval: 1.0)
-        check("50pct", insideWant: 0.50, insideTol: 0.08)
+        check("50pct", insideWant: 0.50, insideTol: 0.08, outline: true)
+
+        // Review r4: Outline Off with the box drawn: the outline goes, the box and the glyphs stay; then back.
+        try setOutline(app, on: false)
+        Thread.sleep(forTimeInterval: 1.0)
+        check("50pct_outline_off", insideWant: 0.50, insideTol: 0.08, outline: false)
+        try setOutline(app, on: true)
+        Thread.sleep(forTimeInterval: 1.0)
+        check("50pct_outline_on_again", insideWant: 0.50, insideTol: 0.08, outline: true)
 
         try stepBackground(app, plus: true, presses: 5, expectedAlpha: 255)       // 100 %
         Thread.sleep(forTimeInterval: 1.0)
@@ -576,7 +654,15 @@ final class SubtitleStyleUITests: XCTestCase {
 
         try stepBackground(app, plus: false, presses: 10, expectedAlpha: 0)       // back to Off
         Thread.sleep(forTimeInterval: 1.0)
-        check("off_again", insideWant: 1.0, insideTol: 0.06)
+        check("off_again", insideWant: 1.0, insideTol: 0.06, outline: true)
+
+        // Review r4: the same with Background Off.
+        try setOutline(app, on: false)
+        Thread.sleep(forTimeInterval: 1.0)
+        check("off_outline_off", insideWant: 1.0, insideTol: 0.06, outline: false)
+        try setOutline(app, on: true)
+        Thread.sleep(forTimeInterval: 1.0)
+        check("off_outline_on_again", insideWant: 1.0, insideTol: 0.06, outline: true)
         XCTAssertEqual(Int(style(app)["sp"] ?? ""), 18, "the size moved during the leg: \(styleText(app))")
     }
 
