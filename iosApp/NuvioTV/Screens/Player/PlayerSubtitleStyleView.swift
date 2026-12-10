@@ -8,7 +8,7 @@ import SwiftUI
 // `SubtitleStyleEdits.apply`) and the view follows when the repository publishes.
 
 /// The Style view's decisions, pure so `PlayerSubtitleStyleViewTests` pins them: which rows are
-/// enabled, the status line, the mpv background hint, the row summary and where focus opens.
+/// enabled, the status line, the row summary and where focus opens.
 enum PlayerSubtitleStyleRules {
     /// The view's controls, top to bottom.
     enum Row: CaseIterable, Equatable {
@@ -91,16 +91,6 @@ enum PlayerSubtitleStyleRules {
     /// opened from the transport bar, so it reads "‹ Back". No engine yet counts as the popover.
     static func backLabel(engine: SubtitlePlayer?) -> String {
         engine == .apple ? "‹ " + String(localized: "Back") : String(localized: "‹ Subtitles")
-    }
-
-    /// Spec 2.4 / S5-D: mpv draws the background box only with the outline off
-    /// (`MPVSubtitleStyleProps.borderStyle`), so with the outline on and a visible background the view
-    /// says so. Never on Aether or the Apple player (both draw the box with the outline on), and not
-    /// while the background control is disabled.
-    static func showsBackgroundHint(engine: SubtitlePlayer, capability: SubtitleStyleCapability,
-                                    outlineEnabled: Bool, backgroundARGB: Int64) -> Bool {
-        engine == .mpv && capability.backgroundEnabled && outlineEnabled
-            && SubtitleBackgroundOpacity.shared.alpha(argb: backgroundARGB) > 0
     }
 
     /// Where the focus opens: Size "+" when Size is enabled, else the header's Back target (a picture
@@ -214,16 +204,6 @@ struct PlayerSubtitleStyleView: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("player.panel.style.status")
-            if let engine = model.styleEngine,
-               PlayerSubtitleStyleRules.showsBackgroundHint(engine: engine, capability: capability,
-                                                            outlineEnabled: style.outlineEnabled,
-                                                            backgroundARGB: style.backgroundColor) {
-                Text(String(localized: "On this player the background shows when Outline is off."))
-                    .font(Theme.Font.meta)
-                    .foregroundStyle(Theme.Palette.textSecondary)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("player.panel.style.hint")
-            }
         }
     }
 

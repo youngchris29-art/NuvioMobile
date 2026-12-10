@@ -3,8 +3,8 @@ import XCTest
 @testable import NuvioTV
 
 /// Spec S5 3.1 and 7: the in-player Style view's pure decisions (`PlayerSubtitleStyleRules`): which
-/// rows are enabled for each capability, the status line per engine and track kind, the mpv background
-/// hint, the default focus and the Subtitle Style row's summary. The capability itself comes from the
+/// rows are enabled for each capability, the status line per engine and track kind, the
+/// default focus and the Subtitle Style row's summary. The capability itself comes from the
 /// shared `SubtitleStyleCapabilityRule` (Kotlin tests pin it); these tests pin what the view does with it.
 @MainActor
 final class PlayerSubtitleStyleViewTests: XCTestCase {
@@ -208,37 +208,6 @@ final class PlayerSubtitleStyleViewTests: XCTestCase {
         XCTAssertEqual(Rules.status(cap, codec: "dvb_subtitle"), picture("DVB"))
         XCTAssertEqual(Rules.status(cap, codec: "dvbsub"), picture("DVB"))
         XCTAssertEqual(Rules.status(cap, codec: "xsub"), picture("XSUB"))
-    }
-
-    // MARK: - Background hint (mpv only)
-
-    /// Exhaustive: the hint shows only on mpv, with the background control enabled, the outline on
-    /// and a visible background.
-    func testBackgroundHintTruthTable() {
-        let alphas: [(Int64, Bool)] = [(0x0000_0000, false), (0x0100_0000, true), (0x8C00_0000, true), (0xFF00_0000, true)]
-        for player in players {
-            for backgroundEnabled in [false, true] {
-                for outline in [false, true] {
-                    for (argb, visible) in alphas {
-                        let cap = capability(background: backgroundEnabled)
-                        let expected = player == .mpv && backgroundEnabled && outline && visible
-                        XCTAssertEqual(
-                            Rules.showsBackgroundHint(engine: player, capability: cap, outlineEnabled: outline,
-                                                      backgroundARGB: argb),
-                            expected, "\(player) bg=\(backgroundEnabled) outline=\(outline) argb=\(String(argb, radix: 16))")
-                    }
-                }
-            }
-        }
-    }
-
-    /// The hint reads the alpha byte only: a coloured but transparent background shows none.
-    func testBackgroundHintIgnoresTheColourChannels() {
-        let cap = capability(background: true)
-        XCTAssertFalse(Rules.showsBackgroundHint(engine: .mpv, capability: cap, outlineEnabled: true,
-                                                 backgroundARGB: 0x00FF_FFFF))
-        XCTAssertTrue(Rules.showsBackgroundHint(engine: .mpv, capability: cap, outlineEnabled: true,
-                                                backgroundARGB: 0x1A00_0000))
     }
 
     // MARK: - Default focus

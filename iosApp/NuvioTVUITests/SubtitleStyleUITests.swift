@@ -254,7 +254,7 @@ final class SubtitleStyleUITests: XCTestCase {
         let status = element(app, "player.panel.style.status")
         XCTAssertEqual(status.label, "Changes show on the next subtitle line and are saved to this profile.")
         XCTAssertEqual(element(app, "player.panel.style.back").label, "‹ Subtitles", "decision AN: mpv keeps the Subtitles back label")
-        XCTAssertFalse(element(app, "player.panel.style.hint").exists, "the background hint shows with the background off")
+        XCTAssertFalse(element(app, "player.panel.style.hint").exists, "the background hint is gone")
 
         // G1: measured through the probe (laid-out frames, screen points).
         let s = style(app)
@@ -567,7 +567,7 @@ final class SubtitleStyleUITests: XCTestCase {
         let app = try launchAether(resume: 14)
         try openStyleView(app)
         XCTAssertEqual(element(app, "player.panel.style.status").label, "Changes show now and are saved to this profile.")
-        XCTAssertFalse(element(app, "player.panel.style.hint").exists, "the mpv background hint shows on Aether")
+        XCTAssertFalse(element(app, "player.panel.style.hint").exists, "the background hint is gone on Aether")
 
         // The sample line, during silence.
         XCTAssertTrue(waitStyle(app) { $0["req"] == "1" && $0["sample"] == "1" && $0["cues"] == "0" },

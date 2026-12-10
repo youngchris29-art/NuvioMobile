@@ -6026,36 +6026,36 @@
         }
       }
     },
-    "Adds a dark box behind subtitles to make them easier to read, from 10 to 100 percent opacity. Semi was 50 percent and Solid 100. On the mpv player the box shows only while Outline is off. Default: Off.": {
+    "Adds a dark box behind subtitles to make them easier to read, from 10 to 100 percent opacity. Semi was 50 percent and Solid 100. Default: Off.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fügt hinter Untertiteln ein dunkles Feld hinzu, damit sie leichter lesbar sind, mit 10 bis 100 Prozent Deckkraft. Halb war 50 Prozent und Fest 100. Im mpv-Player erscheint das Feld nur, solange Umriss aus ist. Standard: Aus."
+            "value": "Fügt hinter Untertiteln ein dunkles Feld hinzu, damit sie leichter lesbar sind, mit 10 bis 100 Prozent Deckkraft. Halb war 50 Prozent und Fest 100. Standard: Aus."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Añade un recuadro oscuro detrás de los subtítulos para que se lean mejor, con una opacidad del 10 al 100 por ciento. Semi era el 50 por ciento y Sólido el 100. En el reproductor mpv el recuadro solo aparece con Contorno desactivado. Por defecto: Desactivado."
+            "value": "Añade un recuadro oscuro detrás de los subtítulos para que se lean mejor, con una opacidad del 10 al 100 por ciento. Semi era el 50 por ciento y Sólido el 100. Por defecto: Desactivado."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ajoute un fond sombre derrière les sous-titres pour les rendre plus lisibles, avec une opacité de 10 à 100 pour cent. Légère valait 50 pour cent et Intense 100. Dans le lecteur mpv, le fond n'apparaît que lorsque Contour est désactivé. Par défaut : Désactivé."
+            "value": "Ajoute un fond sombre derrière les sous-titres pour les rendre plus lisibles, avec une opacité de 10 à 100 pour cent. Légère valait 50 pour cent et Intense 100. Par défaut : Désactivé."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aggiunge un riquadro scuro dietro i sottotitoli per renderli più leggibili, con un'opacità dal 10 al 100 per cento. Semi era il 50 per cento e Solido il 100. Nel player mpv il riquadro appare solo con Bordo disattivato. Predefinito: Disattivato."
+            "value": "Aggiunge un riquadro scuro dietro i sottotitoli per renderli più leggibili, con un'opacità dal 10 al 100 per cento. Semi era il 50 per cento e Solido il 100. Predefinito: Disattivato."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thêm một khung tối phía sau phụ đề để dễ đọc hơn, với độ đậm từ 10 đến 100 phần trăm. Bán phần trước đây là 50 phần trăm và Đặc là 100. Trên trình phát mpv, khung chỉ hiện khi Viền đang tắt. Mặc định: Tắt."
+            "value": "Thêm một khung tối phía sau phụ đề để dễ đọc hơn, với độ đậm từ 10 đến 100 phần trăm. Bán phần trước đây là 50 phần trăm và Đặc là 100. Mặc định: Tắt."
           }
         }
       }
@@ -33691,40 +33691,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Trên Trang chủ mới và trong bộ sưu tập, tiêu đề kế tiếp nằm ngay dưới các hàng thấp hơn. Mở lại ứng dụng sau khi thay đổi"
-          }
-        }
-      }
-    },
-    "On this player the background shows when Outline is off.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In diesem Player ist der Hintergrund sichtbar, wenn Kontur aus ist."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En este reproductor el fondo se ve cuando el contorno está desactivado."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sur ce lecteur, l'arrière-plan s'affiche quand le contour est désactivé."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Con questo player lo sfondo si vede quando il contorno è disattivato."
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Trên trình phát này, nền chỉ hiện khi tắt Viền."
           }
         }
       }
