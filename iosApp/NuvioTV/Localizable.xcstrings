@@ -6332,6 +6332,40 @@
         }
       }
     },
+    "Aether draws text subtitles in the style set in tvOS Settings › Accessibility › Subtitles and Captioning (font, size, colors, background and edge) instead of the Subtitles settings here. Picture subtitles are not affected. Off by default.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aether zeichnet Textuntertitel im Stil aus den tvOS-Einstellungen › Bedienungshilfen › Untertitel & erweiterte Untertitel (Schrift, Größe, Farben, Hintergrund und Rand) statt mit den Untertitel-Einstellungen hier. Bilduntertitel sind nicht betroffen. Standardmäßig aus."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aether dibuja los subtítulos de texto con el estilo de Ajustes de tvOS › Accesibilidad › Subtítulos y subtítulos opcionales (fuente, tamaño, colores, fondo y borde) en lugar de los ajustes de Subtítulos de aquí. Los subtítulos de imagen no cambian. Desactivado por defecto."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aether affiche les sous-titres texte dans le style défini dans Réglages de tvOS › Accessibilité › Sous-titres et sous-titrage (police, taille, couleurs, fond et contour) au lieu des réglages Sous-titres d'ici. Les sous-titres en image ne changent pas. Désactivé par défaut."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aether mostra i sottotitoli di testo con lo stile di Impostazioni di tvOS › Accessibilità › Sottotitoli e didascalie (font, dimensione, colori, sfondo e bordo) invece delle impostazioni Sottotitoli di questa schermata. I sottotitoli in immagine non cambiano. Disattivato per impostazione predefinita."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aether hiển thị phụ đề văn bản theo kiểu đặt trong Cài đặt tvOS › Trợ năng › Phụ đề & Chú thích (phông chữ, cỡ chữ, màu, nền và viền) thay cho cài đặt Phụ đề ở đây. Phụ đề dạng hình ảnh không bị ảnh hưởng. Mặc định tắt."
+          }
+        }
+      }
+    },
     "Alcohol & Drugs": {
       "localizations": {
         "de": {
@@ -7826,6 +7860,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Giao diện"
+          }
+        }
+      }
+    },
+    "Apple TV caption style": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple TV-Untertitelstil"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estilo de subtítulos del Apple TV"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Style de sous-titres de l'Apple TV"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stile dei sottotitoli di Apple TV"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kiểu phụ đề của Apple TV"
           }
         }
       }
@@ -53642,6 +53710,40 @@
         }
       }
     },
+    "These subtitles use the Apple TV caption style. To style them here, turn it off in Settings › Player.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Untertitel verwenden den Apple TV-Untertitelstil. Um sie hier zu gestalten, schalte ihn in Einstellungen › Player aus."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estos subtítulos usan el estilo de subtítulos del Apple TV. Para darles estilo aquí, desactívalo en Ajustes › Reproductor."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ces sous-titres utilisent le style de sous-titres de l'Apple TV. Pour les styliser ici, désactivez-le dans Réglages › Lecteur."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questi sottotitoli usano lo stile dei sottotitoli di Apple TV. Per modificarli qui, disattivalo in Impostazioni › Player."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phụ đề này dùng kiểu phụ đề của Apple TV. Để chỉnh kiểu ở đây, hãy tắt tùy chọn này trong Cài đặt › Trình phát."
+          }
+        }
+      }
+    },
     "This appears to be a private-network server, but Nuvio still cannot verify who controls it.": {
       "localizations": {
         "de": {
@@ -57340,6 +57442,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "Đã cập nhật %@"
+          }
+        }
+      }
+    },
+    "Use Apple TV caption style": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple TV-Untertitelstil verwenden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar el estilo de subtítulos del Apple TV"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utiliser le style de sous-titres de l'Apple TV"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa lo stile dei sottotitoli di Apple TV"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dùng kiểu phụ đề của Apple TV"
+          }
+        }
+      }
+    },
+    "Use Apple TV caption style is on in Settings › Player, so Aether's text subtitles take their look from tvOS Settings › Accessibility › Subtitles and Captioning. The rows below still style the other players.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "„Apple TV-Untertitelstil verwenden“ ist in Einstellungen › Player an, daher übernehmen die Textuntertitel von Aether ihr Aussehen aus den tvOS-Einstellungen › Bedienungshilfen › Untertitel & erweiterte Untertitel. Die Zeilen unten gelten weiter für die anderen Player."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«Usar el estilo de subtítulos del Apple TV» está activado en Ajustes › Reproductor, así que los subtítulos de texto de Aether toman su aspecto de Ajustes de tvOS › Accesibilidad › Subtítulos y subtítulos opcionales. Las filas de abajo siguen aplicándose a los demás reproductores."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "« Utiliser le style de sous-titres de l'Apple TV » est activé dans Réglages › Lecteur : les sous-titres texte d'Aether prennent donc l'apparence définie dans Réglages de tvOS › Accessibilité › Sous-titres et sous-titrage. Les lignes ci-dessous s'appliquent toujours aux autres lecteurs."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "«Usa lo stile dei sottotitoli di Apple TV» è attivo in Impostazioni › Player, quindi i sottotitoli di testo di Aether prendono l'aspetto da Impostazioni di tvOS › Accessibilità › Sottotitoli e didascalie. Le righe qui sotto valgono ancora per gli altri player."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "\"Dùng kiểu phụ đề của Apple TV\" đang bật trong Cài đặt › Trình phát, nên phụ đề văn bản của Aether lấy giao diện từ Cài đặt tvOS › Trợ năng › Phụ đề & Chú thích. Các hàng bên dưới vẫn áp dụng cho các trình phát khác."
           }
         }
       }

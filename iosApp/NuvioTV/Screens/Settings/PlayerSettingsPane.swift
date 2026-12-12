@@ -181,6 +181,11 @@ struct PlayerSettingsPane: View {
                     descriptionID: .playerAetherStyledSubsToMpv
                 )
                 SettingsToggleRow(
+                    title: String(localized: "Use Apple TV caption style"),
+                    isOn: Binding(get: { model.aetherSystemCaptionStyle }, set: { model.setAetherSystemCaptionStyle($0) }),
+                    descriptionID: .playerAetherSystemCaptionStyle
+                )
+                SettingsToggleRow(
                     title: String(localized: "Lossless surround (LPCM)"),
                     isOn: Binding(get: { model.aetherLosslessBridge }, set: { model.setAetherLosslessBridge($0) }),
                     descriptionID: .playerAetherLosslessBridge

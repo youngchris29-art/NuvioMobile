@@ -43,7 +43,10 @@ import SwiftUI
 //   cues only (a forced bitmap cue, or every cue of a forced track).
 // - Delay: `setDelay(sec)` with the panel's subtitle delay (same key and range as mpv). Positive shows
 //   later. Applied host-side: the cue at `sourceSec - delaySec` shows.
-// - Style: `setStyle(settings.subtitleStyle)` on every settings change (or `setStyleInput(_:)`).
+// - Style: `setStyle(settings.subtitleStyle)` on every settings change (or `setStyleInput(_:)`). With
+//   Settings › Player › "Use Apple TV caption style" on, also `setSystemStyle(SystemCaptionStyle.read())`
+//   at start, on `SystemCaptionStyle.changedNotification` and on becoming active; `setSystemStyle(nil)`
+//   goes back to the app's style. `setStyle` keeps whichever is set.
 // - Picture: `setPresentationSize(session.diagnostics.presentationSize)` when diagnostics change, and
 //   `setAspect(_:)` with the `PlayerAspectMode` in force (Fit in Phase 1; the Aspect pill is hidden on
 //   Aether), or `setAspect(_ aether: AetherAspect)` to mirror `session.aspect`. Only bitmap cues depend on
@@ -214,7 +217,19 @@ final class AetherSubtitleOverlayModel: ObservableObject {
         if changed { refresh() }
     }
 
-    func setStyle(_ state: SubtitleStyleState) { setStyleInput(AetherSubtitleStyle.input(from: state)) }
+    /// The app's subtitle settings changed. The Apple TV caption style, when set, stays in charge of the look.
+    func setStyle(_ state: SubtitleStyleState) {
+        var input = AetherSubtitleStyle.input(from: state)
+        input.system = styleInput.system
+        setStyleInput(input)
+    }
+
+    /// The Apple TV caption style ("Use Apple TV caption style" on), or nil for the app's style.
+    func setSystemStyle(_ system: SystemCaptionStyle?) {
+        var input = styleInput
+        input.system = system
+        setStyleInput(input)
+    }
 
     func setStyleInput(_ input: AetherSubtitleStyle.Input) {
         if input != styleInput { styleInput = input }
@@ -280,12 +295,13 @@ struct AetherSubtitleOverlay: View {
         GeometryReader { proxy in
             let insets = proxy.safeAreaInsets
             let container = CGRect(origin: .zero, size: proxy.size)
-            let style = AetherSubtitleStyle.resolve(model.styleInput, height: proxy.size.height,
-                                                    safeAreaBottom: insets.bottom)
             let video = AetherSubtitleLayout.videoRect(container: container,
                                                        presentationSize: model.presentationSize,
                                                        mode: model.aspectMode)
+            let style = AetherSubtitleStyle.resolve(model.styleInput, height: proxy.size.height,
+                                                    pictureHeight: video.height, safeAreaBottom: insets.bottom)
             let items = AetherSubtitleOverlayItems(cues: model.activeCues)
+            let textWidth = container.width - insets.leading - insets.trailing
             // Spec S5 3.1 (S5-I): the sample line, in the chosen style at the subtitle position, only
             // while nothing is on screen, so it never covers a real line or a picture cue.
             let sampleDrawn = AetherSampleLineRule.drawn(requested: model.sampleLineRequested,
@@ -304,12 +320,12 @@ struct AetherSubtitleOverlay: View {
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
                 }
-                textStack(items.top, style: style)
+                textStack(items.top, style: style, textWidth: textWidth)
                     .frame(width: container.width - insets.leading - insets.trailing)
                     .padding(.top, max(insets.top, style.bottomPadding))
                     .padding(.leading, insets.leading)
                     .frame(width: container.width, height: container.height, alignment: .top)
-                textStack(bottomLines, style: style, measured: true)
+                textStack(bottomLines, style: style, textWidth: textWidth, measured: true)
                     .frame(width: container.width - insets.leading - insets.trailing)
                     .padding(.bottom, style.bottomPadding)
                     .padding(.leading, insets.leading)
@@ -352,13 +368,14 @@ struct AetherSubtitleOverlay: View {
     #endif
 
     /// `measured`: the bottom block, whose laid-out frame the DEBUG Style probe reports (spec S5 G2).
+    /// `textWidth`: the width the block is laid out in, where the Apple TV style breaks its lines.
     @ViewBuilder
     private func textStack(_ lines: [AetherSubtitleOverlayItems.Line], style: AetherSubtitleStyle,
-                           measured: Bool = false) -> some View {
+                           textWidth: CGFloat = .infinity, measured: Bool = false) -> some View {
         if !lines.isEmpty {
             VStack(spacing: style.fontPoints * 0.12) {
                 ForEach(lines) { line in
-                    AetherSubtitleLine(text: line.text, style: style)
+                    AetherSubtitleLine(text: line.text, style: style, maxWidth: textWidth)
                 }
             }
             #if DEBUG
@@ -370,12 +387,24 @@ struct AetherSubtitleOverlay: View {
     }
 }
 
-/// One text cue: an outline ring of copies under the fill, then the optional background box.
+/// One text cue: an outline ring of copies under the fill, then the optional background box. On the
+/// Apple TV caption style (`style.system`) it is `AetherSystemSubtitleLine` instead.
 struct AetherSubtitleLine: View {
     let text: String
     let style: AetherSubtitleStyle
+    /// The width the cue may take; only the Apple TV style breaks lines itself, the app's style wraps.
+    var maxWidth: CGFloat = .infinity
 
     var body: some View {
+        if let look = style.system {
+            AetherSystemSubtitleLine(text: text, style: style, look: look, maxWidth: maxWidth)
+        } else {
+            appStyleBody
+        }
+    }
+
+    @ViewBuilder
+    private var appStyleBody: some View {
         let offsets = AetherSubtitleStyle.outlineOffsets(width: style.outlinePoints)
         ZStack {
             if !offsets.isEmpty {
@@ -404,6 +433,76 @@ struct AetherSubtitleLine: View {
         Text(verbatim: text)
             .font(.system(size: style.fontPoints, weight: style.bold ? .bold : .regular))
             .multilineTextAlignment(.center)
+    }
+}
+
+/// One text cue in the Apple TV caption style: every visual line on its own background box (a wrapped
+/// row too, `SystemLook.visualLines`), inside the optional rounded window.
+struct AetherSystemSubtitleLine: View {
+    let text: String
+    let style: AetherSubtitleStyle
+    let look: AetherSubtitleStyle.SystemLook
+    let maxWidth: CGFloat
+
+    var body: some View {
+        let font = AetherSubtitleStyle.SystemLook.ctFont(look.face, size: style.fontPoints)
+        let windowPadding = look.showsWindow ? style.fontPoints * 0.3 : 0
+        let boxPadding = style.showsBackground ? style.fontPoints * 0.12 : 0
+        let lines = AetherSubtitleStyle.SystemLook.visualLines(
+            text, font: font, maxWidth: maxWidth - 2 * (windowPadding + boxPadding + style.outlinePoints))
+        VStack(spacing: 0) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                AetherSystemSubtitleRow(text: line, style: style, look: look, font: Font(font))
+            }
+        }
+        .padding(.horizontal, windowPadding)
+        .padding(.vertical, look.showsWindow ? style.fontPoints * 0.1 : 0)
+        .background {
+            if look.showsWindow {
+                RoundedRectangle(cornerRadius: look.windowCornerRadius, style: .continuous)
+                    .fill(AetherSubtitleStyle.color(look.windowARGB))
+            }
+        }
+    }
+}
+
+/// One visual line in the Apple TV caption style: the edge (an outline ring or shadow copies) under the
+/// fill, the text opacity applied once to both, then the line's background box.
+struct AetherSystemSubtitleRow: View {
+    let text: String
+    let style: AetherSubtitleStyle
+    let look: AetherSubtitleStyle.SystemLook
+    let font: Font
+
+    var body: some View {
+        let offsets = AetherSubtitleStyle.outlineOffsets(width: style.outlinePoints)
+        ZStack {
+            ForEach(look.shadows.indices, id: \.self) { k in
+                let shadow = look.shadows[k]
+                glyphs.foregroundStyle(AetherSubtitleStyle.color(shadow.argb))
+                    .offset(x: shadow.x, y: shadow.y)
+                    .blur(radius: shadow.radius)
+            }
+            ForEach(offsets.indices, id: \.self) { k in
+                glyphs.foregroundStyle(style.opaqueOutlineColor).offset(offsets[k])
+            }
+            glyphs.foregroundStyle(style.opaqueTextColor)
+        }
+        .compositingGroup()
+        .opacity(style.textOpacity)
+        .padding(.horizontal, style.showsBackground ? style.fontPoints * 0.12 : 0)
+        .padding(.vertical, style.showsBackground ? style.fontPoints * 0.02 : 0)
+        .background {
+            if style.showsBackground { Rectangle().fill(style.backgroundColor) }
+        }
+    }
+
+    /// One line, never wrapped again: `visualLines` already broke it to the available width.
+    private var glyphs: some View {
+        Text(verbatim: text)
+            .font(font)
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
