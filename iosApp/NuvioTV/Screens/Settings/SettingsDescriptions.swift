@@ -161,6 +161,7 @@ enum SettingsDescriptionID: String, CaseIterable {
     case playerAetherDualLayerDV = "player.aetherDualLayerDV"
     case playerAetherStyledSubsToMpv = "player.aetherStyledSubsToMpv"
     case playerAetherLosslessBridge = "player.aetherLosslessBridge"
+    case playerAetherSystemCaptionStyle = "player.aetherSystemCaptionStyle"
     case playerStreamingBuffer = "player.streamingBuffer"
     case playerNetworkReadahead = "player.networkReadahead"
     case playerDiskCache = "player.diskCache"
@@ -394,6 +395,7 @@ enum SettingsDescriptions {
         case .playerAetherDualLayerDV: return LocalizedStringResource("Renders both layers of Dolby Vision Profile 7 FEL discs when the Apple TV can keep up. Off by default.")
         case .playerAetherStyledSubsToMpv: return LocalizedStringResource("Keeps files whose subtitles are styled ASS with embedded fonts on the mpv player, which draws them exactly as authored. On by default.")
         case .playerAetherLosslessBridge: return LocalizedStringResource("Sends TrueHD and DTS as lossless surround. Off sends Dolby Digital Plus 5.1 instead, for soundbars. On by default.")
+        case .playerAetherSystemCaptionStyle: return LocalizedStringResource("Aether draws text subtitles in the style set in tvOS Settings › Accessibility › Subtitles and Captioning (font, size, colors, background and edge) instead of the Subtitles settings here. Picture subtitles are not affected. Off by default.")
         case .playerStreamingBuffer: return LocalizedStringResource("Sets how much memory the player may use to store video ahead of time. A larger buffer helps on a shaky connection. Default: Default.")
         case .playerNetworkReadahead: return LocalizedStringResource("Sets how many seconds of video the player downloads ahead of what you are watching. More seconds help on a slow connection. Default: Default.")
         case .playerDiskCache: return LocalizedStringResource("Lets Aether save more of the video ahead of you on this Apple TV's storage, beyond its small built-in buffer, so large files keep playing through slow patches in the connection. Maximum uses up to a quarter of the free space. The extra video is cleared shortly after playback stops. Videos Aether decodes in software buffer in memory instead, up to a small fixed limit. Aether engine only. This Apple TV only. Default: Off.")
