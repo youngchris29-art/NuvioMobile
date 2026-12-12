@@ -278,11 +278,15 @@ final class AetherTVPlayerViewController: UIViewController {
         playerSettings = PlayerSettingsRepository.shared.uiState.value_ as? PlayerSettingsUiState
 
         if let session {
+            var style = playerSettings.map { AetherSubtitleStyle.input(from: $0.subtitleStyle) } ?? .default
+            // Settings › Player › "Use Apple TV caption style" (off by default): the Apple TV's caption
+            // style replaces the app's for text subtitles (`refreshSystemCaptionStyle` follows changes).
+            style.system = Self.systemCaptionStyleIfOn()
             let overlay = AetherSubtitleOverlayModel(
                 clock: session.clock,
                 cues: session.$cues.eraseToAnyPublisher(),
                 activeTrackID: session.$activeSubtitleID.eraseToAnyPublisher(),
-                style: playerSettings.map { AetherSubtitleStyle.input(from: $0.subtitleStyle) } ?? .default,
+                style: style,
                 aspectMode: .fit)
             subtitleOverlay = overlay
             #if DEBUG
@@ -1574,6 +1578,24 @@ extension AetherTVPlayerViewController: AetherReturnHost {
                 self?.appBecameActive()
             }
         })
+        // The Apple TV's caption style changed (Settings › Accessibility › Subtitles and Captioning).
+        lifecycleObservers.append(center.addObserver(forName: SystemCaptionStyle.changedNotification,
+                                                     object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refreshSystemCaptionStyle() }
+        })
+    }
+
+    /// The Apple TV caption style while "Use Apple TV caption style" is on, else nil (the app's style).
+    static func systemCaptionStyleIfOn() -> SystemCaptionStyle? {
+        AetherTuning.usesSystemCaptionStyle() ? SystemCaptionStyle.read() : nil
+    }
+
+    /// Re-reads the setting and the Apple TV caption style; the overlay redraws only on a change, and the
+    /// in-player Style view says when the Apple TV style is in charge.
+    func refreshSystemCaptionStyle() {
+        let system = Self.systemCaptionStyleIfOn()
+        subtitleOverlay?.setSystemStyle(system)
+        state.panelModel?.styleSetByAppleTV = system != nil
     }
 
     func removeLifecycleObservers() {
@@ -1589,6 +1611,8 @@ extension AetherTVPlayerViewController: AetherReturnHost {
 
     private func appBecameActive() {
         guard !teardownDone, !handedOff else { return }
+        // A caption style change made while the app was in the background may come without its notification.
+        refreshSystemCaptionStyle()
         returnRunner?.becameActive()
     }
 

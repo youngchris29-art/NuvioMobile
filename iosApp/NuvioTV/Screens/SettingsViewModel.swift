@@ -599,6 +599,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var aetherStyledSubsToMpv: Bool = AetherTuning.keepStyledSubsOnMpv()
     /// Send TrueHD and DTS as lossless LPCM. On by default; Off sends Dolby Digital Plus 5.1.
     @Published var aetherLosslessBridge: Bool = AetherTuning.isLosslessBridgeEnabled()
+    @Published var aetherSystemCaptionStyle: Bool = AetherTuning.usesSystemCaptionStyle()
     /// Aether disk cache (GitHub #29). Device-wide: not profile-scoped, not synced. Applies to the next playback.
     @Published var diskCacheChoice: AetherDiskCacheChoice = AetherTuning.diskCacheChoice()
     /// Free bytes on the tmp volume at the last refresh; nil until the first one returns.
@@ -730,6 +731,11 @@ final class SettingsViewModel: ObservableObject {
     func setAetherLosslessBridge(_ value: Bool) {
         aetherLosslessBridge = value
         UserDefaults.standard.set(value, forKey: PlayerTuning.aetherLosslessBridgeKey)
+    }
+
+    func setAetherSystemCaptionStyle(_ value: Bool) {
+        aetherSystemCaptionStyle = value
+        UserDefaults.standard.set(value, forKey: PlayerTuning.aetherSystemCaptionStyleKey)
     }
 
     // MARK: - TMDB

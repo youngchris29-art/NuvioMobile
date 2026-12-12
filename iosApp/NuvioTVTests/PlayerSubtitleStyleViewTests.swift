@@ -147,6 +147,59 @@ final class PlayerSubtitleStyleViewTests: XCTestCase {
         }
     }
 
+    // MARK: - "Use Apple TV caption style" on (Aether)
+
+    /// While the Apple TV's caption style draws Aether's text subtitles, every row is off (a press would
+    /// change nothing on screen), the focus opens on Back and the status line says where the style comes from.
+    func testAppleTVCaptionStyleDisablesEveryRowAndSaysSo() {
+        for kind in [SubtitleTrackKind.text, .ass, .off, .unknown] {
+            let cap = capability(.aether, kind, assSize: true)
+            for control in allControls {
+                XCTAssertEqual(Rules.controlEnabled(control, cap, backgroundOutcome: nil, styleSetByAppleTV: true),
+                               control == .back, "\(kind) \(control)")
+            }
+            XCTAssertEqual(Rules.defaultFocus(cap, styleSetByAppleTV: true), .back, "\(kind)")
+            if cap.status != .picture {
+                XCTAssertEqual(Rules.status(cap, codec: "subrip", styleSetByAppleTV: true), Rules.setByAppleTVStatus,
+                               "\(kind)")
+            }
+        }
+        XCTAssertTrue(Rules.setByAppleTVStatus.contains("Apple TV"))
+    }
+
+    /// A picture track keeps its own line: it is drawn as authored whichever style is in charge.
+    func testAppleTVCaptionStyleKeepsThePictureLine() {
+        let cap = capability(.aether, .image)
+        XCTAssertEqual(Rules.status(cap, codec: "hdmv_pgs_subtitle", styleSetByAppleTV: true), picture("PGS"))
+    }
+
+    /// Off (the default) changes nothing: the same answers as without the flag.
+    func testAppleTVCaptionStyleOffChangesNothing() {
+        for player in players {
+            for kind in kinds {
+                let cap = capability(player, kind)
+                for control in allControls {
+                    XCTAssertEqual(Rules.controlEnabled(control, cap, backgroundOutcome: nil, styleSetByAppleTV: false),
+                                   Rules.controlEnabled(control, cap, backgroundOutcome: nil), "\(player) \(kind) \(control)")
+                }
+                XCTAssertEqual(Rules.defaultFocus(cap, styleSetByAppleTV: false), Rules.defaultFocus(cap))
+                XCTAssertEqual(Rules.status(cap, codec: "subrip", styleSetByAppleTV: false), Rules.status(cap, codec: "subrip"))
+            }
+        }
+        let style = SubtitleStyleState.companion.DEFAULT
+        XCTAssertEqual(Rules.summary(style, styleSetByAppleTV: false), Rules.summary(style))
+        XCTAssertEqual(Rules.summary(style, styleSetByAppleTV: true), "Apple TV caption style")
+    }
+
+    func testAppleTVCaptionStyleSettingIsOffByDefault() {
+        let defaults = UserDefaults(suiteName: "SystemCaptionStyleSetting")!
+        defaults.removePersistentDomain(forName: "SystemCaptionStyleSetting")
+        XCTAssertFalse(AetherTuning.usesSystemCaptionStyle(defaults: defaults))
+        defaults.set(true, forKey: PlayerTuning.aetherSystemCaptionStyleKey)
+        XCTAssertTrue(AetherTuning.usesSystemCaptionStyle(defaults: defaults))
+        defaults.removePersistentDomain(forName: "SystemCaptionStyleSetting")
+    }
+
     // MARK: - Background decided by the Apple TV's caption style (S5-fix F2)
 
     private let outcomes: [AppleCaptionBackgroundRule.Outcome?] = [nil, .app, .system]
