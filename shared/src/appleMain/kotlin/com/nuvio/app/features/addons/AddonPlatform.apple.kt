@@ -81,6 +81,7 @@ private val addonHttpClient = HttpClient(Darwin) {
         connectTimeoutMillis = 60_000
         socketTimeoutMillis = 60_000
     }
+    defaultNuvioUserAgent()
     expectSuccess = false
 }
 
