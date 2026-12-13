@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watching.application
 
+import com.nuvio.app.core.media.isEpisodicType
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.features.cloud.CloudLibraryContentType
@@ -164,7 +165,7 @@ object WatchingActions {
         meta: MetaDetails,
         todayIsoDate: String = CurrentDateProvider.todayIsoDate(),
     ) {
-        if (!meta.type.isSeriesLikeType()) return
+        if (!meta.type.isEpisodicType(includeAnime = false)) return
 
         WatchedRepository.reconcileSeriesWatchedState(
             meta = meta,
@@ -286,7 +287,7 @@ fun continueWatchingMarkWatchedPlan(entry: WatchProgressEntry, nowEpochMs: Long)
         item = watchedItemFromProgress(entry, markedAtEpochMs = nowEpochMs),
         // An Up Next card has no progress row to clear.
         clearProgress = !entry.isContinueWatchingNextUp,
-        reconcileSeries = entry.isEpisode && entry.parentMetaType.isSeriesLikeType(),
+        reconcileSeries = entry.isEpisode && entry.parentMetaType.isEpisodicType(includeAnime = false),
     )
 
 /**
@@ -310,8 +311,11 @@ fun canMarkWatched(entry: WatchProgressEntry, nowEpochMs: Long, releaseAtEpochMs
     return true
 }
 
-private fun String.isSeriesLikeType(): Boolean =
-    trim().lowercase() in setOf("series", "show", "tv", "tvshow")
+// Fork: watched marks keep `anime` out for now (upstream `f3d46f86fc` puts it in everywhere). An
+// `anime` title can be a film, absolute-numbered episodes never count as a main season, and the
+// tvOS hold menu mirrors this list (`TitleHoldMenuPolicy.isSeries`); anime as a series for watched
+// marks needs those three solved together (batch upstream-ports-2026-12-13, Stage 2).
+private fun String.isSeriesLikeType(): Boolean = isEpisodicType(includeAnime = false)
 
 /** The types the tracker adapters treat as a film (`TraktWatchedSyncAdapter`, `MdbListMutationTarget`). */
 private fun String.isMovieLikeType(): Boolean =
