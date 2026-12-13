@@ -71,9 +71,6 @@ abstract class GenerateSharedRuntimeConfigsTask : DefaultTask() {
     abstract val imdbRatingsBaseUrl: Property<String>
 
     @get:Input
-    abstract val imdbTapframeBaseUrl: Property<String>
-
-    @get:Input
     abstract val tmdbApiKey: Property<String>
 
     @TaskAction
@@ -214,7 +211,6 @@ abstract class GenerateSharedRuntimeConfigsTask : DefaultTask() {
                 |
                 |object ImdbEpisodeRatingsConfig {
                 |    const val IMDB_RATINGS_API_BASE_URL = "${imdbRatingsBaseUrl.get()}"
-                |    const val IMDB_TAPFRAME_API_BASE_URL = "${imdbTapframeBaseUrl.get()}"
                 |}
                 """.trimMargin()
             )
@@ -309,7 +305,6 @@ val generateSharedRuntimeConfigs = tasks.register<GenerateSharedRuntimeConfigsTa
     premiumizeClientId.set(sharedRuntimeConfigValue("PREMIUMIZE_CLIENT_ID"))
     introDbUrl.set(sharedRuntimeConfigValue("INTRODB_API_URL"))
     imdbRatingsBaseUrl.set(sharedRuntimeConfigValue("IMDB_RATINGS_API_BASE_URL"))
-    imdbTapframeBaseUrl.set(sharedRuntimeConfigValue("IMDB_TAPFRAME_API_BASE_URL"))
     tmdbApiKey.set(sharedRuntimeConfigValue("TMDB_API_KEY"))
 }
 

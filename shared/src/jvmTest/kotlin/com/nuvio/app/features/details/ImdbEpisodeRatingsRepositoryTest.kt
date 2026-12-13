@@ -8,7 +8,6 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class ImdbEpisodeRatingsRepositoryTest {
-    private val imdbCalls = mutableListOf<String>()
     private val tmdbLookups = mutableListOf<String>()
     private val seriesGraphCalls = mutableListOf<Int>()
 
@@ -23,40 +22,27 @@ class ImdbEpisodeRatingsRepositoryTest {
     private suspend fun fetch(
         imdbId: String?,
         tmdbId: Int? = null,
-        imdbKeyed: List<SeriesGraphSeasonRatingsDto>,
         seriesGraph: List<SeriesGraphSeasonRatingsDto> = emptyList(),
         resolvedTmdbId: String? = null,
     ) = ImdbEpisodeRatingsRepository.fetchEpisodeRatings(
         imdbId = imdbId,
         tmdbId = tmdbId,
-        imdbKeyed = { id -> imdbCalls += id; imdbKeyed },
         tmdbKeyed = { id -> seriesGraphCalls += id; seriesGraph },
         resolveTmdbId = { id -> tmdbLookups += id; resolvedTmdbId },
     )
 
     @Test
-    fun configuredImdbKeyedServiceIsUsedFirstWithoutATmdbLookup() = runTest {
-        val ratings = fetch(imdbId = "tt0903747", imdbKeyed = payload(9.5), seriesGraph = payload(1.0), resolvedTmdbId = "1396")
-
-        assertEquals(mapOf((1 to 1) to 9.5), ratings)
-        assertEquals(listOf("tt0903747"), imdbCalls)
-        assertTrue(tmdbLookups.isEmpty())
-        assertTrue(seriesGraphCalls.isEmpty())
-    }
-
-    @Test
-    fun imdbIdOnlyWithoutThePrivateServiceResolvesTheTmdbIdForSeriesGraph() = runTest {
-        val ratings = fetch(imdbId = "tt0903747", imdbKeyed = emptyList(), seriesGraph = payload(8.7), resolvedTmdbId = "1396")
+    fun anImdbIdResolvesTheTmdbIdForSeriesGraph() = runTest {
+        val ratings = fetch(imdbId = "tt0903747", seriesGraph = payload(8.7), resolvedTmdbId = "1396")
 
         assertEquals(mapOf((1 to 1) to 8.7), ratings)
-        assertEquals(listOf("tt0903747"), imdbCalls)
         assertEquals(listOf("tt0903747"), tmdbLookups)
         assertEquals(listOf(1396), seriesGraphCalls)
     }
 
     @Test
     fun anUnresolvableTmdbIdGivesAnEmptyResultWithoutCallingSeriesGraph() = runTest {
-        val ratings = fetch(imdbId = "tt0903747", imdbKeyed = emptyList(), seriesGraph = payload(8.7), resolvedTmdbId = null)
+        val ratings = fetch(imdbId = "tt0903747", seriesGraph = payload(8.7), resolvedTmdbId = null)
 
         assertTrue(ratings.isEmpty())
         assertEquals(listOf("tt0903747"), tmdbLookups)
@@ -68,7 +54,6 @@ class ImdbEpisodeRatingsRepositoryTest {
         val ratings = ImdbEpisodeRatingsRepository.fetchEpisodeRatings(
             imdbId = "tt0903747",
             tmdbId = null,
-            imdbKeyed = { emptyList() },
             tmdbKeyed = { id -> seriesGraphCalls += id; payload(8.7) },
             resolveTmdbId = { error("TMDB find failed") },
         )
@@ -79,10 +64,9 @@ class ImdbEpisodeRatingsRepositoryTest {
 
     @Test
     fun aKnownTmdbIdSkipsTheLookup() = runTest {
-        val ratings = fetch(imdbId = null, tmdbId = 1396, imdbKeyed = emptyList(), seriesGraph = payload(8.7))
+        val ratings = fetch(imdbId = null, tmdbId = 1396, seriesGraph = payload(8.7))
 
         assertEquals(mapOf((1 to 1) to 8.7), ratings)
-        assertTrue(imdbCalls.isEmpty())
         assertTrue(tmdbLookups.isEmpty())
         assertEquals(listOf(1396), seriesGraphCalls)
     }
@@ -92,14 +76,12 @@ class ImdbEpisodeRatingsRepositoryTest {
         val ratings = ImdbEpisodeRatingsRepository.fetchEpisodeRatings(
             imdbId = "tt0903747",
             tmdbId = null,
-            imdbKeyed = { id -> imdbCalls += id; emptyList() },
             tmdbKeyed = { id -> seriesGraphCalls += id; payload(8.7) },
             resolveTmdbId = { id -> tmdbLookups += id; "1396" },
             canUseSeriesGraph = false,
         )
 
         assertTrue(ratings.isEmpty())
-        assertEquals(listOf("tt0903747"), imdbCalls)
         assertTrue(tmdbLookups.isEmpty())
         assertTrue(seriesGraphCalls.isEmpty())
     }
@@ -110,8 +92,7 @@ class ImdbEpisodeRatingsRepositoryTest {
             ImdbEpisodeRatingsRepository.fetchEpisodeRatings(
                 imdbId = "tt0903747",
                 tmdbId = null,
-                imdbKeyed = { emptyList() },
-                tmdbKeyed = { id -> seriesGraphCalls += id; payload(8.7) },
+                    tmdbKeyed = { id -> seriesGraphCalls += id; payload(8.7) },
                 resolveTmdbId = { throw CancellationException("cancelled") },
             )
         }
