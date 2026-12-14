@@ -187,6 +187,13 @@ object IdentityGate {
             token == AccountToken(model.latestAccount, IdentityRuntime.authSerial())
     }
 
+    /** 9f round 2 #1: the account half of holdsForSelection, with no window or recovery terms. Is [token]
+     *  the current account and auth serial? A PIN prompt for any other token is stale and is dismissed.
+     *  A transition window on the same account (such as the pad's own select) does not dismiss it. */
+    fun isCurrentAccountToken(token: AccountToken?): Boolean = token != null && IdentityLocks.withCommit {
+        token == AccountToken(IdentityRuntime.snapshot().latestAccount, IdentityRuntime.authSerial())
+    }
+
     fun currentEpoch(): IdentityEpoch = IdentityRuntime.snapshot().epoch
 
     /** Null token → Reject(WritesClosed). */

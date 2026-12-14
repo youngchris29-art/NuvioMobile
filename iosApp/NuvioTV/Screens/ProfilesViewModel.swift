@@ -166,22 +166,35 @@ final class ProfilesViewModel: ObservableObject {
         return true
     }
 
-    /// FEAT-65: the profile to enter without the picker at cold launch, or nil to show the picker.
+    /// FEAT-65 / 9f: what cold launch does with the remembered profile.
+    enum RememberedStartup {
+        /// No PIN: enter it without the picker.
+        case enter(DisplayedProfile)
+        /// PIN-locked: show the picker with its PIN pad up; entered only after a verified PIN.
+        case unlock(DisplayedProfile)
+    }
+
+    /// FEAT-65: the remembered profile at cold launch, or nil to show the plain picker.
     /// Reads the repository's state SYNCHRONOUSLY (call `start()` first so a guest's cached
     /// payload is loaded; a real account's cache is keyed to its user by `AuthViewModel`'s
     /// `ensureLoaded` before the gate turns `.main`). The rule is `ProfileAutoEnter.decision`.
     /// Review r6: the remembered row and its token come from ONE snapshot (a DisplayedProfile).
-    func rememberedStartupProfile(alreadyFiredThisLaunch: Bool) -> DisplayedProfile? {
+    func rememberedStartup(alreadyFiredThisLaunch: Bool) -> RememberedStartup? {
         guard let state = ProfileRepository.shared.state.value_ as? ProfileState else { return nil }
         let enabled = ProfileAutoEnter.debugEnabledOverride() ?? state.rememberLastProfileEnabled
         let row = state.displayedRow(slot: ProfileRepository.shared.activeProfileId)
         let active = row?.profile
-        guard ProfileAutoEnter.decision(enabled: enabled,
-                                        everSelected: state.hasEverSelectedProfile,
-                                        activeProfileExists: active != nil,
-                                        pinEnabled: active?.pinEnabled ?? false,
-                                        alreadyFiredThisLaunch: alreadyFiredThisLaunch) else { return nil }
-        return row
+        let outcome = ProfileAutoEnter.decision(enabled: enabled,
+                                                everSelected: state.hasEverSelectedProfile,
+                                                activeProfileExists: active != nil,
+                                                pinEnabled: active?.pinEnabled ?? false,
+                                                alreadyFiredThisLaunch: alreadyFiredThisLaunch)
+        guard let row else { return nil }
+        switch outcome {
+        case .none: return nil
+        case .enter: return .enter(row)
+        case .unlock: return .unlock(row)
+        }
     }
 
     func createProfile(

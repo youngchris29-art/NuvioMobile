@@ -38,6 +38,9 @@ struct ContentView: View {
     /// FEAT-65's once-per-process latch (8.2). Process-wide in effect: `ContentView` is the root and
     /// its `@State` lives for the process (the `.id()` rebuild below sits under it).
     @State private var autoEnterLatch = ProfileAutoEnterLatch()
+    /// 9f: the remembered PIN-locked profile whose pad the picker opens at cold launch. Owned here,
+    /// above the `.id(...)` rebuild boundary, so a theme rebuild re-presents the pad (best-effort).
+    @State private var startupUnlock = StartupUnlock()
     #if DEBUG
     /// `-debug.signOutAfterSec <s>` (W2 UI leg): one sign-out that many seconds after `entered`.
     @State private var debugSignOutConsumed = false
@@ -128,7 +131,19 @@ struct ContentView: View {
         autoEnterLatch.apply(.autoEnterRan)
         // Idempotent (the picker's own `onAppear` calls it too).
         profiles.start()
-        guard let row = profiles.rememberedStartupProfile(alreadyFiredThisLaunch: consumed) else { return }
+        switch profiles.rememberedStartup(alreadyFiredThisLaunch: consumed) {
+        case nil:
+            return
+        case .unlock(let row):
+            // 9f: a PIN-locked remembered profile is never entered here; the picker opens its PIN pad.
+            print("[ProfileSelect] remembered profile \(row.profile.profileIndex) is locked: PIN pad")
+            startupUnlock.apply(.decided(row))
+        case .enter(let row):
+            autoEnter(row)
+        }
+    }
+
+    private func autoEnter(_ row: DisplayedProfile) {
         print("[ProfileSelect] auto-enter profile \(row.profile.profileIndex)")
         // Scope identity W2 (8.0.3): the same sequence as a picker tap; entered only once the
         // barrier opened on this profile.
@@ -141,6 +156,7 @@ struct ContentView: View {
     /// mounted, or MainTabView mounts under the boot-time theme and the async watcher delivery
     /// remounts the whole shell ~70ms later (see AppThemeModel.reseedNow).
     private func enterProfile(_ final: IdentityState) {
+        startupUnlock.apply(.entered)
         appTheme.reseedNow()
         enteredIdentity = final
         identity.isEntered = true
@@ -218,7 +234,8 @@ struct ContentView: View {
                     .onDisappear { identity.surfaceDisappeared(.shell) }
                 } else {
                     // Scope identity W2: entered only from `selectAndEnter` (see `enterProfile`).
-                    ProfileSelectionView(model: profiles, onSelected: { final in enterProfile(final) })
+                    ProfileSelectionView(model: profiles, startupUnlock: $startupUnlock,
+                                         onSelected: { final in enterProfile(final) })
                 }
             }
         }
@@ -289,13 +306,17 @@ struct ContentView: View {
         .onChange(of: identity.accountKey) { oldKey, _ in
             // From one identity to another while signed in; the launch restore (none → the
             // restored account) is not a change of account and must not consume FEAT-65.
-            if auth.gate == .main, oldKey != "none" { autoEnterLatch.apply(.accountChangedWhileMain) }
+            if auth.gate == .main, oldKey != "none" {
+                autoEnterLatch.apply(.accountChangedWhileMain)
+                startupUnlock.apply(.accountChanged)
+            }
         }
         .onChange(of: auth.gate) { oldGate, newGate in
             autoEnterLatch.apply(.gate(from: oldGate, to: newGate))
             if newGate == .main { autoEnterRememberedProfileIfNeeded() }
             // Signing out (or a remote session invalidation) tears the shell down to the gate.
             if newGate != .main {
+                startupUnlock.apply(.leftMain)
                 leaveProfile()
                 // Empty the Top Shelf now; don't rely on the wipe's emission racing `stop()`.
                 topShelf.clearForSignOut()

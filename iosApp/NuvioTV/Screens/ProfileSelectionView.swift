@@ -43,9 +43,15 @@ struct ProfileSelectionView: View {
     @ObservedObject var model: ProfilesViewModel
     /// Scope identity W2 (8.0.3): called by `selectAndEnter` with the identity entered, only after the
     /// barrier opened on this profile.
+    /// 9f: the remembered PIN-locked profile whose pad opens at cold launch (owned by `ContentView`).
+    @Binding var startupUnlock: StartupUnlock
     var onSelected: (IdentityState) -> Void
 
+    /// 9f: `coverVisible` and `revision`, inputs of the PIN prompt's evaluation.
+    @ObservedObject private var identity = IdentityModel.shared
+
     @State private var editing: ProfileEditTarget?
+    /// The PIN pad on screen. Written only by a user action or a `PinPromptRule` step, through `session`.
     @State private var pinPrompt: PinPrompt?
 
     /// Anchors `.prefersDefaultFocus` so initial D-pad focus lands on the user's own (first)
@@ -128,6 +134,7 @@ struct ProfileSelectionView: View {
 
                         if model.profiles.count < model.maxProfiles {
                             Button {
+                                session { $0.addTapped() }
                                 editing = ProfileEditTarget(row: nil)
                             } label: {
                                 profileTile(name: String(localized: "Add Profile")) {
@@ -157,7 +164,12 @@ struct ProfileSelectionView: View {
                     .glassEffect(.regular, in: .capsule)
             }
         }
-        .onAppear { model.start() }
+        .onAppear {
+            model.start()
+            evaluatePinPrompt()
+        }
+        // 9f: the one evaluation key (target and its revision, list, account, identity, blocking, pad).
+        .onChange(of: pinPromptInputs) { _, _ in evaluatePinPrompt() }
         .onChange(of: model.profiles.count) { oldCount, newCount in
             // One-shot: profiles land after initial focus may have already settled on Add, so
             // nudge focus onto the first real profile the moment they arrive (empty → non-empty).
@@ -175,18 +187,35 @@ struct ProfileSelectionView: View {
             PinEntryView(
                 title: String(localized: "Enter PIN for \(prompt.row.profile.name)"),
                 subtitle: prompt.action == .select ? nil : String(localized: "This profile is locked."),
-                onCancel: { pinPrompt = nil },
+                onCancel: { session { $0.cancel() } },
                 onSubmit: { pin, done in
-                    model.verifyPin(prompt.row, pin: pin) { check in
+                    let asked = prompt
+                    model.verifyPin(asked.row, pin: pin) { check in
+                        // Round 3 #2: admitted against the prompt, account and list as they are now.
+                        let answer: PinPromptRule.Answer
                         if check?.unlocked == true {
-                            pinPrompt = nil
-                            perform(prompt.action, on: check?.row ?? prompt.row)
+                            answer = .unlocked(refreshed: check?.row)
                         } else if check == nil || check?.refused == true {
                             // Audit #2: the identity moved under the prompt; not a wrong PIN.
-                            // The prompt closes onto the picker, which shows the current list.
-                            pinPrompt = nil
+                            answer = .refused
                         } else {
+                            answer = .wrong
+                        }
+                        let accountCurrent = IdentityGate.shared.isCurrentAccountToken(token: asked.row.listToken)
+                        let list = currentListState()
+                        let effect = session {
+                            $0.answer(answer, asked: asked, accountCurrent: accountCurrent, list: list)
+                        }
+                        switch effect {
+                        case .drop:
+                            print("[ProfileSelect] PIN answer dropped: its prompt, account or row is no longer current")
+                        case .perform(let action, let row):
+                            perform(action, on: row)
+                        case .showError:
                             done(pinErrorMessage(check?.result))
+                        case .close:
+                            // The prompt closes onto the picker, which shows the current list.
+                            break
                         }
                     }
                 }
@@ -196,23 +225,48 @@ struct ProfileSelectionView: View {
 
     // MARK: - PIN gating
 
-    private struct PinPrompt: Identifiable {
-        enum Action { case select, edit, delete }
-        /// Review r6: the displayed row (with its list's token), carried through the PIN check.
-        let row: DisplayedProfile
-        let action: Action
-        var id: String { "\(row.profile.profileIndex)-\(action)" }
+    /// 9f: the pad on screen (`PinPromptRule.ShownPrompt`: row with its list token, action, nonce,
+    /// and whether it is the startup pad). Its id carries the nonce, so a re-presented prompt is a new cover.
+    private typealias PinPrompt = PinPromptRule.ShownPrompt
+
+    /// Runs one handler on the picker's PIN state and writes back what changed.
+    @discardableResult
+    private func session<R>(_ body: (inout PinPromptSession) -> R) -> R {
+        var state = PinPromptSession(shown: pinPrompt, unlock: startupUnlock)
+        let result = body(&state)
+        if state.shown != pinPrompt { pinPrompt = state.shown }
+        if state.unlock != startupUnlock { startupUnlock = state.unlock }
+        return result
     }
 
-    private func requirePin(for row: DisplayedProfile, action: PinPrompt.Action) {
-        if row.profile.pinEnabled {
-            pinPrompt = PinPrompt(row: row, action: action)
-        } else {
-            perform(action, on: row)
+    /// The published list: not loaded until `ProfileState.isLoaded`; an empty loaded list stays loaded.
+    private func currentListState() -> PinPromptRule.ListState {
+        PinPromptRule.listState(model.snapshot)
+    }
+
+    private var pinPromptInputs: PinPromptRule.Inputs {
+        PinPromptSession(shown: pinPrompt, unlock: startupUnlock).inputs(
+            list: currentListState(),
+            isCurrentAccount: { IdentityGate.shared.isCurrentAccountToken(token: $0) },
+            identityRevision: identity.revision,
+            interactionBlocked: model.isSwitching || identity.coverVisible
+        )
+    }
+
+    private func evaluatePinPrompt() {
+        let inputs = pinPromptInputs
+        let step = session { $0.evaluate(inputs) }
+        if step == .dismissShown {
+            print("[ProfileSelect] PIN pad closed: its account or row is no longer current")
         }
     }
 
-    private func perform(_ action: PinPrompt.Action, on row: DisplayedProfile) {
+    private func requirePin(for row: DisplayedProfile, action: PinPromptRule.Action) {
+        let prompted = session { $0.pick(row, action: action) }
+        if !prompted { perform(action, on: row) }
+    }
+
+    private func perform(_ action: PinPromptRule.Action, on row: DisplayedProfile) {
         switch action {
         case .select:
             guard !model.isSwitching else { return }
@@ -222,7 +276,7 @@ struct ProfileSelectionView: View {
                 // Audit #1: a rejection is never silent. Locked since the tap: ask for the PIN;
                 // every other rejection leaves the picker showing the current list.
                 if !entered, let locked = model.newlyLockedRow(after: row) {
-                    pinPrompt = PinPrompt(row: locked, action: .select)
+                    session { $0.promptForNewlyLocked(locked) }
                 }
             }
         case .edit:
