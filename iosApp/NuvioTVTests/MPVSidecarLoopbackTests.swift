@@ -102,8 +102,9 @@ final class MPVSidecarLoopbackTests: XCTestCase {
         return (0..<count).filter { str("track-list/\($0)/type") == "sub" && str("track-list/\($0)/external") == "yes" }.count
     }
 
-    private func downloader(_ marker: MPVPlaybackMarker = MPVPlaybackMarker()) -> MPVSidecarDownloader {
-        let d = MPVSidecarDownloader(marker: marker)
+    private func downloader(_ marker: MPVPlaybackMarker = MPVPlaybackMarker(),
+                            requestTimeout: TimeInterval = MPVSidecarFetchCheck.requestTimeoutSec) -> MPVSidecarDownloader {
+        let d = MPVSidecarDownloader(marker: marker, requestTimeout: requestTimeout)
         downloaders.append(d)
         return d
     }
@@ -262,6 +263,50 @@ final class MPVSidecarLoopbackTests: XCTestCase {
         XCTAssertEqual(left, [], "the failed pair left a file")
     }
 
+    /// Code r3 P2 #1: a cancelled attempt finishing after its replacement committed never touches
+    /// the replacement's files (each attempt stages its own parts; one guarded commit).
+    func testACancelledAttemptNeverDeletesItsReplacementsPair() throws {
+        let d = downloader()
+        let remoteOld = URL(string: "http://127.0.0.1:\(b.port)/slow-movie.idx")!
+        let local = d.localPath(generation: 0, serial: 1, remote: remoteOld)
+        let oldDone = expectation(description: "old attempt")
+        var oldResult: MPVSidecarDownloader.Result?
+        d.fetch(.init(generation: 0, remote: remoteOld, stream: streamURL, headers: [:], localPath: local, fetchId: 1)) { _, r in
+            oldResult = r; oldDone.fulfill()
+        }
+        XCTAssertTrue(b.waitForHit(path: "/slow-movie.idx", timeout: 5), "the old attempt's .sub is staged, its .idx in flight")
+        let newDone = expectation(description: "replacement")
+        var newResult: MPVSidecarDownloader.Result?
+        d.fetch(.init(generation: 0, remote: URL(string: "http://127.0.0.1:\(b.port)/movie.idx")!, stream: streamURL,
+                      headers: [:], localPath: local, fetchId: 2)) { _, r in newResult = r; newDone.fulfill() }
+        wait(for: [newDone], timeout: 10)
+        XCTAssertEqual(newResult, .saved(local))
+        d.cancel(fetchId: 1)
+        wait(for: [oldDone], timeout: 10)
+        XCTAssertEqual(oldResult, .failed(.cancelled))
+        let drained = expectation(description: "io drained")
+        d.sync { drained.fulfill() }
+        wait(for: [drained], timeout: 5)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: local), "the replacement's .idx was deleted")
+        XCTAssertEqual(FileManager.default.contents(atPath: String(local.dropLast(4)) + ".sub"), HeaderLogServer.vobSubBody,
+                       "the replacement's .sub was deleted or overwritten by the cancelled attempt")
+        let parts = ((try? FileManager.default.contentsOfDirectory(atPath: d.directory.path)) ?? []).filter { $0.hasPrefix(".part") }
+        XCTAssertEqual(parts, [], "the cancelled attempt left its staged part")
+    }
+
+    /// Code r3 P2 #2: a transfer longer than the inactivity timeout succeeds while bytes keep coming;
+    /// a stall fails at the inactivity timeout.
+    func testSlowProgressSucceedsAndAStallFails() throws {
+        let d = downloader(requestTimeout: 1.5)
+        let slow = sideLoad("http://127.0.0.1:\(b.port)/trickle.srt", handle: nil, headers: Self.benign, downloader: d, token: 1)
+        guard case .saved(let path)? = slow.result else { return XCTFail("a progressing download failed: \(String(describing: slow.result))") }
+        XCTAssertEqual(FileManager.default.contents(atPath: path)?.count, HeaderLogServer.trickleChunks * HeaderLogServer.trickleChunkBytes)
+        let started = Date()
+        let stalled = sideLoad("http://127.0.0.1:\(b.port)/stall.srt", handle: nil, headers: Self.benign, downloader: d, token: 2)
+        XCTAssertEqual(stalled.result, .failed(.transport))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "a stall must end at the inactivity timeout")
+    }
+
     func testBadResponsesFailAndLeaveNoFile() throws {
         let d = downloader()
         for (i, path) in ["/missing.srt", "/huge.srt", "/empty.srt"].enumerated() {
@@ -362,6 +407,8 @@ final class HeaderLogServer: @unchecked Sendable {
     var challengeRedirectTarget: () -> String = { "/" }
     static let basicUserPw = "Basic dXNlcjpwdw=="   // user:pw (fake)
     static let bigBytes: Int64 = 9 * 1024 * 1024
+    static let trickleChunks = 6
+    static let trickleChunkBytes = 1000
     static let vobSubBody = Data([0x00, 0x00, 0x01, 0xBA] + [UInt8](repeating: 0x5A, count: 2044))
 
     init() throws {
@@ -414,6 +461,20 @@ final class HeaderLogServer: @unchecked Sendable {
         }
     }
 
+    /// `/trickle.srt`: 6 chunks 0.7 s apart (4 s in all). `/stall.srt`: one chunk, then silence.
+    private func streamSlowly(_ connection: NWConnection, stall: Bool) {
+        let total = Self.trickleChunks * Self.trickleChunkBytes
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/x-subrip\r\nContent-Length: \(total)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
+        let chunk = Data(repeating: 0x41, count: Self.trickleChunkBytes)
+        for i in 0..<(stall ? 1 : Self.trickleChunks) {
+            queue.asyncAfter(deadline: .now() + 0.7 * Double(i)) {
+                connection.send(content: chunk, completion: .contentProcessed { _ in })
+            }
+        }
+        queue.asyncAfter(deadline: .now() + (stall ? 6 : 0.7 * Double(Self.trickleChunks) + 0.5)) { connection.cancel() }
+    }
+
     private func respond(_ connection: NWConnection, head: String) {
         var lines = head.components(separatedBy: "\r\n")
         let requestLine = lines.removeFirst().split(separator: " ")
@@ -445,7 +506,9 @@ final class HeaderLogServer: @unchecked Sendable {
         case "/missing.srt": status = 404; body = Data("not found".utf8)
         case "/empty.srt": body = Data()
         case "/huge.srt": declaredLength = Int(MPVSidecarFetchCheck.maxBytes) + 1
-        case "/slow.srt": delay = 3
+        case "/slow.srt", "/slow-movie.idx": delay = 3
+        case "/trickle.srt", "/stall.srt":
+            return streamSlowly(connection, stall: path == "/stall.srt")
         default: break
         }
         let reason = [200: "OK", 302: "Found", 401: "Unauthorized", 404: "Not Found"][status] ?? "Status"

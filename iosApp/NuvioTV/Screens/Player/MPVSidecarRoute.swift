@@ -49,8 +49,14 @@ nonisolated enum MPVSidecarFetchCheck {
     static let budgetBytes: Int64 = 256 * 1024 * 1024
     /// Downloads running at once; the `sub-add` stage stays one at a time, in queue order.
     static let maxConcurrentDownloads = 3
+    /// Inactivity: no bytes for this long fails the download (a stalled host).
     static let requestTimeoutSec: TimeInterval = 15
-    static let resourceTimeoutSec: TimeInterval = 30
+    /// The whole transfer (code r3 P2 #2): long enough for a `maxBytes` file at
+    /// `slowestSupportedBytesPerSec` while bytes keep arriving; a stall still ends at
+    /// `requestTimeoutSec`.
+    static let resourceTimeoutSec: TimeInterval = 900
+    /// 2 Mbit/s, a slow but ordinary connection.
+    static let slowestSupportedBytesPerSec: Int64 = 250_000
 
     enum Failure: String, Equatable, Sendable {
         case status, tooLarge, budget, empty, transport, cancelled, write, refused, capped, loadFailed

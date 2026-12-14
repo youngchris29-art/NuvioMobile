@@ -208,6 +208,14 @@ final class MPVSidecarDecisionTests: XCTestCase {
         }
     }
 
+    /// Code r3 P2 #2: the largest accepted file fits the transfer deadline on a slow link; a stall
+    /// ends far sooner.
+    func testTimeoutsFitTheLargestFileOnASlowLink() {
+        let needed = Double(MPVSidecarFetchCheck.maxBytes) / Double(MPVSidecarFetchCheck.slowestSupportedBytesPerSec)
+        XCTAssertGreaterThanOrEqual(MPVSidecarFetchCheck.resourceTimeoutSec, needed)
+        XCTAssertLessThan(MPVSidecarFetchCheck.requestTimeoutSec, 60)
+    }
+
     func testLocalNameTable() {
         let rows: [(String, String)] = [
             ("https://s.example/a/en.srt", "3-7.srt"), ("https://s.example/en.ASS", "3-7.ass"),
