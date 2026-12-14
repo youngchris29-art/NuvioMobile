@@ -1342,12 +1342,20 @@ final class NextEpisodeEngine: ObservableObject {
         // Review r5 (P2): a seek back out of the lead window drops a preload nobody used yet, so a
         // native Sources list held for it loads on the next bar raise and the preload re-fires on
         // the way back in (the repository replays a matching request key, so that costs little).
+        // Upstream 1f94fa45a0 (6a): the lead window also opens one lead before a skip that lands on
+        // a post-credits scene or a credits tail, so a skip into a short scene does not reach the
+        // card before any sources are loaded. The fire and drop branches read the same `inWindow`,
+        // so no forward tick can fire a preload that the next one drops.
+        let lead = NextEpisodeTriggerPolicy.preloadLeadSeconds(timeoutSeconds: trigger.autoPlayTimeoutSeconds)
+        let skipStartMs = PostCreditsHoldKt.postCreditsSkipStartMs(
+            intervals: skipIntervals, durationMs: Int64(durationSec * 1000)
+        )?.int64Value
+        let inWindow = NextEpisodeTriggerPolicy.preloadWindowReached(
+            positionSec: positionSec, durationSec: durationSec, leadSec: lead, trigger: trigger,
+            holdUntilSec: holdUntilSec, postCreditsSkipStartMs: skipStartMs, endOfFileSlack: Self.endOfFileSlack
+        )
         if !reachesNow, preloaded, !triggered, trigger.preloadEnabled {
-            let lead = NextEpisodeTriggerPolicy.preloadLeadSeconds(timeoutSeconds: trigger.autoPlayTimeoutSeconds)
-            if !NextEpisodeTriggerPolicy.reachesThreshold(
-                positionSec: positionSec + lead, durationSec: durationSec, trigger: trigger,
-                holdUntilSec: holdUntilSec, endOfFileSlack: Self.endOfFileSlack
-            ) {
+            if !inWindow {
                 preloaded = false
                 endPreloadRequest()
                 if sourcesHeldForPreload {
@@ -1363,11 +1371,13 @@ final class NextEpisodeEngine: ObservableObject {
         }
         if !reachesNow, trigger.preloadEnabled, !preloaded, !(sourceListOwnsFlow && sourcesLoading),
            !WatchingPoliciesKt.isShortPlaceholderDuration(durationMs: Int64(durationSec * 1000)) {
-            let lead = NextEpisodeTriggerPolicy.preloadLeadSeconds(timeoutSeconds: trigger.autoPlayTimeoutSeconds)
-            if NextEpisodeTriggerPolicy.reachesThreshold(
-                positionSec: positionSec + lead, durationSec: durationSec, trigger: trigger,
-                holdUntilSec: holdUntilSec, endOfFileSlack: Self.endOfFileSlack
-            ) {
+            if inWindow {
+                if let skipStartMs, !NextEpisodeTriggerPolicy.reachesThreshold(
+                    positionSec: positionSec + lead, durationSec: durationSec, trigger: trigger,
+                    holdUntilSec: holdUntilSec, endOfFileSlack: Self.endOfFileSlack
+                ) {
+                    print("[UpNext] preload window from the post-credits skip at \(Double(skipStartMs) / 1000)s")
+                }
                 preloadNextEpisodeStreams(positionSec: positionSec, durationSec: durationSec, leadSec: lead)
             }
         }
@@ -2840,6 +2850,18 @@ enum NextEpisodeTriggerPolicy {
         }
         let minutes = min(max(trigger.thresholdMinutesBeforeEnd, 0), 3.5)
         return (durationSec - positionSec) <= minutes * 60.0
+    }
+
+    /// 6a: the one test both the preload fire branch and the "left the lead window" drop branch read.
+    /// True when the card's threshold (or its post-credits hold) is within `leadSec`, or when a skip
+    /// that lands on post-credits / a credits tail starts within `leadSec`.
+    static func preloadWindowReached(positionSec: Double, durationSec: Double, leadSec: Double,
+                                     trigger: NextEpisodeEngine.TriggerSettings, holdUntilSec: Double?,
+                                     postCreditsSkipStartMs: Int64?, endOfFileSlack: Double) -> Bool {
+        if reachesThreshold(positionSec: positionSec + leadSec, durationSec: durationSec, trigger: trigger,
+                            holdUntilSec: holdUntilSec, endOfFileSlack: endOfFileSlack) { return true }
+        guard let skipStartMs = postCreditsSkipStartMs else { return false }
+        return Int64((positionSec + leadSec) * 1000) >= skipStartMs   // whole ms, as reachesThreshold does
     }
 
     /// How far ahead of the threshold the preload fires: one auto-play timeout window (upstream),

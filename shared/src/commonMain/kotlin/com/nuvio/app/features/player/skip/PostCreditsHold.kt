@@ -11,6 +11,17 @@ internal fun SkipInterval.isUsableFor(durationMs: Long): Boolean =
     startTime.isFinite() && endTime.isFinite() && startTime >= 0.0 && endTime > startTime &&
         (durationMs <= 0L || startTime * 1_000.0 < durationMs)
 
+/** Upstream 1f94fa45a0 (6a): the earliest start (ms) of a usable interval whose internal skip lands on a
+ *  post-credits scene or a >5 s tail, or null. Unusable intervals are neither candidates nor scenes. Pure.
+ *  The next-episode preload opens one lead window before this start, so a skip into a short scene
+ *  does not reach the card before any sources are loaded. */
+fun postCreditsSkipStartMs(intervals: List<SkipInterval>, durationMs: Long): Long? {
+    val usable = intervals.filter { it.isUsableFor(durationMs) }
+    return usable
+        .filter { it.internalSkipAction(usable, durationMs)?.skipsToPostCredits == true }
+        .minOfOrNull { (it.startTime * 1_000.0).toLong() }
+}
+
 /**
  * Fork-local, pure extraction of upstream `77ce8a73`'s "Delay next-episode card until post-credits
  * scene ends" rule (`PlayerNextEpisodeRules.shouldShowNextEpisodeCard` / `findFollowingPostCreditsScene`).

@@ -325,6 +325,47 @@ final class NextEpisodeEngineTests: XCTestCase {
         XCTAssertEqual(NextEpisodeTriggerPolicy.preloadLeadSeconds(timeoutSeconds: 45), 45)
     }
 
+    // MARK: - Policy: preload window (6a, upstream 1f94fa45a0)
+
+    private func window(_ position: Double, _ trigger: NextEpisodeEngine.TriggerSettings,
+                        hold: Double? = nil, skipStartMs: Int64?) -> Bool {
+        NextEpisodeTriggerPolicy.preloadWindowReached(
+            positionSec: position, durationSec: Self.duration, leadSec: 30, trigger: trigger,
+            holdUntilSec: hold, postCreditsSkipStartMs: skipStartMs, endOfFileSlack: Self.slack
+        )
+    }
+
+    func testPreloadWindowRuleTable() {
+        let t = trigger(percent: 99)   // threshold 2376, so T(position + 30) is true from 2346
+        // T true, any S
+        XCTAssertTrue(window(2346, t, skipStartMs: nil))
+        XCTAssertTrue(window(2346, t, skipStartMs: 2_390_000))
+        XCTAssertTrue(window(2346, t, skipStartMs: 1_000_000))
+        // T false, S nil
+        XCTAssertFalse(window(2345, t, skipStartMs: nil))
+        // T false, S set, position + L < S
+        XCTAssertFalse(window(1969.999, t, skipStartMs: 2_000_000))
+        XCTAssertFalse(window(1960, t, skipStartMs: 2_000_000))
+        // T false, S set, position + L >= S (whole ms)
+        XCTAssertTrue(window(1970, t, skipStartMs: 2_000_000))
+        XCTAssertTrue(window(2100, t, skipStartMs: 2_000_000))
+    }
+
+    func testPreloadWindowInMinutesModeAndWithAHold() {
+        let minutes = trigger(percentageMode: false, minutes: 2)   // threshold 2280, T from 2250
+        XCTAssertTrue(window(2250, minutes, skipStartMs: nil))
+        XCTAssertFalse(window(2249, minutes, skipStartMs: nil))
+        XCTAssertTrue(window(2100, minutes, skipStartMs: 2_130_000))
+        XCTAssertFalse(window(2099, minutes, skipStartMs: 2_130_000))
+
+        let t = trigger(percent: 99)
+        // A hold replaces the threshold: 2346 + 30 is short of a 2390 hold, so only S can open it.
+        XCTAssertFalse(window(2346, t, hold: 2390, skipStartMs: nil))
+        XCTAssertTrue(window(2360, t, hold: 2390, skipStartMs: nil))
+        XCTAssertTrue(window(2346, t, hold: 2390, skipStartMs: 2_300_000))
+        XCTAssertFalse(window(2200, t, hold: 2390, skipStartMs: 2_300_000))
+    }
+
     // MARK: - Engine: preload ticks
 
     func testPreloadOnIssuesOneSilentLoadThirtySecondsAhead() {
@@ -341,6 +382,62 @@ final class NextEpisodeEngineTests: XCTestCase {
         engine.onProgress(positionSec: 2350, durationSec: Self.duration)
         XCTAssertEqual(recorder.calls.count, 1)
         XCTAssertEqual(engine.phase, .hidden)
+    }
+
+    private func skip(_ start: Double, _ end: Double, _ type: String) -> SkipInterval {
+        SkipInterval(startTime: start, endTime: end, type: type, provider: "test")
+    }
+
+    /// 6a: an outro followed by a short post-credits scene opens the window one lead before the
+    /// outro, and a skip into the scene keeps it open: exactly one load, no drop.
+    func testPostCreditsSkipOpensThePreloadWindowOnceAndNeverDropsIt() {
+        let recorder = Recorder()
+        let engine = makeEngine(trigger: trigger(percent: 99, preload: true), recorder: recorder)
+        engine.skipIntervals = [skip(2000, 2090, "outro"), skip(2095, 2110, "post-credits")]
+
+        engine.onProgress(positionSec: 1960, durationSec: Self.duration)
+        XCTAssertTrue(recorder.calls.isEmpty)
+
+        engine.onProgress(positionSec: 1971, durationSec: Self.duration)
+        XCTAssertEqual(recorder.calls, [LoadCall(type: "series", videoId: "tt1:1:2", season: 1, episode: 2)])
+        XCTAssertEqual(engine.phase, .hidden)
+
+        for position in [1980.0, 2000, 2095, 2100] {   // 2095: the skip lands on the scene
+            engine.onProgress(positionSec: position, durationSec: Self.duration)
+        }
+        XCTAssertEqual(recorder.calls.count, 1, "a forward run never drops and refires the preload")
+        XCTAssertEqual(engine.phase, .hidden)
+    }
+
+    /// 6a: a seek back out of the skip window drops the preload once; back in, it fires once more.
+    func testSeekBackOutOfTheSkipWindowDropsThenRefiresOnce() {
+        let recorder = Recorder()
+        let engine = makeEngine(trigger: trigger(percent: 99, preload: true), recorder: recorder)
+        engine.skipIntervals = [skip(2000, 2090, "outro"), skip(2095, 2110, "post-credits")]
+
+        engine.onProgress(positionSec: 1971, durationSec: Self.duration)
+        XCTAssertEqual(recorder.calls.count, 1)
+
+        engine.onProgress(positionSec: 1900, durationSec: Self.duration)   // seek back: drop
+        engine.onProgress(positionSec: 1910, durationSec: Self.duration)
+        XCTAssertEqual(recorder.calls.count, 1)
+
+        engine.onProgress(positionSec: 1975, durationSec: Self.duration)   // back in: refire
+        XCTAssertEqual(recorder.calls.count, 2)
+        engine.onProgress(positionSec: 1990, durationSec: Self.duration)
+        XCTAssertEqual(recorder.calls.count, 2)
+    }
+
+    /// 6a: an outro with a long tail and no scene ("Skip Credits" lands on the tail) also opens it.
+    func testCreditsTailOpensThePreloadWindowOneLeadBeforeTheOutro() {
+        let recorder = Recorder()
+        let engine = makeEngine(trigger: trigger(percent: 99, preload: true), recorder: recorder)
+        engine.skipIntervals = [skip(2000, 2090, "outro")]
+
+        engine.onProgress(positionSec: 1969, durationSec: Self.duration)
+        XCTAssertTrue(recorder.calls.isEmpty)
+        engine.onProgress(positionSec: 1970, durationSec: Self.duration)
+        XCTAssertEqual(recorder.calls.count, 1)
     }
 
     func testCancelInsideTheLeadWindowIsANoOpAndDoesNotReissue() {
