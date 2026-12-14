@@ -372,14 +372,30 @@ enum AetherSubtitleStartGate {
 /// Review r6 F4: one add-on subtitle as the engine's external track. The forced flag is the shared
 /// rule (`addonSubtitleIsForced`: "forced" in the add-on id, URL or name), so a forced add-on file can
 /// satisfy a forced-only plan and is skipped by a normal-only one; the stored value carries it across
-/// a fresh load (`AetherReloadRequestPlan`). A stream whose headers carry credentials never forwards
-/// them to a subtitle host (`credentialed` sends none).
+/// a fresh load (`AetherReloadRequestPlan`). Headers follow `SidecarHeaderScope`: none to another origin,
+/// and none at all when the stream's headers carry credentials (`credentialed`).
 enum AetherAddonSubtitlePlan {
-    static func external(_ sub: AddonSubtitle, credentialed: Bool) -> AetherExternalSubtitle? {
+    static func external(_ sub: AddonSubtitle, stream: URL, credentialed: Bool) -> AetherExternalSubtitle? {
         guard let url = URL(string: sub.url) else { return nil }
         return AetherExternalSubtitle(url: url, name: sub.display, language: sub.language,
                                       isForced: PlayerTrackSelectionKt.addonSubtitleIsForced(subtitle: sub),
-                                      httpHeaders: credentialed ? [:] : nil)
+                                      httpHeaders: SidecarHeaderScope.aetherHeaders(file: url, stream: stream,
+                                                                                    credentialed: credentialed))
+    }
+}
+
+/// The stream's declared sidecars as the load request's external list (invalid URLs dropped). Headers
+/// follow `SidecarHeaderScope`: a sidecar on the stream's origin keeps nil (the engine forwards the
+/// stream's headers), any other gets `[:]`.
+enum AetherDeclaredSidecarPlan {
+    static func externals(_ subs: [SubtitleFile], stream: URL) -> [AetherExternalSubtitle] {
+        subs.compactMap { sub in
+            URL(string: sub.url).map {
+                AetherExternalSubtitle(url: $0, name: sub.name ?? sub.language, language: sub.language,
+                                       httpHeaders: SidecarHeaderScope.aetherHeaders(file: $0, stream: stream,
+                                                                                     credentialed: false))
+            }
+        }
     }
 }
 

@@ -62,7 +62,8 @@ public struct AetherExternalSubtitle: Sendable, Equatable {
     public var isForced: Bool
     public var isHearingImpaired: Bool
     public var isDefault: Bool
-    /// nil forwards the request's headers (the engine's own rule, same scheme and credential policy).
+    /// nil forwards the request's headers, but only to the stream's exact origin (the engine's own rule,
+    /// `resolvedSubtitleHeaders`); `[:]` sends none. The app sets it from `SidecarHeaderScope`.
     public var httpHeaders: [String: String]?
     /// "srt", "ass", "vtt", "sup" when the URL path hides the format.
     public var formatHint: String?

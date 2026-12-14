@@ -397,7 +397,7 @@ extension AetherTVPlayerViewController {
     }
 
     /// Add-on files through `addExternalSubtitle`, "Show only preferred languages" applied, preferred
-    /// languages first. A stream whose headers carry credentials never forwards them to a subtitle host.
+    /// languages first. Headers follow `SidecarHeaderScope` (`AetherAddonSubtitlePlan`).
     @discardableResult
     private func addAddonSubtitles(_ subs: [AddonSubtitle]) -> [AetherTrack] {
         guard mediaReady, panel.freshLoad.acceptsAddonFiles, let session, canTransport else { return [] }
@@ -407,12 +407,10 @@ extension AetherTVPlayerViewController {
             targets.firstIndex { SubtitleLanguageMatching.shared.matchesLanguageCode(language: sub.language, target: $0) }
                 ?? Int.max
         }
-        let credentialed = context.requestHeaders.keys.contains {
-            ["authorization", "cookie", "proxy-authorization"].contains($0.lowercased())
-        }
+        let credentialed = SidecarHeaderScope.isCredentialed(context.requestHeaders)
         var added: [AetherTrack] = []
         for sub in kept.sorted(by: { rank($0) < rank($1) }) where !panel.addedSubtitleURLs.contains(sub.url) {
-            guard let external = AetherAddonSubtitlePlan.external(sub, credentialed: credentialed) else { continue }
+            guard let external = AetherAddonSubtitlePlan.external(sub, stream: context.url, credentialed: credentialed) else { continue }
             panel.addedSubtitleURLs.insert(sub.url)
             if let track = session.addExternalSubtitle(external) {
                 panel.addedAddonSubtitles.append(external)

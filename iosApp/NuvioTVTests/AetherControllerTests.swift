@@ -340,13 +340,14 @@ final class AetherControllerTests: XCTestCase {
                                   display: "English", addonName: nil, isSelected: false)
         let normal = AddonSubtitle(id: "os-789", url: "https://subs.example.com/en.full.srt", language: "eng",
                                    display: "English", addonName: nil, isSelected: false)
-        XCTAssertEqual(AetherAddonSubtitlePlan.external(forced, credentialed: false)?.isForced, true, "by add-on id")
-        XCTAssertEqual(AetherAddonSubtitlePlan.external(byURL, credentialed: false)?.isForced, true, "by URL")
-        XCTAssertEqual(AetherAddonSubtitlePlan.external(normal, credentialed: false)?.isForced, false)
-        XCTAssertEqual(AetherAddonSubtitlePlan.external(normal, credentialed: true)?.httpHeaders, [:])
-        XCTAssertNil(AetherAddonSubtitlePlan.external(normal, credentialed: false)?.httpHeaders)
+        let stream = URL(string: "https://subs.example.com/film.mkv")!
+        XCTAssertEqual(AetherAddonSubtitlePlan.external(forced, stream: stream, credentialed: false)?.isForced, true, "by add-on id")
+        XCTAssertEqual(AetherAddonSubtitlePlan.external(byURL, stream: stream, credentialed: false)?.isForced, true, "by URL")
+        XCTAssertEqual(AetherAddonSubtitlePlan.external(normal, stream: stream, credentialed: false)?.isForced, false)
+        XCTAssertEqual(AetherAddonSubtitlePlan.external(normal, stream: stream, credentialed: true)?.httpHeaders, [:])
+        XCTAssertNil(AetherAddonSubtitlePlan.external(normal, stream: stream, credentialed: false)?.httpHeaders)
 
-        let added = [AetherAddonSubtitlePlan.external(forced, credentialed: false)!]
+        let added = [AetherAddonSubtitlePlan.external(forced, stream: stream, credentialed: false)!]
         let r = AetherReloadRequestPlan.request(from: startRequest(), startSec: 10, activeAudioID: nil,
                                                 activeSubtitleID: nil, subtitleDecided: false, addedSubtitles: added)
         XCTAssertEqual(r.externalSubtitles.last?.isForced, true, "re-declared forced on the rebuild / Replay load")

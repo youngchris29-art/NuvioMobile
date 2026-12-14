@@ -527,9 +527,7 @@ final class AetherTVPlayerViewController: UIViewController {
             r.initialSubtitle = AetherSubtitleStartGate.initialSubtitle(
                 targets: targets, useForcedSubtitles: settings.subtitleStyle.useForcedSubtitles)
         }
-        r.externalSubtitles = context.externalSubtitles.compactMap { sub in
-            URL(string: sub.url).map { AetherExternalSubtitle(url: $0, name: sub.name ?? sub.language, language: sub.language) }
-        }
+        r.externalSubtitles = AetherDeclaredSidecarPlan.externals(context.externalSubtitles, stream: context.url)
         if AetherTuning.isObjectAudioEnabled() {
             r.objectAudio = .render(AetherSpeakerLayout(rawValue: AetherTuning.layout()) ?? .l714)
         }
