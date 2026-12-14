@@ -49,6 +49,10 @@ nonisolated enum PinPromptRule {
         var unlockRevision: Int
         var target: DisplayedProfile?
         var list: ListState
+        /// Review r8: the repository's current state (`ProfileRepository.state`, read synchronously when the
+        /// key is built). `list` reaches the picker later through an async watcher, so it can lag this.
+        /// The startup target stands or falls by this one; `list` only decides when the pad can show.
+        var authoritative: ListState
         /// Authoritative: is the shown prompt's account still the current one?
         /// (`IdentityGate.isCurrentAccountToken`); true when no prompt is shown.
         var shownAccountCurrent: Bool
@@ -94,12 +98,26 @@ nonisolated enum PinPromptRule {
         }
         // 6.
         guard let target = i.target else { return .none }
-        // 7.
-        guard case .loaded(_, let rows) = i.list, !i.interactionBlocked else { return .wait }
-        // 8. No match: other token, other id, gone, empty list.
-        guard let live = match(target, in: rows) else { return .dropTarget }
-        // 9. PIN removed elsewhere: the plain picker, never enter. 10. Present the pad.
-        return live.profile.pinEnabled ? .present(live) : .dropTarget
+        // 7a. The picker busy (a switch, the cover): nothing is decided until it settles.
+        if i.interactionBlocked { return .wait }
+        // 7. Review r8: the authoritative state decides whether the target still stands. No match there
+        // (other account token, other id, slot gone, empty list) drops it; so does a PIN removed elsewhere
+        // (the plain picker, never enter). Not loaded yet: nothing is known, the published list decides.
+        if case .loaded(_, let authRows) = i.authoritative {
+            guard let auth = match(target, in: authRows) else { return .dropTarget }
+            if !auth.profile.pinEnabled { return .dropTarget }
+        }
+        // 8. The published list not loaded yet.
+        guard case .loaded(_, let rows) = i.list else { return .wait }
+        // 9. The published list does not show the target as a locked row. When the authoritative state
+        // still has it, the list is stale (its watcher has not delivered the newer state): wait for it.
+        // With no authoritative state loaded, the published list's answer stands (the pre-r8 rule).
+        guard let live = match(target, in: rows), live.profile.pinEnabled else {
+            if case .loaded = i.authoritative { return .wait }
+            return .dropTarget
+        }
+        // 10. Present the pad on the published row (locked, so entering still needs the verified PIN).
+        return .present(live)
     }
 
     /// A verifyPin answer is used only if the prompt it was asked for is still the one shown.
@@ -177,6 +195,7 @@ nonisolated struct PinPromptSession: Equatable {
 
     /// The evaluation key, from the inputs read now.
     func inputs(list: PinPromptRule.ListState,
+                authoritative: PinPromptRule.ListState? = nil,
                 isCurrentAccount: (AccountToken?) -> Bool,
                 identityRevision: Int,
                 interactionBlocked: Bool) -> PinPromptRule.Inputs {
@@ -184,6 +203,7 @@ nonisolated struct PinPromptSession: Equatable {
             unlockRevision: unlock.revision,
             target: unlock.target,
             list: list,
+            authoritative: authoritative ?? list,
             shownAccountCurrent: shown.map { isCurrentAccount($0.row.listToken) } ?? true,
             identityRevision: identityRevision,
             interactionBlocked: interactionBlocked,

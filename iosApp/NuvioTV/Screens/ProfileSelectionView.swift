@@ -247,6 +247,8 @@ struct ProfileSelectionView: View {
     private var pinPromptInputs: PinPromptRule.Inputs {
         PinPromptSession(shown: pinPrompt, unlock: startupUnlock).inputs(
             list: currentListState(),
+            // Review r8: the repository's state as of now, which the published snapshot may lag.
+            authoritative: PinPromptRule.listState(ProfileRepository.shared.state.value_ as? ProfileState),
             isCurrentAccount: { IdentityGate.shared.isCurrentAccountToken(token: $0) },
             identityRevision: identity.revision,
             interactionBlocked: model.isSwitching || identity.coverVisible

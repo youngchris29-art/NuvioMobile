@@ -87,11 +87,13 @@ final class PinPromptRuleTests: XCTestCase {
         Rule.ShownPrompt(row: row, action: action, nonce: nonce, isStartup: startup)
     }
 
-    private func inputs(target: DisplayedProfile? = nil, list: Rule.ListState, current: Bool = true,
-                        blocked: Bool = false, shown: Rule.ShownPrompt? = nil, revision: Int = 0,
+    /// `authoritative` nil = the repository agrees with the published list (no lag).
+    private func inputs(target: DisplayedProfile? = nil, list: Rule.ListState, authoritative: Rule.ListState? = nil,
+                        current: Bool = true, blocked: Bool = false, shown: Rule.ShownPrompt? = nil, revision: Int = 0,
                         identityRevision: Int = 0) -> Rule.Inputs {
-        Rule.Inputs(unlockRevision: revision, target: target, list: list, shownAccountCurrent: current,
-                    identityRevision: identityRevision, interactionBlocked: blocked, shown: shown)
+        Rule.Inputs(unlockRevision: revision, target: target, list: list, authoritative: authoritative ?? list,
+                    shownAccountCurrent: current, identityRevision: identityRevision, interactionBlocked: blocked,
+                    shown: shown)
     }
 
     // MARK: - step, the 6.2 table in order
@@ -162,6 +164,87 @@ final class PinPromptRuleTests: XCTestCase {
         let renamed = F.rows([F.profile(1, id: "a1"), F.profile(2, id: "a2", pin: true, name: "Renamed")], F.tokenA)
         XCTAssertEqual(Rule.step(inputs(target: F.a2, list: .loaded(token: F.tokenA, rows: renamed))), .present(renamed[1]))
         XCTAssertEqual(Rule.step(inputs(target: F.a2, list: .loaded(token: F.tokenA, rows: F.listA))), .present(F.a2))
+    }
+
+    // MARK: - review r8: the published list lags the repository
+
+    /// The extended table: the authoritative state decides whether the target stands, the published
+    /// list only when the pad can show. Every pair of states, against the prose rule.
+    func testR8TargetOverAuthoritativeAndPublishedStates() {
+        let target = F.listAReplaced[1]    // decided from the repository: slot 2 is now "a2-new", locked
+        let states: [(String, Rule.ListState)] = [
+            ("not loaded", .notLoaded),
+            ("A, a2-new locked", .loaded(token: F.tokenA, rows: F.listAReplaced)),
+            ("A, old a2", .loaded(token: F.tokenA, rows: F.listA)),
+            ("A, slot gone", .loaded(token: F.tokenA, rows: F.listAGone)),
+            ("A, a2-new unlocked", .loaded(token: F.tokenA, rows: F.rows([F.profile(1, id: "a1"), F.profile(2, id: "a2-new")], F.tokenA))),
+            ("A, empty", .loaded(token: F.tokenA, rows: [])),
+            ("B", .loaded(token: F.tokenB, rows: F.listB)),
+        ]
+        for (authName, auth) in states {
+            for (listName, list) in states {
+                for blocked in [false, true] {
+                    let got = Rule.step(inputs(target: target, list: list, authoritative: auth, blocked: blocked))
+                    let authLive: DisplayedProfile?? = {
+                        guard case .loaded(_, let rows) = auth else { return .none }      // unknown
+                        return .some(Rule.match(target, in: rows))
+                    }()
+                    let want: Rule.Step
+                    if blocked {
+                        want = .wait                               // the picker busy: nothing decided
+                    } else if case .some(let row) = authLive, row == nil || row?.profile.pinEnabled == false {
+                        want = .dropTarget                         // gone, account changed, or unlocked
+                    } else if case .loaded(_, let rows) = list {
+                        if let live = Rule.match(target, in: rows), live.profile.pinEnabled { want = .present(live) }
+                        else { want = authLive == nil ? .dropTarget : .wait }   // stale only if the repository vouches
+                    } else {
+                        want = .wait
+                    }
+                    XCTAssertEqual(got, want, "auth=\(authName) list=\(listName) blocked=\(blocked)")
+                    if case .present(let row) = got { XCTAssertTrue(row.profile.pinEnabled, "never a pad for an open row") }
+                }
+            }
+        }
+    }
+
+    /// The finding's ordering: the decision reads the new locked row from the repository while the
+    /// published snapshot still holds the old one. That is a wait, not a drop; the target stays.
+    func testR8AStaleSnapshotWaitsInsteadOfDroppingTheTarget() {
+        var session = PinPromptSession(shown: nil, unlock: StartupUnlock())
+        let repository = Rule.ListState.loaded(token: F.tokenA, rows: F.listAReplaced)
+        let staleSnapshot = Rule.ListState.loaded(token: F.tokenA, rows: F.listA)
+        session.unlock.apply(.decided(F.listAReplaced[1]))
+        let k = session.inputs(list: staleSnapshot, authoritative: repository, isCurrentAccount: { _ in true },
+                               identityRevision: 0, interactionBlocked: false)
+        XCTAssertEqual(session.evaluate(k), .wait)
+        XCTAssertEqual(session.unlock.target, F.listAReplaced[1], "the target was dropped on a stale snapshot")
+        XCTAssertNil(session.shown, "no pad on the stale row")
+    }
+
+    /// ...then the snapshot catches up: the key moves and the pad opens on the live locked row.
+    func testR8TheSnapshotCatchesUpAndThePadOpens() {
+        var session = PinPromptSession(shown: nil, unlock: StartupUnlock())
+        let repository = Rule.ListState.loaded(token: F.tokenA, rows: F.listAReplaced)
+        session.unlock.apply(.decided(F.listAReplaced[1]))
+        let k1 = session.inputs(list: .loaded(token: F.tokenA, rows: F.listA), authoritative: repository,
+                                isCurrentAccount: { _ in true }, identityRevision: 0, interactionBlocked: false)
+        XCTAssertEqual(session.evaluate(k1), .wait)
+        let k2 = session.inputs(list: repository, authoritative: repository, isCurrentAccount: { _ in true },
+                                identityRevision: 0, interactionBlocked: false)
+        XCTAssertNotEqual(k2, k1, "the snapshot's delivery moves the key")
+        XCTAssertEqual(session.evaluate(k2), .present(F.listAReplaced[1]))
+        XCTAssertEqual(session.shown?.row, F.listAReplaced[1])
+        XCTAssertEqual(session.shown?.isStartup, true)
+        XCTAssertEqual(session.shown?.action, .select, "a pad, never an enter")
+    }
+
+    /// The repository lost the row (or changed account) while the snapshot still shows it: dropped,
+    /// never a pad over a removed row.
+    func testR8TheRepositoryLosingTheRowDropsEvenIfTheSnapshotStillHasIt() {
+        let stale = Rule.ListState.loaded(token: F.tokenA, rows: F.listA)
+        XCTAssertEqual(Rule.step(inputs(target: F.a2, list: stale, authoritative: .loaded(token: F.tokenA, rows: F.listAGone))), .dropTarget)
+        XCTAssertEqual(Rule.step(inputs(target: F.a2, list: stale, authoritative: .loaded(token: F.tokenB, rows: F.listB))), .dropTarget)
+        XCTAssertEqual(Rule.step(inputs(target: F.a2, list: stale, authoritative: .loaded(token: F.tokenA, rows: F.listAUnlocked))), .dropTarget)
     }
 
     // MARK: - ordering (round 1 #1)
