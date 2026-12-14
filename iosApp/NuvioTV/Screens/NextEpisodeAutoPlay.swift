@@ -96,9 +96,6 @@ final class NextEpisodeEngine: ObservableObject {
     /// preload (`releaseIdleSourceList`), so the native transport bar never loads it again for the
     /// same playback; cleared by anything that blanks the rows (`cancelSourceLoad`, a new load).
     private var sourceListSettled = false
-    /// Insights review r4 (P2): the native transport bar asked for the list while a next-episode
-    /// preload was pending, so the list was held (busy line) instead of clearing the preload.
-    private var sourcesHeldForPreload = false
     /// W4 Stage B review (finding 1): the list for the playing episode was asked for while a pick
     /// watch still listens to the next episode's request on the same shared flow. Loading it then
     /// would clear that flow and blind the retry walk's wait, so it stays deferred on its busy
@@ -672,7 +669,6 @@ final class NextEpisodeEngine: ObservableObject {
         sourcesWatcher = nil
         sourceListOwnsFlow = false
         sourceListSettled = false
-        sourcesHeldForPreload = false
         sourcesDeadlineTask?.cancel()
         sourcesDeadlineTask = nil
         tearDownSearch()
@@ -1057,17 +1053,14 @@ final class NextEpisodeEngine: ObservableObject {
 
     /// Review r3 #4 / r4 #2: a change found on rows kept after the list released the flow to the
     /// preload: the kept rows go (one place for the flags), and a fresh list loads, or, while the
-    /// next-episode preload still owns the flow, the list is held on its busy line exactly as a bar
-    /// raise holds it (`transportBarSourcesShown`), so the retry never clears the preload.
+    /// next-episode preload still owns the flow, it is suspended first exactly as a bar raise does
+    /// (`transportBarSourcesShown`, review r7) and re-arms once the list is in.
     private func reopenReleasedSourceList() {
         sourceListRequest.cancel()
         sources = []
         sourcesLoading = false
         sourceListSettled = false
-        if preloadPending {
-            holdSourceListForPreload()
-            return
-        }
+        if preloadPending { suspendPreloadForSourceList() }
         loadSources()
     }
 
@@ -1339,9 +1332,8 @@ final class NextEpisodeEngine: ObservableObject {
         // subs early). Never while the in-player source list is still loading on the shared
         // streams flow; an idle (finished) list hands the flow over and keeps its rows
         // (Insights review r4, `releaseIdleSourceList`).
-        // Review r5 (P2): a seek back out of the lead window drops a preload nobody used yet, so a
-        // native Sources list held for it loads on the next bar raise and the preload re-fires on
-        // the way back in (the repository replays a matching request key, so that costs little).
+        // Review r5 (P2): a seek back out of the lead window drops a preload nobody used yet, and the
+        // preload re-fires on the way back in (review r7: a Sources request suspends it the same way) (the repository replays a matching request key, so that costs little).
         // Upstream 1f94fa45a0 (6a): the lead window also opens one lead before a skip that lands on
         // a post-credits scene or a credits tail, so a skip into a short scene does not reach the
         // card before any sources are loaded. The fire and drop branches read the same `inWindow`,
@@ -1358,14 +1350,6 @@ final class NextEpisodeEngine: ObservableObject {
             if !inWindow {
                 preloaded = false
                 endPreloadRequest()
-                if sourcesHeldForPreload {
-                    sourcesHeldForPreload = false
-                    sourcesBlockedBySearch = false
-                    sourcesBlockedByJump = false
-                    // Review r6: the seek usually raised the bar, so the Sources menu is on screen;
-                    // load it now (as `searchEnded` does) rather than fall to the false empty state.
-                    if sourceColumnVisible { loadSources() }
-                }
                 print("[UpNext] left the preload lead window (pos=\(Int(positionSec))s) — preload dropped")
             }
         }
@@ -1851,7 +1835,6 @@ final class NextEpisodeEngine: ObservableObject {
         }
         sourcesHeldForPick = false
         endPickHoldBound()
-        sourcesHeldForPreload = false
         sourcesBlockedBySearch = false
         sourcesBlockedByJump = false
         guard wasBlocked, sourceColumnVisible, !suppressSourceReload,
@@ -1873,30 +1856,35 @@ final class NextEpisodeEngine: ObservableObject {
     /// `noteSourceListClosed`, which would drop it and reload it on the next raise). A list that is
     /// loading, or deferred behind an up-next search, is left alone (the search end reloads it while
     /// the bar is up; otherwise the next raise does). A pending next-episode preload is never
-    /// cleared for it: the list is held with the "next episode" busy line until a search takes
-    /// over or the preload goes away (the next raise then loads it). mpv keeps its own path: its
-    /// Sources column calls `loadSources` on appear and `panelOpen` closing releases the list.
+    /// suspended for it once (review r7, `NextEpisodeTriggerPolicy.sourcesRequest`): the list loads
+    /// now, and the preload re-arms by itself on the next tick inside its window once the list is idle
+    /// (the fire branch waits for a loading list, then takes the flow and keeps the rows). The list
+    /// latches once it has rows, so this costs one extra next-episode request per playback at most.
+    /// mpv keeps its own path: its Sources column calls `loadSources` on appear and `panelOpen`
+    /// closing releases the list.
     func transportBarSourcesShown() {
         sourceColumnAppeared()
-        if sourcesHeldForPreload, !preloadPending {
-            sourcesHeldForPreload = false
-            sourcesBlockedBySearch = false
-            sourcesBlockedByJump = false
-        }
-        guard !sourcesBlockedBySearch, !sourcesLoading, !sourceListSettled else { return }
-        if preloadPending {
-            holdSourceListForPreload()
+        switch NextEpisodeTriggerPolicy.sourcesRequest(
+            blockedBySearch: sourcesBlockedBySearch, listLoading: sourcesLoading,
+            listSettled: sourceListSettled, preloadPending: preloadPending
+        ) {
+        case .leaveAlone:
             return
+        case .load:
+            loadSources()
+        case .suspendPreloadThenLoad:
+            suspendPreloadForSourceList()
+            loadSources()
         }
-        loadSources()
     }
 
-    /// The list waits on the "next episode" busy line while a next-episode preload owns the flow.
-    private func holdSourceListForPreload() {
-        sourcesHeldForPreload = true
-        sourcesBlockedBySearch = true
-        sourcesBlockedByJump = false
-        print("[UpNext] source list held: a next-episode preload owns the flow")
+    /// Review r7 (P2): the viewer's request for the current episode's sources wins over a pending
+    /// next-episode preload (which, since 6a, can open well before the outro). The preload is dropped
+    /// unused; the fire branch of `onProgress` re-arms it once the list no longer loads.
+    private func suspendPreloadForSourceList() {
+        preloaded = false
+        endPreloadRequest()
+        print("[UpNext] preload suspended: the viewer asked for this episode's sources (re-arms once the list is in)")
     }
 
     /// The native transport bar went away: the list is off screen but keeps its rows and, while
@@ -2862,6 +2850,30 @@ enum NextEpisodeTriggerPolicy {
                             holdUntilSec: holdUntilSec, endOfFileSlack: endOfFileSlack) { return true }
         guard let skipStartMs = postCreditsSkipStartMs else { return false }
         return Int64((positionSec + leadSec) * 1000) >= skipStartMs   // whole ms, as reachesThreshold does
+    }
+
+    /// Review r7: what a request for the current episode's sources (the native transport bar coming
+    /// up) does.
+    enum SourcesRequest: Equatable {
+        /// Deferred behind a search, already loading, or already in: nothing.
+        case leaveAlone
+        case load
+        /// A next-episode preload no search has used yet owns the flow: drop it, load the list; the
+        /// preload re-arms on a later tick once the list is idle.
+        case suspendPreloadThenLoad
+    }
+
+    /// | blocked by search | loading | settled | preload pending | request                |
+    /// |-------------------|---------|---------|-----------------|------------------------|
+    /// | yes               | -       | -       | -               | leaveAlone             |
+    /// | no                | yes     | -       | -               | leaveAlone             |
+    /// | no                | no      | yes     | -               | leaveAlone             |
+    /// | no                | no      | no      | yes             | suspendPreloadThenLoad |
+    /// | no                | no      | no      | no              | load                   |
+    static func sourcesRequest(blockedBySearch: Bool, listLoading: Bool, listSettled: Bool,
+                               preloadPending: Bool) -> SourcesRequest {
+        if blockedBySearch || listLoading || listSettled { return .leaveAlone }
+        return preloadPending ? .suspendPreloadThenLoad : .load
     }
 
     /// How far ahead of the threshold the preload fires: one auto-play timeout window (upstream),

@@ -1114,23 +1114,19 @@ final class NextEpisodeEngineTests: XCTestCase {
         XCTAssertEqual(engine.sources.count, 1)
     }
 
-    /// Review r5 (P2): a seek back out of the lead window drops the unused preload, so a list
-    /// held for it loads on the next raise, and the preload fires again on the way back in.
-    func testSeekBackOutOfTheLeadWindowReleasesAHeldList() {
+    /// Review r5 (P2) / r7: a Sources request in the lead window suspends the preload and loads the
+    /// list; a seek back out and in again fires the preload once more, and the list keeps its rows.
+    func testSeekBackOutOfTheLeadWindowAfterASourcesRequestRefiresThePreload() {
         let recorder = Recorder()
         let engine = makeEngine(trigger: trigger(percent: 99, preload: true), recorder: recorder)
         engine.onProgress(positionSec: 2346, durationSec: Self.duration)
         engine.transportBarSourcesShown()
-        XCTAssertTrue(engine.sourcesBlockedBySearch, "held behind the preload")
-        engine.transportBarSourcesHidden()
-
-        engine.onProgress(positionSec: 1200, durationSec: Self.duration)   // seek back
-        XCTAssertFalse(engine.sourcesBlockedBySearch, "the hold outlived the seek back")
-        engine.transportBarSourcesShown()
-        XCTAssertEqual(recorder.calls, [nextLoad, currentLoad], "the next raise did not load the list")
+        XCTAssertFalse(engine.sourcesBlockedBySearch, "held behind the preload")
+        XCTAssertEqual(recorder.calls, [nextLoad, currentLoad])
         recorder.callbacks.last?(listState([directStream()]))
         engine.transportBarSourcesHidden()
 
+        engine.onProgress(positionSec: 1200, durationSec: Self.duration)   // seek back
         engine.onProgress(positionSec: 1201, durationSec: Self.duration)
         XCTAssertEqual(recorder.calls, [nextLoad, currentLoad], "outside the window: no preload")
         engine.onProgress(positionSec: 2346, durationSec: Self.duration)
@@ -1149,26 +1145,6 @@ final class NextEpisodeEngineTests: XCTestCase {
         XCTAssertEqual(engine.upNextEpisode?.id, "tt1:1:2", "the jump took over the Up Next pill")
         engine.finishWithoutStreamForTesting()
         XCTAssertEqual(engine.upNextEpisode?.id, "tt1:1:2", "the failed jump's episode is on the pill")
-    }
-
-    /// Review r6: the seek back lands with the bar still up (the seek raised it), so the held list
-    /// loads right then instead of falling to "No alternate sources found yet.".
-    func testSeekBackWithTheBarUpLoadsTheHeldListAtOnce() {
-        let recorder = Recorder()
-        let engine = makeEngine(trigger: trigger(percent: 99, preload: true), recorder: recorder)
-        engine.onProgress(positionSec: 2346, durationSec: Self.duration)
-        engine.transportBarSourcesShown()
-        XCTAssertTrue(engine.sourcesBlockedBySearch, "held behind the preload")
-
-        engine.onProgress(positionSec: 1200, durationSec: Self.duration)   // seek back, bar up
-        XCTAssertEqual(recorder.calls, [nextLoad, currentLoad], "the visible held list did not load")
-        XCTAssertFalse(engine.sourcesBlockedBySearch)
-        XCTAssertTrue(engine.sourcesLoading)
-        XCTAssertNotEqual(NativeTransportMenus.sourcesState(engine).0, .empty, "the menu fell to the empty state")
-        recorder.callbacks.last?(listState([directStream()]))
-        XCTAssertEqual(engine.sources.count, 1)
-        engine.transportBarSourcesShown()
-        XCTAssertEqual(recorder.calls, [nextLoad, currentLoad], "a later raise loaded it again")
     }
 
     /// Review r5 (P3): stands in for `Hooks.sourceListDeadline`; returns when the test fires it.
@@ -1266,36 +1242,99 @@ final class NextEpisodeEngineTests: XCTestCase {
         XCTAssertEqual(engine.sources.count, 1)
     }
 
-    /// A completed preload survives the list: a first raise inside the lead window holds the list
-    /// (busy line) instead of clearing the flow, on every raise, and the preload never re-fires.
-    /// Once the up-next search used the preload and the card is cancelled, the held list loads
-    /// while the bar is up.
-    func testCompletedPreloadSurvivesTheTransportBarList() {
+    /// Review r7 (P2): a raise inside the lead window with no list yet suspends the pending preload
+    /// and loads the current episode's list (never the busy line); while it loads the preload waits,
+    /// once it is in the preload re-arms on the next tick and takes the flow with the rows kept, and
+    /// later raises change nothing. The search still starts at the threshold.
+    func testSourcesRequestInTheLeadWindowSuspendsThePreloadThenItRearms() {
         let recorder = Recorder()
         let engine = makeEngine(trigger: trigger(percent: 99, preload: true), recorder: recorder)
 
         engine.onProgress(positionSec: 2346, durationSec: Self.duration)
         XCTAssertEqual(recorder.calls, [nextLoad])
 
-        for position in [2348.0, 2350] {
-            engine.transportBarSourcesShown()
-            XCTAssertTrue(engine.sourcesBlockedBySearch, "the held list shows the busy line")
-            XCTAssertFalse(engine.sourcesBlockedByJump)
-            XCTAssertFalse(engine.sourcesLoading)
+        engine.transportBarSourcesShown()
+        XCTAssertFalse(engine.sourcesBlockedBySearch, "the list sat on the busy line behind the preload")
+        XCTAssertTrue(engine.sourcesLoading)
+        XCTAssertEqual(recorder.calls, [nextLoad, currentLoad])
+        engine.onProgress(positionSec: 2348, durationSec: Self.duration)
+        XCTAssertEqual(recorder.calls, [nextLoad, currentLoad], "the preload re-fired over a loading list")
+
+        recorder.callbacks.last?(listState([directStream()]))
+        engine.onProgress(positionSec: 2350, durationSec: Self.duration)
+        XCTAssertEqual(recorder.calls, [nextLoad, currentLoad, nextLoad], "the preload did not re-arm")
+        XCTAssertEqual(engine.sources.count, 1, "the re-armed preload blanked the list")
+
+        for position in [2352.0, 2354] {
             engine.transportBarSourcesHidden()
+            engine.transportBarSourcesShown()
             engine.onProgress(positionSec: position, durationSec: Self.duration)
         }
-        XCTAssertEqual(recorder.calls, [nextLoad], "the list load or a re-fire wiped the preload")
-        XCTAssertEqual(recorder.clears, 0, "the preload's results were cleared")
-        XCTAssertEqual(recorder.watches, 0)
+        XCTAssertEqual(recorder.calls, [nextLoad, currentLoad, nextLoad], "a later raise suspended it again")
 
-        engine.transportBarSourcesShown()            // held again, bar up
         engine.onProgress(positionSec: 2380, durationSec: Self.duration)   // the up-next search starts
         XCTAssertEqual(recorder.searchBegan, 1)
-        engine.cancel()                              // the card is dismissed: the preload is spent
-        XCTAssertFalse(engine.sourcesBlockedBySearch)
-        XCTAssertTrue(engine.sourcesLoading, "the held list did not load once the preload was gone")
-        XCTAssertEqual(recorder.calls.last, currentLoad)
+    }
+
+    /// Review r7 (P2): the 6a skip-based window opens before the outro. The viewer lets the outro and
+    /// the post-credits scene play, pauses (ticks repeat the same position, short of the card's
+    /// threshold) and opens Sources: the list loads at once, and the preload re-arms while paused.
+    func testSourcesDuringTheSkipBasedWindowLoadAndThePreloadRearmsWhilePaused() {
+        let recorder = Recorder()
+        let engine = makeEngine(trigger: trigger(percent: 99, preload: true), recorder: recorder)
+        engine.skipIntervals = [skip(2000, 2090, "outro"), skip(2095, 2110, "post-credits")]
+
+        for position in [1971.0, 2000, 2050, 2095, 2112] {
+            engine.onProgress(positionSec: position, durationSec: Self.duration)
+        }
+        XCTAssertEqual(recorder.calls, [nextLoad], "the skip-based window fired the preload")
+
+        engine.transportBarSourcesShown()                                    // paused at 2112
+        XCTAssertFalse(engine.sourcesBlockedBySearch, "the list was held behind the early preload")
+        XCTAssertTrue(engine.sourcesLoading)
+        XCTAssertNotEqual(NativeTransportMenus.sourcesState(engine).0, .blocked(jump: false))
+        XCTAssertEqual(recorder.calls, [nextLoad, currentLoad])
+
+        recorder.callbacks.last?(listState([directStream()]))
+        XCTAssertEqual(engine.sources.count, 1)
+        engine.onProgress(positionSec: 2112, durationSec: Self.duration)     // a paused tick
+        XCTAssertEqual(recorder.calls, [nextLoad, currentLoad, nextLoad], "the preload did not re-arm while paused")
+        XCTAssertEqual(engine.sources.count, 1)
+        XCTAssertEqual(engine.phase, .hidden)
+    }
+
+    /// Review r7 (P2): the viewer replaces a broken stream from the list the suspended preload let
+    /// load; the switch goes through, and the preload re-arms on the next tick inside its window.
+    func testThePreloadRearmsAfterTheSourceSwitch() {
+        let recorder = Recorder()
+        let engine = makeEngine(trigger: trigger(percent: 99, preload: true), recorder: recorder)
+        engine.skipIntervals = [skip(2000, 2090, "outro"), skip(2095, 2110, "post-credits")]
+        engine.onProgress(positionSec: 1971, durationSec: Self.duration)
+        engine.transportBarSourcesShown()
+        recorder.callbacks.last?(listState([directStream()]))
+        XCTAssertEqual(recorder.calls, [nextLoad, currentLoad])
+
+        XCTAssertTrue(engine.playSource(stream(url: "https://cdn.example.com/s1e1-other.mkv")))
+        XCTAssertEqual(recorder.played.count, 1, "the source switch did not go through")
+        engine.onProgress(positionSec: 1975, durationSec: Self.duration)
+        XCTAssertEqual(recorder.calls, [nextLoad, currentLoad, nextLoad], "the preload did not re-arm after the switch")
+    }
+
+    func testSourcesRequestTable() {
+        typealias P = NextEpisodeTriggerPolicy
+        for blocked in [false, true] {
+            for loading in [false, true] {
+                for settled in [false, true] {
+                    for pending in [false, true] {
+                        let want: P.SourcesRequest = (blocked || loading || settled) ? .leaveAlone
+                            : (pending ? .suspendPreloadThenLoad : .load)
+                        XCTAssertEqual(P.sourcesRequest(blockedBySearch: blocked, listLoading: loading,
+                                                        listSettled: settled, preloadPending: pending), want,
+                                       "blocked=\(blocked) loading=\(loading) settled=\(settled) pending=\(pending)")
+                    }
+                }
+            }
+        }
     }
 
     /// The installer (the native transport bar's tools) end to end: bar cycles reach the engine
