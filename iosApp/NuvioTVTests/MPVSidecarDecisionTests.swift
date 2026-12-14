@@ -244,6 +244,69 @@ final class MPVSidecarDecisionTests: XCTestCase {
         }
     }
 
+    /// Code r6 P2 #1: a download's cookies go back only to the exact origin that set them.
+    func testCookieJarTable() {
+        let u: (String) -> URL = { URL(string: $0)! }
+        var jar = MPVSidecarFetchCheck.CookieJar()
+        jar.store([("hop", "fake-hop", false), ("b", "2", false)], from: u("https://s.example/a.srt"))
+        let rows: [(String, String?, String)] = [
+            ("https://s.example/next.srt", "b=2; hop=fake-hop", "same origin, any path, sorted"),
+            ("https://S.EXAMPLE:443/next.srt", "b=2; hop=fake-hop", "same origin spelled differently"),
+            ("http://s.example/next.srt", nil, "scheme differs"),
+            ("https://s.example:8443/next.srt", nil, "port differs"),
+            ("https://cdn.s.example/next.srt", nil, "subdomain"),
+            ("https://example/next.srt", nil, "parent domain"),
+            ("https://other.example/next.srt", nil, "another host"),
+            ("ftp://s.example/next.srt", nil, "not http"),
+        ]
+        for (target, header, why) in rows { XCTAssertEqual(jar.header(for: u(target)), header, why) }
+        jar.store([("hop", "", true)], from: u("https://s.example/b.srt"))
+        XCTAssertEqual(jar.header(for: u("https://s.example/c.srt")), "b=2", "an expired cookie is removed")
+        jar.store([("b", "", true)], from: u("https://s.example/b.srt"))
+        XCTAssertNil(jar.header(for: u("https://s.example/c.srt")))
+        XCTAssertEqual(jar.byOrigin, [:])
+        jar.store([("x", "1", false)], from: u("file:///tmp/a"))
+        XCTAssertEqual(jar.byOrigin, [:], "no origin, nothing stored")
+        XCTAssertEqual(MPVSidecarFetchCheck.CookieJar(), MPVSidecarFetchCheck.CookieJar(), "every download starts empty")
+    }
+
+    /// Code r6 P2 #2: the head keeps room for a full pair whatever speculative work holds.
+    func testSpeculativeWorkCannotStarveTheHead() {
+        let cap = MPVSidecarFetchCheck.maxBytes, budget = MPVSidecarFetchCheck.budgetBytes
+        let reserve = MPVSidecarFetchCheck.reserve(speculative: true)
+        XCTAssertEqual(MPVSidecarFetchCheck.reserve(speculative: false), 0)
+        XCTAssertLessThanOrEqual((budget - reserve) + 2 * cap, budget, "speculative maximum plus a full head pair fits")
+        // The issue's case: two non-preferred ~90 MiB bitmap files run ahead while the slot waits.
+        let big: Int64 = 90 * 1024 * 1024
+        let first = MPVSidecarFetchCheck.body(received: big, othersOnDisk: 0, reserve: reserve)
+        XCTAssertEqual(first, .budget, "a speculative 90 MiB file runs into the head's reserve")
+        XCTAssertTrue(MPVSidecarFetchCheck.defers(.failed(first!), speculative: true), "and waits, not fails")
+        XCTAssertNil(MPVSidecarFetchCheck.body(received: big, othersOnDisk: budget - reserve, reserve: 0),
+                     "the preferred file, at the head, fits next to the most speculative work can hold")
+        XCTAssertNil(MPVSidecarFetchCheck.commit(total: 2 * cap, othersOnDisk: budget - reserve, reserve: 0))
+        // Deferral is only for speculative budget hits.
+        XCTAssertFalse(MPVSidecarFetchCheck.defers(.failed(.budget), speculative: false))
+        XCTAssertFalse(MPVSidecarFetchCheck.defers(.failed(.status), speculative: true))
+        XCTAssertFalse(MPVSidecarFetchCheck.defers(.saved("/x"), speculative: true))
+    }
+
+    /// Code r6 P2 #2: displaced finished copies leave the budget; deferred work restarts only as head.
+    func testFetchPlanEvictsAndDefers() {
+        typealias P = MPVSidecarFetchCheck.FetchPlan
+        let rows: [(wanted: [String], running: [String], done: Set<String>, deferred: Set<String>, head: String?, plan: P, why: String)] = [
+            (["p", "a", "b"], [], ["np1", "np2"], [], "p", P(start: ["p", "a", "b"], cancel: [], evict: ["np1", "np2"]),
+             "the issue: a preferred file displaced two finished non-preferred copies"),
+            (["p", "np1", "a"], [], ["np1", "np2"], [], "p", P(start: ["p", "a"], cancel: [], evict: ["np2"]), "a still-wanted copy stays"),
+            (["h", "a", "b"], [], [], ["a"], "h", P(start: ["h", "b"], cancel: [], evict: []), "deferred waits"),
+            (["a", "b"], [], [], ["a"], "a", P(start: ["a", "b"], cancel: [], evict: []), "deferred restarts as head"),
+            (["a", "b"], [], [], ["a", "b"], nil, P(start: [], cancel: [], evict: []), "no head: all deferred wait"),
+        ]
+        for row in rows {
+            XCTAssertEqual(MPVSidecarFetchCheck.fetchPlan(wanted: row.wanted, running: row.running, done: row.done,
+                                                          limit: 3, deferred: row.deferred, head: row.head), row.plan, row.why)
+        }
+    }
+
     func testLocalNameTable() {
         let rows: [(String, String)] = [
             ("https://s.example/a/en.srt", "3-7.srt"), ("https://s.example/en.ASS", "3-7.ass"),

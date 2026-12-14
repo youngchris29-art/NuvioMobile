@@ -84,9 +84,9 @@ nonisolated enum MPVSidecarFetchCheck {
 
     /// While the body arrives: `received` for this file, `othersOnDisk` for everything else (finished
     /// copies plus the other downloads' bytes so far).
-    static func body(received: Int64, othersOnDisk: Int64 = 0) -> Failure? {
+    static func body(received: Int64, othersOnDisk: Int64 = 0, reserve: Int64 = 0) -> Failure? {
         if received > maxBytes { return .tooLarge }
-        if othersOnDisk + received > budgetBytes { return .budget }
+        if othersOnDisk + received > budgetBytes - reserve { return .budget }
         return nil
     }
 
@@ -145,18 +145,40 @@ nonisolated enum MPVSidecarFetchCheck {
     struct FetchPlan: Equatable, Sendable {
         var start: [String]
         var cancel: [String]
+        /// Finished copies no longer wanted (displaced by higher-ranked files): deleted, so they stop
+        /// counting against the budget (code r6 P2 #2); fetched again if wanted again.
+        var evict: [String] = []
     }
 
-    static func fetchPlan(wanted: [String], running: [String], done: Set<String>, limit: Int) -> FetchPlan {
+    /// Room the head of the queue (the job holding the slot) always keeps: a full VobSub pair at
+    /// the per-file cap. Speculative downloads (every other wanted one) must fit in the budget minus
+    /// this (code r6 P2 #2), so they can never starve the file the viewer is waiting for.
+    static let headReserveBytes: Int64 = 2 * maxBytes
+
+    /// A speculative download that ran into the head's reserve is not a failure of its job: it waits
+    /// (deferred) and runs again, with the full budget, once its job holds the slot.
+    static func defers(_ result: MPVSidecarDownloader.Result, speculative: Bool) -> Bool {
+        speculative && result == .failed(.budget)
+    }
+
+    /// The reserve a download runs with: none for the head, `headReserveBytes` for speculative work.
+    static func reserve(speculative: Bool) -> Int64 { speculative ? headReserveBytes : 0 }
+
+    /// `deferred`: speculative downloads that hit the budget; they start again only as `head`.
+    static func fetchPlan(wanted: [String], running: [String], done: Set<String>, limit: Int,
+                          deferred: Set<String> = [], head: String? = nil) -> FetchPlan {
         let wantedSet = Set(wanted)
-        let missing = wanted.filter { !running.contains($0) && !done.contains($0) }
+        let missing = wanted.filter {
+            !running.contains($0) && !done.contains($0) && (!deferred.contains($0) || $0 == head)
+        }
+        let evict = done.filter { !wantedSet.contains($0) }.sorted()
         var room = limit - running.count
         var cancel: [String] = []
         for path in running.reversed() where !wantedSet.contains(path) && room < missing.count {
             cancel.append(path)
             room += 1
         }
-        return FetchPlan(start: Array(missing.prefix(max(0, room))), cancel: cancel)
+        return FetchPlan(start: Array(missing.prefix(max(0, room))), cancel: cancel, evict: evict)
     }
 
     /// When the task ends: accept the body (nil) or fail.
@@ -172,8 +194,39 @@ nonisolated enum MPVSidecarFetchCheck {
 
     /// An attempt's commit (code r4 P2 #2): every file already passed its own per-file checks while
     /// it arrived; together they answer only to the disk budget.
-    static func commit(total: Int64, othersOnDisk: Int64) -> Failure? {
-        othersOnDisk + total > budgetBytes ? .budget : nil
+    static func commit(total: Int64, othersOnDisk: Int64, reserve: Int64 = 0) -> Failure? {
+        othersOnDisk + total > budgetBytes - reserve ? .budget : nil
+    }
+
+    /// Cookies a subtitle host sets while one download follows its redirects (code r6 P2 #1). One
+    /// jar per download, never stored, never shared: a cookie goes back only to the exact origin
+    /// (scheme, host, effective port) that set it, on a hop the redirect rule follows. A stream
+    /// header never enters it, and a cookie never reaches any other origin. Pure.
+    struct CookieJar: Equatable, Sendable {
+        private(set) var byOrigin: [String: [String: String]] = [:]
+
+        static func originKey(_ url: URL) -> String? {
+            guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+            let port = url.port ?? (scheme == "https" ? 443 : 80)
+            return "\(scheme)://\(host):\(port)"
+        }
+
+        /// A response from `url` set these cookies (`expired`: Max-Age 0 or a past date removes one).
+        mutating func store(_ cookies: [(name: String, value: String, expired: Bool)], from url: URL) {
+            guard let key = Self.originKey(url) else { return }
+            var jar = byOrigin[key] ?? [:]
+            for cookie in cookies where !cookie.name.isEmpty {
+                jar[cookie.name] = cookie.expired ? nil : cookie.value
+            }
+            byOrigin[key] = jar.isEmpty ? nil : jar
+        }
+
+        /// The `Cookie` header for a request to `url`: only what `url`'s own origin set.
+        func header(for url: URL) -> String? {
+            guard let key = Self.originKey(url), let jar = byOrigin[key], !jar.isEmpty else { return nil }
+            return jar.keys.sorted().map { "\($0)=\(jar[$0]!)" }.joined(separator: "; ")
+        }
     }
 
     enum Redirect: Equatable, Sendable {

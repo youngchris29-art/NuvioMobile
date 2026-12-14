@@ -30,6 +30,8 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         let localPath: String
         /// The caller's id for this attempt; `cancel(fetchId:)`.
         var fetchId: UInt64 = 0
+        /// Budget kept free for the head of the queue (`MPVSidecarFetchCheck.reserve(speculative:)`).
+        var reserveBytes: Int64 = 0
     }
 
     enum Result: Equatable, Sendable {
@@ -66,6 +68,8 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         let task: URLSessionDataTask
         let part: URL
         var carrying: Bool
+        /// This download's own cookies, across its redirect chain only (code r6 P2 #1).
+        var jar = MPVSidecarFetchCheck.CookieJar()
         var handle: FileHandle?
         var received: Int64 = 0
         let startedAt = ProcessInfo.processInfo.systemUptime
@@ -154,7 +158,8 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
                         completion: @escaping Completion) {
         staged[request.fetchId] = nil
         let total = done.reduce(Int64(0)) { $0 + $1.bytes }
-        if let failure = MPVSidecarFetchCheck.commit(total: total, othersOnDisk: committedBytes() + inProgressBytes()) {
+        if let failure = MPVSidecarFetchCheck.commit(total: total, othersOnDisk: committedBytes() + inProgressBytes(),
+                                                     reserve: request.reserveBytes) {
             discard(done.map(\.part), of: request)
             return completion(request.localPath, .failed(failure))
         }
@@ -351,7 +356,8 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         entry.received += Int64(data.count)
         entry.lastByteAt = ProcessInfo.processInfo.systemUptime
         if let failure = MPVSidecarFetchCheck.body(received: entry.received,
-                                                   othersOnDisk: committedBytes() + inProgressBytes(besides: entry)) {
+                                                   othersOnDisk: committedBytes() + inProgressBytes(besides: entry),
+                                                   reserve: entry.request.reserveBytes) {
             return fail(entry, failure)
         }
         do { try handle.write(contentsOf: data) } catch { fail(entry, .write) }
@@ -360,21 +366,33 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         guard let entry = entries[task.taskIdentifier], let target = request.url else { return completionHandler(nil) }
+        // The hop's own cookies go into this download's jar, keyed to the hop's origin.
+        if let from = response.url ?? task.currentRequest?.url {
+            let fields = response.allHeaderFields.reduce(into: [String: String]()) { out, pair in
+                if let key = pair.key as? String, let value = pair.value as? String { out[key] = value }
+            }
+            let now = Date()
+            entry.jar.store(HTTPCookie.cookies(withResponseHeaderFields: fields, for: from).map {
+                (name: $0.name, value: $0.value, expired: ($0.expiresDate.map { $0 <= now }) ?? false)
+            }, from: from)
+        }
         switch MPVSidecarFetchCheck.redirect(to: target, stream: entry.request.stream, carrying: entry.carrying) {
         case .refuse:
             completionHandler(nil)
         case .follow(let keepHeaders):
+            var next: URLRequest
             if keepHeaders {
-                var kept = request
-                kept.url = Self.withoutUserInfo(target)
-                return completionHandler(kept)
-            }
-            // Rebuilt from the target alone: no field of the original request is copied.
-            entry.carrying = false
-            var bare = URLRequest(url: Self.withoutUserInfo(target), cachePolicy: .reloadIgnoringLocalCacheData,
+                next = request
+                next.url = Self.withoutUserInfo(target)
+            } else {
+                // Rebuilt from the target alone: no field of the original request is copied.
+                entry.carrying = false
+                next = URLRequest(url: Self.withoutUserInfo(target), cachePolicy: .reloadIgnoringLocalCacheData,
                                   timeoutInterval: requestTimeout)
-            bare.httpShouldHandleCookies = false
-            completionHandler(bare)
+            }
+            next.httpShouldHandleCookies = false
+            next.setValue(entry.jar.header(for: target), forHTTPHeaderField: "Cookie")
+            completionHandler(next)
         }
     }
 

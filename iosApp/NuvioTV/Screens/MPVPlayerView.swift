@@ -357,9 +357,11 @@ final class MPVTVPlayerViewController: UIViewController {
     /// `eventQueue` only: the sidecar downloads started ahead of the `sub-add` stage
     /// (`MPVSubtitleSideLoadQueue.downloadsWanted`), by local path: running, or done and waiting for
     /// their job to reach the slot. Cleared by a reconnect's reset and by close.
-    private enum SidecarFetch { case running(UInt64), done(MPVSidecarDownloader.Result) }
+    private enum SidecarFetch { case running(UInt64, speculative: Bool), done(MPVSidecarDownloader.Result) }
     private var sidecarFetches: [String: SidecarFetch] = [:]
     private var sidecarFetchSerial: UInt64 = 0
+    /// `eventQueue` only: speculative downloads that hit the budget; restarted only as the head.
+    private var sidecarDeferred = Set<String>()
     /// `eventQueue` only: the log ring's subtitle attribution window is open for the load in flight.
     private var subtitleLoadWindowOpen = false
     private var fileLoaded = false
@@ -2312,16 +2314,22 @@ final class MPVTVPlayerViewController: UIViewController {
         var done = Set<String>()
         for (path, fetch) in sidecarFetches {
             switch fetch {
-            case .running(let serial): running.append((path, serial))
+            case .running(let serial, _): running.append((path, serial))
             case .done: done.insert(path)
             }
         }
+        let head = sidecarHeadPath
         let plan = MPVSidecarFetchCheck.fetchPlan(
             wanted: wantedJobs.map(\.source), running: running.sorted { $0.serial < $1.serial }.map(\.path),
-            done: done, limit: MPVSidecarFetchCheck.maxConcurrentDownloads)
+            done: done, limit: MPVSidecarFetchCheck.maxConcurrentDownloads, deferred: sidecarDeferred, head: head)
         for path in plan.cancel {
             // Displaced by higher-ranked files; started again when wanted.
-            if case .running(let serial)? = sidecarFetches[path] { sidecarDownloader.cancel(fetchId: serial) }
+            if case .running(let serial, _)? = sidecarFetches[path] { sidecarDownloader.cancel(fetchId: serial) }
+            sidecarFetches[path] = nil
+        }
+        for path in plan.evict {
+            // A finished copy displaced by higher-ranked files: off the budget (code r6 P2 #2).
+            if case .done(.saved(let saved))? = sidecarFetches[path] { sidecarDownloader.delete(path: saved) }
             sidecarFetches[path] = nil
         }
         for path in plan.start {
@@ -2330,10 +2338,13 @@ final class MPVTVPlayerViewController: UIViewController {
                   sideLoadMarker.allows(job.generation) else { continue }
             sidecarFetchSerial += 1
             let serial = sidecarFetchSerial
-            sidecarFetches[path] = .running(serial)
+            let speculative = path != head
+            if !speculative { sidecarDeferred.remove(path) }
+            sidecarFetches[path] = .running(serial, speculative: speculative)
             let request = MPVSidecarDownloader.Request(
                 generation: job.generation, remote: remote, stream: context.url,
-                headers: sendStreamHeaders ? sidecarStreamHeaders : [:], localPath: job.source, fetchId: serial)
+                headers: sendStreamHeaders ? sidecarStreamHeaders : [:], localPath: job.source, fetchId: serial,
+                reserveBytes: MPVSidecarFetchCheck.reserve(speculative: speculative))
             sidecarDownloader.fetch(request) { [weak self] path, result in
                 guard let self else { return }
                 self.eventQueue.async { [weak self] in
@@ -2346,11 +2357,18 @@ final class MPVTVPlayerViewController: UIViewController {
     /// `eventQueue` only: a download ended. It is delivered when its job holds the slot, else kept
     /// for when it does. One that a reset or a close already ended only deletes its copy.
     private func sidecarDownloadFinished(path: String, serial: UInt64, result: MPVSidecarDownloader.Result) {
-        guard case .running(serial)? = sidecarFetches[path], mpv != nil else {
+        guard case .running(serial, let speculative)? = sidecarFetches[path], mpv != nil else {
             // Ended or displaced. Its copy goes, unless a newer fetch of the same file owns that path.
             if case .saved(let saved) = result, sidecarFetches[path] == nil || mpv == nil {
                 sidecarDownloader.delete(path: saved)
             }
+            return
+        }
+        if MPVSidecarFetchCheck.defers(result, speculative: speculative) {
+            // Speculative work never fails a job on the head's room: it waits to be the head.
+            sidecarFetches[path] = nil
+            sidecarDeferred.insert(path)
+            pumpSubtitleSideLoads()
             return
         }
         if case .failed(let failure) = result {
@@ -2383,10 +2401,17 @@ final class MPVTVPlayerViewController: UIViewController {
     }
 
     /// `eventQueue` only: a reconnect's reset or a close ends every download started ahead.
+    /// `eventQueue` only: the download job holding the slot, if any.
+    private var sidecarHeadPath: String? {
+        guard let current = subtitleSideLoads.inFlight, !current.draining, current.phase == .downloading else { return nil }
+        return current.job.source
+    }
+
     private func endSidecarFetches() {
+        sidecarDeferred.removeAll()
         for (path, fetch) in sidecarFetches {
             switch fetch {
-            case .running(let serial): sidecarDownloader.cancel(fetchId: serial)
+            case .running(let serial, _): sidecarDownloader.cancel(fetchId: serial)
             case .done(.saved(let saved)): sidecarDownloader.delete(path: saved)
             case .done(.failed): break
             }

@@ -25,6 +25,8 @@ final class MPVSidecarLoopbackTests: XCTestCase {
         a.redirectTarget = { [unowned self] in "http://127.0.0.1:\(self.b.port)/from-a.srt" }
         b.redirectTarget = { [unowned self] in "http://127.0.0.1:\(self.a.port)/from-b.srt" }
         a.challengeRedirectTarget = { [unowned self] in "http://127.0.0.1:\(self.b.port)/challenge.srt" }
+        a.cookieRedirectTarget = { [unowned self] in "http://127.0.0.1:\(self.b.port)/needs-cookie.srt" }
+        b.cookieRedirectTarget = { [unowned self] in "http://127.0.0.1:\(self.b.port)/needs-cookie.srt" }
     }
 
     override func tearDown() {
@@ -203,6 +205,27 @@ final class MPVSidecarLoopbackTests: XCTestCase {
         guard case .saved? = first.result else { return XCTFail("cookie fixture failed") }
         _ = sideLoad("http://127.0.0.1:\(b.port)/after-cookie.srt", handle: nil, headers: Self.benign, downloader: d, token: 2)
         XCTAssertNil(try XCTUnwrap(b.hits(path: "/after-cookie.srt").first).headers["cookie"], "a cookie was sent back")
+    }
+
+    /// Code r6 P2 #1: a session cookie set on a redirect hop is sent on the next hop of the same
+    /// origin, and only within that download.
+    func testRedirectSessionCookieFollowsTheChainOnItsOrigin() throws {
+        let d = downloader()
+        let r = sideLoad("http://127.0.0.1:\(b.port)/cookie-hop.srt", handle: nil, headers: Self.benign, downloader: d, token: 1)
+        guard case .saved? = r.result else { return XCTFail("redirect-cookie exchange failed: \(String(describing: r.result))") }
+        XCTAssertEqual(b.hits(path: "/needs-cookie.srt").first?.headers["cookie"], "hop=fake-hop")
+        _ = sideLoad("http://127.0.0.1:\(b.port)/after-cookie.srt", handle: nil, headers: Self.benign, downloader: d, token: 2)
+        XCTAssertNil(try XCTUnwrap(b.hits(path: "/after-cookie.srt").first).headers["cookie"], "a cookie outlived its download")
+    }
+
+    /// Code r6 P2 #1: a cookie set by one origin never reaches another on a redirect.
+    func testRedirectCookieNeverReachesAnotherOrigin() throws {
+        let d = downloader()
+        let r = sideLoad("http://127.0.0.1:\(a.port)/cookie-hop.srt", handle: nil, headers: Self.benign, downloader: d, token: 1)
+        guard case .failed? = r.result else { return XCTFail("the other origin accepted a request without its cookie?") }
+        let landed = try XCTUnwrap(b.hits(path: "/needs-cookie.srt").first, "redirect not followed")
+        XCTAssertNil(landed.headers["cookie"], "A's cookie reached B")
+        XCTAssertTrue(b.hits.allSatisfy { streamHeaders(in: $0).isEmpty })
     }
 
     /// Code r1 P2 #1: the subtitle URL's own user and password still open its own host (as mpv's
@@ -417,6 +440,7 @@ final class HeaderLogServer: @unchecked Sendable {
     private(set) var port: UInt16 = 0
     var redirectTarget: () -> String = { "/" }
     var challengeRedirectTarget: () -> String = { "/" }
+    var cookieRedirectTarget: () -> String = { "/" }
     static let basicUserPw = "Basic dXNlcjpwdw=="   // user:pw (fake)
     static let bigBytes: Int64 = 9 * 1024 * 1024
     static let trickleChunks = 6
@@ -508,6 +532,11 @@ final class HeaderLogServer: @unchecked Sendable {
                 status = 401; extra = ["WWW-Authenticate: Basic realm=\"test\""]; body = Data("no".utf8)
             }
         case "/redirect-challenge.srt": status = 302; extra = ["Location: \(challengeRedirectTarget())"]; body = Data()
+        case "/cookie-hop.srt":
+            status = 302; body = Data()
+            extra = ["Set-Cookie: hop=fake-hop; Path=/", "Location: \(cookieRedirectTarget())"]
+        case "/needs-cookie.srt":
+            if !(headers["cookie"] ?? "").contains("hop=fake-hop") { status = 403; body = Data("no cookie".utf8) }
         case "/movie.idx": body = Data("# VobSub index file, v7 (do not modify this line!)\nsize: 720x480\nid: en, index: 0\ntimestamp: 00:00:00:500, filepos: 000000000\n".utf8)
         case "/movie.sub": body = Self.vobSubBody
         case "/lonely.sub": status = 404; body = Data("not found".utf8)
