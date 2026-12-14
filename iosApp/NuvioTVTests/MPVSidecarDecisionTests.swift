@@ -221,7 +221,27 @@ final class MPVSidecarDecisionTests: XCTestCase {
     func testTimeoutsFitTheLargestFileOnASlowLink() {
         let needed = Double(MPVSidecarFetchCheck.maxBytes) / Double(MPVSidecarFetchCheck.slowestSupportedBytesPerSec)
         XCTAssertGreaterThanOrEqual(MPVSidecarFetchCheck.resourceTimeoutSec, needed)
-        XCTAssertLessThan(MPVSidecarFetchCheck.requestTimeoutSec, 60)
+        XCTAssertLessThan(MPVSidecarFetchCheck.stallTimeoutSec, 60)
+        XCTAssertGreaterThanOrEqual(MPVSidecarFetchCheck.firstByteTimeoutSec, 60, "on-demand extraction (25 s and more)")
+        XCTAssertGreaterThan(MPVSidecarFetchCheck.requestTimeoutSec, MPVSidecarFetchCheck.firstByteTimeoutSec,
+                             "URLSession's own timeout never fires before the watchdog")
+    }
+
+    /// Code r5 P2 #2: one decision for both waits.
+    func testTimedOutTable() {
+        let rows: [(TimeInterval?, TimeInterval, Bool, String)] = [
+            (nil, 10, false, "waiting for the first byte, under the first-byte limit"),
+            (nil, 30, false, "extraction at 30 s is still waited for"),
+            (nil, 90, false, "at the limit"),
+            (nil, 90.5, true, "past the first-byte limit"),
+            (20, 30, false, "bytes flowing, 10 s since the last"),
+            (20, 35, false, "at the stall limit"),
+            (20, 35.5, true, "stalled after the first byte"),
+            (400, 410, false, "a long transfer that keeps progressing"),
+        ]
+        for (lastByte, now, expected, why) in rows {
+            XCTAssertEqual(MPVSidecarFetchCheck.timedOut(startedAt: 0, lastByteAt: lastByte, now: now), expected, why)
+        }
     }
 
     func testLocalNameTable() {

@@ -49,14 +49,27 @@ nonisolated enum MPVSidecarFetchCheck {
     static let budgetBytes: Int64 = 256 * 1024 * 1024
     /// Downloads running at once; the `sub-add` stage stays one at a time, in queue order.
     static let maxConcurrentDownloads = 3
-    /// Inactivity: no bytes for this long fails the download (a stalled host).
-    static let requestTimeoutSec: TimeInterval = 15
+    /// Before the first body byte: a media server may extract the subtitle on demand first (Jellyfin
+    /// can take 25 s and more; code r5 P2 #2).
+    static let firstByteTimeoutSec: TimeInterval = 90
+    /// After the first body byte: no bytes for this long fails the download (a stalled host).
+    static let stallTimeoutSec: TimeInterval = 15
+    /// The URLSession per-request (inactivity) backstop; the watchdog below decides first.
+    static var requestTimeoutSec: TimeInterval { firstByteTimeoutSec + 5 }
     /// The whole transfer (code r3 P2 #2): long enough for a `maxBytes` file at
     /// `slowestSupportedBytesPerSec` while bytes keep arriving; a stall still ends at
     /// `requestTimeoutSec`.
     static let resourceTimeoutSec: TimeInterval = 900
     /// 2 Mbit/s, a slow but ordinary connection.
     static let slowestSupportedBytesPerSec: Int64 = 250_000
+
+    /// The downloader's watchdog, one decision for both waits: before the first body byte the
+    /// first-byte limit runs from the start; after it, the stall limit runs from the latest byte.
+    static func timedOut(startedAt: TimeInterval, lastByteAt: TimeInterval?, now: TimeInterval,
+                         firstByte: TimeInterval = firstByteTimeoutSec, stall: TimeInterval = stallTimeoutSec) -> Bool {
+        guard let lastByteAt else { return now - startedAt > firstByte }
+        return now - lastByteAt > stall
+    }
 
     enum Failure: String, Equatable, Sendable {
         case status, tooLarge, budget, empty, transport, cancelled, write, refused, capped, loadFailed

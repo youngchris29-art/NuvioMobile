@@ -53,8 +53,10 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
 
     let directory: URL
     private let marker: MPVPlaybackMarker
-    private let requestTimeout: TimeInterval
+    private let firstByteTimeout: TimeInterval
+    private let stallTimeout: TimeInterval
     private let resourceTimeout: TimeInterval
+    private var requestTimeout: TimeInterval { firstByteTimeout + 5 }
     private let ioQueue = DispatchQueue(label: "nuvio.mpv.sidecars")
 
     private final class Entry {
@@ -66,6 +68,8 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         var carrying: Bool
         var handle: FileHandle?
         var received: Int64 = 0
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        var lastByteAt: TimeInterval?
         var status: Int?
         var failure: MPVSidecarFetchCheck.Failure?
         init(request: Request, remote: URL, completion: @escaping (StepResult) -> Void, task: URLSessionDataTask, part: URL) {
@@ -87,15 +91,19 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
     /// Part files of attempts that wait for their other file, by attempt.
     private var staged: [UInt64: [(part: URL, bytes: Int64)]] = [:]
     private var cancelledFetches = Set<UInt64>()
+    /// Ticks while downloads run: `MPVSidecarFetchCheck.timedOut` per entry.
+    private var watchdog: DispatchSourceTimer?
 
     init(marker: MPVPlaybackMarker,
          directory: URL = FileManager.default.temporaryDirectory
             .appendingPathComponent("mpv-sidecars-\(UUID().uuidString)", isDirectory: true),
-         requestTimeout: TimeInterval = MPVSidecarFetchCheck.requestTimeoutSec,
+         firstByteTimeout: TimeInterval = MPVSidecarFetchCheck.firstByteTimeoutSec,
+         stallTimeout: TimeInterval = MPVSidecarFetchCheck.stallTimeoutSec,
          resourceTimeout: TimeInterval = MPVSidecarFetchCheck.resourceTimeoutSec) {
         self.marker = marker
         self.directory = directory
-        self.requestTimeout = requestTimeout
+        self.firstByteTimeout = firstByteTimeout
+        self.stallTimeout = stallTimeout
         self.resourceTimeout = resourceTimeout
         super.init()
     }
@@ -185,6 +193,30 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         let part = directory.appendingPathComponent(".part-\(request.fetchId)-\(UUID().uuidString)")
         entries[task.taskIdentifier] = Entry(request: request, remote: remote, completion: completion, task: task, part: part)
         task.resume()
+        startWatchdog()
+    }
+
+    /// `ioQueue` only: first-byte and stall limits (code r5 P2 #2); URLSession's own per-request
+    /// timeout is only a backstop above the first-byte limit.
+    private func startWatchdog() {
+        guard watchdog == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: ioQueue)
+        timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            for entry in self.entries.values where entry.failure == nil
+                && MPVSidecarFetchCheck.timedOut(startedAt: entry.startedAt, lastByteAt: entry.lastByteAt, now: now,
+                                                 firstByte: self.firstByteTimeout, stall: self.stallTimeout) {
+                self.fail(entry, .transport)
+            }
+            if self.entries.isEmpty {
+                self.watchdog?.cancel()
+                self.watchdog = nil
+            }
+        }
+        watchdog = timer
+        timer.resume()
     }
 
     /// Stops attempt `fetchId` (its job ended or was displaced), at whatever step it is; its
@@ -234,6 +266,8 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         ioQueue.async { [self] in
             guard !invalidated else { return }
             invalidated = true
+            watchdog?.cancel()
+            watchdog = nil
             session?.invalidateAndCancel()
             session = nil
             for entry in entries.values { try? entry.handle?.close() }
@@ -315,6 +349,7 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard let entry = entries[dataTask.taskIdentifier], entry.failure == nil, let handle = entry.handle else { return }
         entry.received += Int64(data.count)
+        entry.lastByteAt = ProcessInfo.processInfo.systemUptime
         if let failure = MPVSidecarFetchCheck.body(received: entry.received,
                                                    othersOnDisk: committedBytes() + inProgressBytes(besides: entry)) {
             return fail(entry, failure)

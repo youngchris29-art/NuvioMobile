@@ -103,8 +103,9 @@ final class MPVSidecarLoopbackTests: XCTestCase {
     }
 
     private func downloader(_ marker: MPVPlaybackMarker = MPVPlaybackMarker(),
-                            requestTimeout: TimeInterval = MPVSidecarFetchCheck.requestTimeoutSec) -> MPVSidecarDownloader {
-        let d = MPVSidecarDownloader(marker: marker, requestTimeout: requestTimeout)
+                            firstByte: TimeInterval = MPVSidecarFetchCheck.firstByteTimeoutSec,
+                            stall: TimeInterval = MPVSidecarFetchCheck.stallTimeoutSec) -> MPVSidecarDownloader {
+        let d = MPVSidecarDownloader(marker: marker, firstByteTimeout: firstByte, stallTimeout: stall)
         downloaders.append(d)
         return d
     }
@@ -297,7 +298,7 @@ final class MPVSidecarLoopbackTests: XCTestCase {
     /// Code r3 P2 #2: a transfer longer than the inactivity timeout succeeds while bytes keep coming;
     /// a stall fails at the inactivity timeout.
     func testSlowProgressSucceedsAndAStallFails() throws {
-        let d = downloader(requestTimeout: 1.5)
+        let d = downloader(firstByte: 5, stall: 1.5)
         let slow = sideLoad("http://127.0.0.1:\(b.port)/trickle.srt", handle: nil, headers: Self.benign, downloader: d, token: 1)
         guard case .saved(let path)? = slow.result else { return XCTFail("a progressing download failed: \(String(describing: slow.result))") }
         XCTAssertEqual(FileManager.default.contents(atPath: path)?.count, HeaderLogServer.trickleChunks * HeaderLogServer.trickleChunkBytes)
@@ -305,6 +306,17 @@ final class MPVSidecarLoopbackTests: XCTestCase {
         let stalled = sideLoad("http://127.0.0.1:\(b.port)/stall.srt", handle: nil, headers: Self.benign, downloader: d, token: 2)
         XCTAssertEqual(stalled.result, .failed(.transport))
         XCTAssertLessThan(Date().timeIntervalSince(started), 5, "a stall must end at the inactivity timeout")
+    }
+
+    /// Code r5 P2 #2: a server that extracts the file before its first byte (here 3 s, past the
+    /// 1.5 s stall limit) is waited for up to the first-byte limit; past that limit it fails.
+    func testOnDemandExtractionIsWaitedForUpToTheFirstByteLimit() throws {
+        let patient = downloader(firstByte: 5, stall: 1.5)
+        let r = sideLoad("http://127.0.0.1:\(b.port)/extract.srt", handle: nil, headers: Self.benign, downloader: patient, token: 1)
+        guard case .saved? = r.result else { return XCTFail("extraction was cut off: \(String(describing: r.result))") }
+        let impatient = downloader(firstByte: 1.5, stall: 1.5)
+        let late = sideLoad("http://127.0.0.1:\(b.port)/extract.srt", handle: nil, headers: Self.benign, downloader: impatient, token: 2)
+        XCTAssertEqual(late.result, .failed(.transport))
     }
 
     func testBadResponsesFailAndLeaveNoFile() throws {
@@ -506,7 +518,7 @@ final class HeaderLogServer: @unchecked Sendable {
         case "/missing.srt": status = 404; body = Data("not found".utf8)
         case "/empty.srt": body = Data()
         case "/huge.srt": declaredLength = Int(MPVSidecarFetchCheck.maxBytes) + 1
-        case "/slow.srt", "/slow-movie.idx": delay = 3
+        case "/slow.srt", "/slow-movie.idx", "/extract.srt": delay = 3
         case "/trickle.srt", "/stall.srt":
             return streamSlowly(connection, stall: path == "/stall.srt")
         default: break

@@ -24,9 +24,16 @@ nonisolated struct MPVPlaybackMarkerState: Equatable, Sendable {
 
 /// The marker shared by the three queues that act on side-loads (main decides, `eventQueue` issues
 /// `sub-add` and `sid`, the downloader's queue writes files). `perform` runs its body under the same
-/// lock `advance` and `close` take, so a check and the act it guards are one step: no `sub-add`,
-/// track switch or file write can slip in after a reconnect or a leave has been decided on main
-/// (design r3 P2 #1, #2). Bodies are short (an async command, a property write, a rename).
+/// lock `advance` and `close` take, so a check and the act it guards are one step: no `sub-add` or
+/// file write can slip in after a reconnect or a leave has been decided on main (design r3 P2 #1,
+/// #2). Bodies are short and never wait on mpv: an async command submission, a rename.
+///
+/// A `sid` write is a synchronous mpv call, which can take seconds while mpv is busy, so it is NOT
+/// made under the lock (code r4 P2 #1) and NOT made asynchronous (async calls may be reordered,
+/// code r5 P2 #1). It checks `allows` on `eventQueue` and then writes synchronously there. That is
+/// the same guarantee for what matters: everything a reconnect or a leave does to mpv (the reconnect's
+/// `loadfile`, `mpv_terminate_destroy`) also runs on the serial `eventQueue`, so a write that passed
+/// the check finishes before it, and a write that runs after `advance`/`close` is refused.
 nonisolated final class MPVPlaybackMarker: @unchecked Sendable {
     private let lock = NSLock()
     private var state = MPVPlaybackMarkerState()
