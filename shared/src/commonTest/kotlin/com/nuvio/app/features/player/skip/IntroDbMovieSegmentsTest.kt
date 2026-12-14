@@ -213,4 +213,63 @@ class IntroDbMovieSegmentsTest {
             nextEpisodeHoldUntilMs(listOf(outro, scene), 1_450_000, NextEpisodeThresholdMode.PERCENTAGE, 99f, 2f),
         )
     }
+
+    // --- 6b: outro listed past the end of the file (upstream 1397a9e369) ---
+
+    @Test
+    fun bogusOutroPastTheEndDoesNotHideTheRealScene() {
+        val outro = interval(1300.0, 1380.0, "outro")
+        val scene = interval(1400.0, 1440.0, "post-credits")
+        val bogus = interval(1500.0, 1560.0, "outro")
+        val all = listOf(outro, scene, bogus)
+        assertEquals(1_440_000L, nextEpisodeHoldUntilMs(all, 1_450_000, NextEpisodeThresholdMode.PERCENTAGE, 97f, 2f))
+        assertEquals(1_440_000L, nextEpisodeHoldUntilMs(all, 1_450_000, NextEpisodeThresholdMode.MINUTES_BEFORE_END, 99f, 1f))
+    }
+
+    @Test
+    fun bogusOutroAloneMeansNoHold() {
+        val bogus = interval(1500.0, 1560.0, "outro")
+        assertNull(nextEpisodeHoldUntilMs(listOf(bogus), 1_450_000, NextEpisodeThresholdMode.PERCENTAGE, 97f, 2f))
+    }
+
+    @Test
+    fun outroStartingExactlyAtTheDurationIsFiltered() {
+        val outro = interval(1300.0, 1380.0, "outro")
+        val scene = interval(1400.0, 1440.0, "post-credits")
+        val atEnd = interval(1450.0, 1460.0, "ed")
+        assertEquals(
+            1_440_000L,
+            nextEpisodeHoldUntilMs(listOf(outro, scene, atEnd), 1_450_000, NextEpisodeThresholdMode.PERCENTAGE, 97f, 2f),
+        )
+        assertNull(nextEpisodeHoldUntilMs(listOf(atEnd), 1_450_000, NextEpisodeThresholdMode.PERCENTAGE, 97f, 2f))
+        assertFalse(atEnd.isUsableFor(1_450_000))
+    }
+
+    @Test
+    fun invertedOutroBesideAValidOutroDoesNotHideTheScene() {
+        val inverted = interval(2700.0, 2500.0, "outro")
+        val outro = interval(1300.0, 1380.0, "outro")
+        val scene = interval(1400.0, 1440.0, "post-credits")
+        assertEquals(
+            1_440_000L,
+            nextEpisodeHoldUntilMs(listOf(inverted, outro, scene), 1_450_000, NextEpisodeThresholdMode.PERCENTAGE, 97f, 2f),
+        )
+    }
+
+    @Test
+    fun isUsableForChecksEveryClause() {
+        val d = 2_600_000L
+        assertTrue(interval(2400.0, 2520.0, "outro").isUsableFor(d))
+        assertFalse(interval(Double.NaN, 2520.0, "outro").isUsableFor(d))
+        assertFalse(interval(2400.0, Double.NaN, "outro").isUsableFor(d))
+        assertFalse(interval(Double.NEGATIVE_INFINITY, 2520.0, "outro").isUsableFor(d))
+        assertFalse(interval(2400.0, Double.POSITIVE_INFINITY, "outro").isUsableFor(d))
+        assertFalse(interval(-1.0, 2520.0, "outro").isUsableFor(d))
+        assertFalse(interval(2520.0, 2520.0, "outro").isUsableFor(d))
+        assertFalse(interval(2700.0, 2500.0, "outro").isUsableFor(d))
+        assertFalse(interval(2600.0, 2700.0, "outro").isUsableFor(d)) // start exactly at the duration
+        assertTrue(interval(2599.0, 2700.0, "outro").isUsableFor(d))
+        assertTrue(interval(2700.0, 2800.0, "outro").isUsableFor(0L)) // unknown duration: start check skipped
+        assertTrue(interval(0.0, 10.0, "intro").isUsableFor(d))
+    }
 }

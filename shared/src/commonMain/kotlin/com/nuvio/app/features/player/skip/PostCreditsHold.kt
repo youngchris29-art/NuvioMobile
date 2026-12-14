@@ -5,6 +5,12 @@ import com.nuvio.app.features.watching.domain.isShortPlaceholderDuration
 /** Skip-interval types that mean "end credits" for episodes (upstream `PlayerNextEpisodeRules`). */
 internal val OUTRO_SEGMENT_TYPES = setOf("outro", "ed", "mixed-ed")
 
+/** 6a/6b: an interval a skip or hold decision may use: finite, start ≥ 0, end > start, and
+ *  (duration known) starting before the end of the file. One helper for both rows. */
+internal fun SkipInterval.isUsableFor(durationMs: Long): Boolean =
+    startTime.isFinite() && endTime.isFinite() && startTime >= 0.0 && endTime > startTime &&
+        (durationMs <= 0L || startTime * 1_000.0 < durationMs)
+
 /**
  * Fork-local, pure extraction of upstream `77ce8a73`'s "Delay next-episode card until post-credits
  * scene ends" rule (`PlayerNextEpisodeRules.shouldShowNextEpisodeCard` / `findFollowingPostCreditsScene`).
@@ -25,7 +31,11 @@ fun nextEpisodeHoldUntilMs(
     thresholdMinutesBeforeEnd: Float,
 ): Long? {
     if (durationMs <= 0L || isShortPlaceholderDuration(durationMs)) return null
-    val latestOutro = intervals.filter { it.type in OUTRO_SEGMENT_TYPES }.maxByOrNull { it.endTime } ?: return null
+    // Upstream 1397a9e369: an outro listed at or past the end of this file (another release's
+    // timings), or one with unusable times, must not become the latest outro and hide a real scene.
+    val latestOutro = intervals
+        .filter { it.type in OUTRO_SEGMENT_TYPES && it.isUsableFor(durationMs) }
+        .maxByOrNull { it.endTime } ?: return null
     val scene = latestOutro.findFollowingPostCreditsScene(intervals, durationMs) ?: return null
     val sceneEndMs = (scene.endTime * 1_000.0).toLong().coerceAtMost(durationMs)
     val userTriggerMs = userThresholdPositionMs(durationMs, thresholdMode, thresholdPercent, thresholdMinutesBeforeEnd)
