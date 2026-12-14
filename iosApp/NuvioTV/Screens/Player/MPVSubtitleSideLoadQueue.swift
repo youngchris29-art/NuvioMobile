@@ -134,6 +134,20 @@ nonisolated struct MPVSubtitleSideLoadQueue {
         live?.job.preferred == true || pending.contains(where: \.preferred)
     }
 
+    /// The download jobs whose files should be fetching (or fetched and waiting) now: the first
+    /// `limit` download jobs in queue order, the live one in flight first. Downloads run ahead of the
+    /// one-at-a-time `sub-add` stage, so a stalled host costs its own timeout only once (code r1 P2 #3),
+    /// while at most `limit` copies wait on disk. Empty while held or closed.
+    func downloadsWanted(limit: Int) -> [Job] {
+        guard !closed, !held, limit > 0 else { return [] }
+        var wanted: [Job] = []
+        if let current = live, current.phase == .downloading { wanted.append(current.job) }
+        for job in pending where wanted.count < limit {
+            if case .download = job.fetch { wanted.append(job) }
+        }
+        return Array(wanted.prefix(limit))
+    }
+
     /// Preferred jobs go by rank, ahead of every non-preferred one; equal ranks (and the
     /// non-preferred jobs) keep their order of arrival.
     @discardableResult

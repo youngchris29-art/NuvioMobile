@@ -24,6 +24,7 @@ final class MPVSidecarLoopbackTests: XCTestCase {
         b = try HeaderLogServer()
         a.redirectTarget = { [unowned self] in "http://127.0.0.1:\(self.b.port)/from-a.srt" }
         b.redirectTarget = { [unowned self] in "http://127.0.0.1:\(self.a.port)/from-b.srt" }
+        a.challengeRedirectTarget = { [unowned self] in "http://127.0.0.1:\(self.b.port)/challenge.srt" }
     }
 
     override func tearDown() {
@@ -124,7 +125,7 @@ final class MPVSidecarLoopbackTests: XCTestCase {
             let done = expectation(description: source)
             var result: MPVSidecarDownloader.Result?
             let local = d.localPath(generation: generation, serial: Int(token), remote: remote)
-            d.fetch(.init(token: token, generation: generation, remote: remote, stream: streamURL,
+            d.fetch(.init(generation: generation, remote: remote, stream: streamURL,
                           headers: send ? headers : [:], localPath: local)) { _, r in result = r; done.fulfill() }
             wait(for: [done], timeout: 40)
             var added = false
@@ -194,17 +195,43 @@ final class MPVSidecarLoopbackTests: XCTestCase {
         XCTAssertEqual(streamHeaders(in: try XCTUnwrap(a.hits(path: "/from-b.srt").first)), [], "headers re-added after a drop")
     }
 
-    func testNoCookieNoChallengeAnswer() throws {
+    func testNoCookieIsSentBack() throws {
         let d = downloader()
         let first = sideLoad("http://127.0.0.1:\(b.port)/set-cookie.srt", handle: nil, headers: Self.benign, downloader: d, token: 1)
         guard case .saved? = first.result else { return XCTFail("cookie fixture failed") }
         _ = sideLoad("http://127.0.0.1:\(b.port)/after-cookie.srt", handle: nil, headers: Self.benign, downloader: d, token: 2)
         XCTAssertNil(try XCTUnwrap(b.hits(path: "/after-cookie.srt").first).headers["cookie"], "a cookie was sent back")
-        let challenged = sideLoad("http://user:pw@127.0.0.1:\(b.port)/challenge.srt", handle: nil, headers: Self.benign,
+    }
+
+    /// Code r1 P2 #1: the subtitle URL's own user and password still open its own host (as mpv's
+    /// in-core fetch did), and nothing else answers a challenge.
+    func testOwnURLCredentialsAnswerOnlyTheirOwnOrigin() throws {
+        let d = downloader()
+        let own = sideLoad("http://user:pw@127.0.0.1:\(b.port)/challenge.srt", handle: nil, headers: Self.benign,
+                           downloader: d, token: 1)
+        guard case .saved? = own.result else { return XCTFail("own credentials did not answer: \(String(describing: own.result))") }
+        XCTAssertTrue(b.hits(path: "/challenge.srt").contains { $0.headers["authorization"] == HeaderLogServer.basicUserPw })
+        XCTAssertTrue(b.hits.allSatisfy { streamHeaders(in: $0).filter { $0 != "authorization" }.isEmpty })
+
+        let before = b.hits(path: "/challenge.srt").count
+        let bare = sideLoad("http://127.0.0.1:\(b.port)/challenge.srt", handle: nil, headers: Self.benign, downloader: d, token: 2)
+        guard case .failed? = bare.result else { return XCTFail("a challenge was answered without credentials") }
+        XCTAssertTrue(b.hits(path: "/challenge.srt").dropFirst(before).allSatisfy { $0.headers["authorization"] == nil })
+
+        let hopped = b.hits(path: "/challenge.srt").count
+        let redirected = sideLoad("http://user:pw@127.0.0.1:\(a.port)/redirect-challenge.srt", handle: nil, headers: Self.credentialed,
                                   downloader: d, token: 3)
-        guard case .failed? = challenged.result else { return XCTFail("a 401 challenge was answered") }
-        XCTAssertTrue(b.hits(path: "/challenge.srt").allSatisfy { $0.headers["authorization"] == nil },
-                      "credentials were sent")
+        guard case .failed? = redirected.result else { return XCTFail("credentials followed a hop to another origin") }
+        XCTAssertTrue(b.hits(path: "/challenge.srt").dropFirst(hopped).allSatisfy { $0.headers["authorization"] == nil })
+    }
+
+    /// Code r1 P2 #2: a bitmap subtitle over the old 8 MiB cap downloads and loads.
+    func testABitmapSizedFileDownloads() throws {
+        let d = downloader()
+        let r = sideLoad("http://127.0.0.1:\(b.port)/big.srt", handle: nil, headers: Self.benign, downloader: d, token: 1)
+        guard case .saved(let path)? = r.result else { return XCTFail("big file failed: \(String(describing: r.result))") }
+        let size = (try FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value
+        XCTAssertEqual(size, HeaderLogServer.bigBytes)
     }
 
     func testBadResponsesFailAndLeaveNoFile() throws {
@@ -231,7 +258,7 @@ final class MPVSidecarLoopbackTests: XCTestCase {
         let local = d.localPath(generation: 0, serial: 1, remote: remote)
         let done = expectation(description: "slow download")
         var result: MPVSidecarDownloader.Result?
-        d.fetch(.init(token: 1, generation: 0, remote: remote, stream: streamURL, headers: [:], localPath: local)) { _, r in
+        d.fetch(.init(generation: 0, remote: remote, stream: streamURL, headers: [:], localPath: local)) { _, r in
             result = r; done.fulfill()
         }
         XCTAssertTrue(b.waitForHit(path: "/slow.srt", timeout: 5))
@@ -253,7 +280,7 @@ final class MPVSidecarLoopbackTests: XCTestCase {
         let remote = URL(string: "http://127.0.0.1:\(b.port)/slow.srt")!
         let never = expectation(description: "no completion after leave")
         never.isInverted = true
-        d.fetch(.init(token: 2, generation: 0, remote: remote, stream: streamURL, headers: [:],
+        d.fetch(.init(generation: 0, remote: remote, stream: streamURL, headers: [:],
                       localPath: d.localPath(generation: 0, serial: 2, remote: remote))) { _, _ in never.fulfill() }
         XCTAssertTrue(b.waitForHit(path: "/slow.srt", timeout: 5))
         marker.close()
@@ -266,7 +293,7 @@ final class MPVSidecarLoopbackTests: XCTestCase {
         // A fetch after the leave does nothing at all.
         let after = expectation(description: "no fetch after leave")
         after.isInverted = true
-        d.fetch(.init(token: 3, generation: 0, remote: remote, stream: streamURL, headers: [:], localPath: path)) { _, _ in
+        d.fetch(.init(generation: 0, remote: remote, stream: streamURL, headers: [:], localPath: path)) { _, _ in
             after.fulfill()
         }
         wait(for: [after], timeout: 1)
@@ -304,6 +331,9 @@ final class HeaderLogServer: @unchecked Sendable {
     private var log: [Hit] = []
     private(set) var port: UInt16 = 0
     var redirectTarget: () -> String = { "/" }
+    var challengeRedirectTarget: () -> String = { "/" }
+    static let basicUserPw = "Basic dXNlcjpwdw=="   // user:pw (fake)
+    static let bigBytes: Int64 = 9 * 1024 * 1024
 
     init() throws {
         let params = NWParameters.tcp
@@ -371,7 +401,15 @@ final class HeaderLogServer: @unchecked Sendable {
         switch path {
         case "/redirect.srt": status = 302; extra = ["Location: \(redirectTarget())"]; body = Data()
         case "/set-cookie.srt": extra = ["Set-Cookie: session=fake-cookie; Path=/"]
-        case "/challenge.srt": status = 401; extra = ["WWW-Authenticate: Basic realm=\"test\""]; body = Data("no".utf8)
+        case "/challenge.srt":
+            if headers["authorization"] != Self.basicUserPw {
+                status = 401; extra = ["WWW-Authenticate: Basic realm=\"test\""]; body = Data("no".utf8)
+            }
+        case "/redirect-challenge.srt": status = 302; extra = ["Location: \(challengeRedirectTarget())"]; body = Data()
+        case "/big.srt":
+            var big = Data(count: Int(Self.bigBytes))
+            big.replaceSubrange(0..<srt.count, with: srt)
+            body = big
         case "/missing.srt": status = 404; body = Data("not found".utf8)
         case "/empty.srt": body = Data()
         case "/huge.srt": declaredLength = Int(MPVSidecarFetchCheck.maxBytes) + 1

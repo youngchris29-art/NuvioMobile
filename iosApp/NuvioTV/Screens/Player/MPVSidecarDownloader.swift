@@ -6,14 +6,17 @@ import Foundation
 /// Everything inside runs on one serial queue (`ioQueue`, also the session's delegate queue): the
 /// session, the task table, the directory, every write and delete, the byte budget, `invalidated`.
 /// The session is ephemeral with no cookie store, no credential store and no cache, so nothing of
-/// another stream, profile or account rides along; authentication challenges other than server
-/// trust are cancelled. The stream's headers go only on a request that `MPVSidecarRoute` allows and
-/// survive a redirect only while it stays on the stream's origin (`MPVSidecarFetchCheck.redirect`).
-/// A finished body is written to a part file, then renamed into place under the playback marker, so
-/// no file appears after a reconnect or a leave was decided.
+/// another stream, profile or account rides along. The stream's headers go only on a request that
+/// `MPVSidecarRoute` allows and survive a redirect only while it stays on the stream's origin
+/// (`MPVSidecarFetchCheck.redirect`). A user and password in the subtitle URL itself answer a challenge
+/// from that URL's own origin, once (`MPVSidecarFetchCheck.answersChallenge`); every other challenge
+/// except server trust is cancelled. The body streams to a part file, which is renamed into place
+/// under the playback marker, so no file appears after a reconnect or a leave was decided.
+///
+/// Downloads are keyed by their local path (unique per job); several may run at once
+/// (`MPVSidecarFetchCheck.maxConcurrentDownloads`, enforced by the caller).
 nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     struct Request: Sendable {
-        let token: UInt64
         let generation: Int
         let remote: URL
         let stream: URL
@@ -27,7 +30,8 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         case failed(MPVSidecarFetchCheck.Failure)
     }
 
-    typealias Completion = @Sendable (UInt64, Result) -> Void
+    /// Runs once per fetch on `ioQueue` with the request's local path, never after `invalidate`.
+    typealias Completion = @Sendable (String, Result) -> Void
 
     let directory: URL
     private let marker: MPVPlaybackMarker
@@ -37,14 +41,17 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         let request: Request
         let completion: Completion
         let task: URLSessionDataTask
+        let part: URL
         var carrying: Bool
-        var data = Data()
+        var handle: FileHandle?
+        var received: Int64 = 0
         var status: Int?
         var failure: MPVSidecarFetchCheck.Failure?
-        init(request: Request, completion: @escaping Completion, task: URLSessionDataTask) {
+        init(request: Request, completion: @escaping Completion, task: URLSessionDataTask, part: URL) {
             self.request = request
             self.completion = completion
             self.task = task
+            self.part = part
             carrying = !request.headers.isEmpty
         }
     }
@@ -69,25 +76,26 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
                                                                         remote: remote)).path
     }
 
-    /// Starts the download; `completion` runs once on `ioQueue` (never after `invalidate`).
     func fetch(_ request: Request, completion: @escaping Completion) {
         ioQueue.async { [self] in
             guard !invalidated else { return }
             let session = self.session ?? makeSession()
-            var urlRequest = URLRequest(url: Self.withoutUserInfo(request.remote), cachePolicy: .reloadIgnoringLocalCacheData,
+            var urlRequest = URLRequest(url: Self.withoutUserInfo(request.remote),
+                                        cachePolicy: .reloadIgnoringLocalCacheData,
                                         timeoutInterval: MPVSidecarFetchCheck.requestTimeoutSec)
             urlRequest.httpShouldHandleCookies = false
             for (name, value) in request.headers { urlRequest.setValue(value, forHTTPHeaderField: name) }
             let task = session.dataTask(with: urlRequest)
-            entries[task.taskIdentifier] = Entry(request: request, completion: completion, task: task)
+            let part = directory.appendingPathComponent(".part-\(UUID().uuidString)")
+            entries[task.taskIdentifier] = Entry(request: request, completion: completion, task: task, part: part)
             task.resume()
         }
     }
 
-    /// Stops the download for `token` (a reconnect ended its job); its completion reports `cancelled`.
-    func cancel(token: UInt64) {
+    /// Stops the download of `localPath` (its job ended); its completion reports `cancelled`.
+    func cancel(localPath: String) {
         ioQueue.async { [self] in
-            for entry in entries.values where entry.request.token == token {
+            for entry in entries.values where entry.request.localPath == localPath {
                 entry.failure = .cancelled
                 entry.task.cancel()
             }
@@ -103,9 +111,13 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         }
     }
 
-    /// A reconnect: the copies of older generations belonged to the replaced file.
+    /// A reconnect: the copies and downloads of older generations belonged to the replaced file.
     func dropGenerations(below generation: Int) {
         ioQueue.async { [self] in
+            for entry in entries.values where entry.request.generation < generation {
+                entry.failure = .cancelled
+                entry.task.cancel()
+            }
             for (path, info) in onDisk where info.generation < generation {
                 try? FileManager.default.removeItem(atPath: path)
                 onDisk[path] = nil
@@ -121,6 +133,7 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
             invalidated = true
             session?.invalidateAndCancel()
             session = nil
+            for entry in entries.values { try? entry.handle?.close() }
             entries.removeAll()
             onDisk.removeAll()
             try? FileManager.default.removeItem(at: directory)
@@ -129,6 +142,16 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
 
     /// Test seam: runs after every block queued so far on `ioQueue`.
     func sync(_ body: @escaping @Sendable () -> Void) { ioQueue.async(execute: body) }
+
+    /// No credential leaves the downloader inside a URL: Foundation would send userinfo up front.
+    /// The subtitle URL's own user and password answer its origin's challenge instead.
+    static func withoutUserInfo(_ url: URL) -> URL {
+        guard url.user != nil || url.password != nil,
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.user = nil
+        parts.password = nil
+        return parts.url ?? url
+    }
 
     private func makeSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
@@ -149,14 +172,15 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         return made
     }
 
-    /// No credential of any kind leaves the downloader: userinfo in a URL is dropped (Foundation would
-    /// answer a challenge with it, or send it up front).
-    static func withoutUserInfo(_ url: URL) -> URL {
-        guard url.user != nil || url.password != nil,
-              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
-        parts.user = nil
-        parts.password = nil
-        return parts.url ?? url
+    /// Finished copies plus every download's bytes so far, except `entry`'s.
+    private func bytesHeld(besides entry: Entry) -> Int64 {
+        onDisk.values.reduce(Int64(0)) { $0 + $1.bytes }
+            + entries.values.reduce(Int64(0)) { $0 + ($1 === entry ? 0 : $1.received) }
+    }
+
+    private func fail(_ entry: Entry, _ failure: MPVSidecarFetchCheck.Failure) {
+        if entry.failure == nil { entry.failure = failure }
+        entry.task.cancel()
     }
 
     // MARK: URLSessionDataDelegate (on `ioQueue`)
@@ -170,16 +194,24 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
             entry.failure = failure
             return completionHandler(.cancel)
         }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            guard FileManager.default.createFile(atPath: entry.part.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+            entry.handle = try FileHandle(forWritingTo: entry.part)
+        } catch {
+            entry.failure = .write
+            return completionHandler(.cancel)
+        }
         completionHandler(.allow)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let entry = entries[dataTask.taskIdentifier], entry.failure == nil else { return }
-        entry.data.append(data)
-        if let failure = MPVSidecarFetchCheck.body(received: Int64(entry.data.count)) {
-            entry.failure = failure
-            dataTask.cancel()
+        guard let entry = entries[dataTask.taskIdentifier], entry.failure == nil, let handle = entry.handle else { return }
+        entry.received += Int64(data.count)
+        if let failure = MPVSidecarFetchCheck.body(received: entry.received, othersOnDisk: bytesHeld(besides: entry)) {
+            return fail(entry, failure)
         }
+        do { try handle.write(contentsOf: data) } catch { fail(entry, .write) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -205,39 +237,45 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
-            completionHandler(.performDefaultHandling, nil)
-        } else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
+        let space = challenge.protectionSpace
+        if space.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            return completionHandler(.performDefaultHandling, nil)
         }
+        guard let entry = entries[task.taskIdentifier], let challenger = task.currentRequest?.url,
+              space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic
+                || space.authenticationMethod == NSURLAuthenticationMethodHTTPDigest,
+              MPVSidecarFetchCheck.answersChallenge(from: challenger, remote: entry.request.remote,
+                                                    previousFailures: challenge.previousFailureCount),
+              let user = entry.request.remote.user else {
+            return completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+        let password = entry.request.remote.password ?? ""
+        completionHandler(.useCredential, URLCredential(user: user.removingPercentEncoding ?? user,
+                                                        password: password.removingPercentEncoding ?? password,
+                                                        persistence: .none))
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let entry = entries.removeValue(forKey: task.taskIdentifier), !invalidated else { return }
+        try? entry.handle?.close()
         let request = entry.request
-        let onDiskBytes = onDisk.values.reduce(Int64(0)) { $0 + $1.bytes }
+        let others = onDisk.values.reduce(Int64(0)) { $0 + $1.bytes }
+            + entries.values.reduce(Int64(0)) { $0 + $1.received }
         if let failure = entry.failure ?? MPVSidecarFetchCheck.completion(
-            status: entry.status, received: Int64(entry.data.count), transportError: error != nil, onDisk: onDiskBytes) {
-            return entry.completion(request.token, .failed(failure))
-        }
-        let part = directory.appendingPathComponent(".part-\(request.token)")
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try entry.data.write(to: part)
-        } catch {
-            try? FileManager.default.removeItem(at: part)
-            return entry.completion(request.token, .failed(.write))
+            status: entry.status, received: entry.received, transportError: error != nil, onDisk: others) {
+            try? FileManager.default.removeItem(at: entry.part)
+            return entry.completion(request.localPath, .failed(failure))
         }
         var placed = false
         let allowed = marker.perform(ifCurrent: request.generation) {
             try? FileManager.default.removeItem(atPath: request.localPath)
-            placed = (try? FileManager.default.moveItem(atPath: part.path, toPath: request.localPath)) != nil
+            placed = (try? FileManager.default.moveItem(atPath: entry.part.path, toPath: request.localPath)) != nil
         }
         guard allowed, placed else {
-            try? FileManager.default.removeItem(at: part)
-            return entry.completion(request.token, .failed(allowed ? .write : .cancelled))
+            try? FileManager.default.removeItem(at: entry.part)
+            return entry.completion(request.localPath, .failed(allowed ? .write : .cancelled))
         }
-        onDisk[request.localPath] = (request.generation, Int64(entry.data.count))
-        entry.completion(request.token, .saved(request.localPath))
+        onDisk[request.localPath] = (request.generation, entry.received)
+        entry.completion(request.localPath, .saved(request.localPath))
     }
 }

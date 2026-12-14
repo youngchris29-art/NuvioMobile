@@ -108,6 +108,32 @@ final class MPVSidecarDecisionTests: XCTestCase {
         XCTAssertEqual(MPVSidecarFetchCheck.completion(status: 200, received: 11, transportError: false, onDisk: budget - 10), .budget)
     }
 
+    func testBodyCountsEveryoneElsesBytesAgainstTheBudget() {
+        let budget = MPVSidecarFetchCheck.budgetBytes
+        XCTAssertGreaterThanOrEqual(MPVSidecarFetchCheck.maxBytes, 64 * 1024 * 1024, "bitmap subtitles fit (code r1 P2 #2)")
+        XCTAssertNil(MPVSidecarFetchCheck.body(received: 10, othersOnDisk: budget - 10))
+        XCTAssertEqual(MPVSidecarFetchCheck.body(received: 11, othersOnDisk: budget - 10), .budget)
+        XCTAssertEqual(MPVSidecarFetchCheck.body(received: MPVSidecarFetchCheck.maxBytes + 1, othersOnDisk: 0), .tooLarge)
+    }
+
+    func testChallengeTable() {
+        let u: (String) -> URL = { URL(string: $0)! }
+        let rows: [(String, String, Int, Bool, String)] = [
+            ("https://s.example/a.srt", "https://user:pw@s.example/a.srt", 0, true, "own credentials, own origin"),
+            ("https://s.example/other/b.srt", "https://user:pw@s.example/a.srt", 0, true, "same origin, other path"),
+            ("https://s.example/a.srt", "https://user:pw@s.example/a.srt", 1, false, "answered once only"),
+            ("https://cdn.example/a.srt", "https://user:pw@s.example/a.srt", 0, false, "a hop to another origin"),
+            ("http://s.example/a.srt", "https://user:pw@s.example/a.srt", 0, false, "scheme differs"),
+            ("https://s.example:8443/a.srt", "https://user:pw@s.example/a.srt", 0, false, "port differs"),
+            ("https://s.example/a.srt", "https://s.example/a.srt", 0, false, "no credentials in the URL"),
+            ("https://s.example/a.srt", "https://:pw@s.example/a.srt", 0, false, "empty user"),
+        ]
+        for (challenger, remote, failures, expected, why) in rows {
+            XCTAssertEqual(MPVSidecarFetchCheck.answersChallenge(from: u(challenger), remote: u(remote),
+                                                                 previousFailures: failures), expected, why)
+        }
+    }
+
     func testLocalNameTable() {
         let rows: [(String, String)] = [
             ("https://s.example/a/en.srt", "3-7.srt"), ("https://s.example/en.ASS", "3-7.ass"),
@@ -181,6 +207,44 @@ final class MPVSidecarDecisionTests: XCTestCase {
         }
         XCTAssertEqual(settled, ["refused", "enDownload", "enCore", "frDownload", "plainCore"])
         XCTAssertFalse(q.isActive)
+    }
+
+    /// Code r1 P2 #3: downloads run ahead of the serialized stage, at most `limit`, in queue order,
+    /// the in-flight one first; core and refused jobs never count.
+    func testDownloadsWantedRunAheadInQueueOrder() {
+        var q = MPVSubtitleSideLoadQueue()
+        q.enqueue(job("d1", fetch: dl))
+        q.enqueue(job("core1"))
+        q.enqueue(job("d2", fetch: dl))
+        q.enqueue(job("refused", fetch: .refused(.refused)))
+        q.enqueue(job("d3", fetch: dl))
+        q.enqueue(job("d4", fetch: dl))
+        q.enqueue(job("pref", rank: 0, fetch: dl))
+        XCTAssertEqual(q.downloadsWanted(limit: 3).map(\.title), ["pref", "d1", "d2"], "rank order")
+        XCTAssertEqual(q.downloadsWanted(limit: 0).map(\.title), [])
+        let pref = q.start(now: 0)!
+        XCTAssertEqual(q.downloadsWanted(limit: 3).map(\.title), ["pref", "d1", "d2"], "in flight counts first")
+        _ = q.downloaded(id: pref.id)
+        XCTAssertEqual(q.downloadsWanted(limit: 3).map(\.title), ["d1", "d2", "d3"], "loading: its download is done")
+        _ = q.finish(replyId: pref.id, now: 1)
+        let d1 = q.start(now: 1)!
+        XCTAssertEqual(d1.job.title, "d1")
+        XCTAssertEqual(q.downloadsWanted(limit: 3).map(\.title), ["d1", "d2", "d3"])
+        XCTAssertEqual(q.downloadsWanted(limit: 10).map(\.title), ["d1", "d2", "d3", "d4"])
+    }
+
+    func testDownloadsWantedStopWhileHeldDrainingOrClosed() {
+        var q = MPVSubtitleSideLoadQueue()
+        q.enqueue(job("a", fetch: dl))
+        let a = q.start(now: 0)!
+        _ = q.downloaded(id: a.id)
+        XCTAssertNil(q.reset(generation: 1))
+        q.enqueue(job("b", fetch: dl, generation: 1))
+        XCTAssertEqual(q.downloadsWanted(limit: 3).map(\.title), [], "held until the reconnect's file loads")
+        q.release()
+        XCTAssertEqual(q.downloadsWanted(limit: 3).map(\.title), ["b"], "the draining old slot never counts")
+        _ = q.close()
+        XCTAssertEqual(q.downloadsWanted(limit: 3).map(\.title), [])
     }
 
     func testDownloadFailureAndCommandRejectionSettleAsFailed() {

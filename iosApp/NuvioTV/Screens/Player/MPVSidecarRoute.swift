@@ -42,10 +42,13 @@ nonisolated enum MPVSidecarRoute: Equatable {
 
 /// The downloader's decisions (spec §2, §6). Pure.
 nonisolated enum MPVSidecarFetchCheck {
-    /// Per file. ASS files with embedded fonts run to a few MB; text subtitles are KB.
-    static let maxBytes: Int64 = 8 * 1024 * 1024
-    /// Everything this controller has on disk at once.
-    static let budgetBytes: Int64 = 64 * 1024 * 1024
+    /// Per file. Text subtitles are KB and ASS with embedded fonts a few MB, but a bitmap track
+    /// (`.sup`, `.sub`) runs to tens of MB; the body streams to disk, so this bounds disk, not memory.
+    static let maxBytes: Int64 = 96 * 1024 * 1024
+    /// Everything this controller has on disk at once, finished copies and downloads in progress.
+    static let budgetBytes: Int64 = 256 * 1024 * 1024
+    /// Downloads running at once; the `sub-add` stage stays one at a time, in queue order.
+    static let maxConcurrentDownloads = 3
     static let requestTimeoutSec: TimeInterval = 15
     static let resourceTimeoutSec: TimeInterval = 30
 
@@ -60,9 +63,20 @@ nonisolated enum MPVSidecarFetchCheck {
         return nil
     }
 
-    /// While the body arrives.
-    static func body(received: Int64) -> Failure? {
-        received > maxBytes ? .tooLarge : nil
+    /// While the body arrives: `received` for this file, `othersOnDisk` for everything else (finished
+    /// copies plus the other downloads' bytes so far).
+    static func body(received: Int64, othersOnDisk: Int64 = 0) -> Failure? {
+        if received > maxBytes { return .tooLarge }
+        if othersOnDisk + received > budgetBytes { return .budget }
+        return nil
+    }
+
+    /// An authentication challenge: answered only with the subtitle URL's own user and password, only
+    /// from that URL's origin, and only once. Never for the stream's credentials, never after a hop
+    /// to another origin.
+    static func answersChallenge(from challenger: URL, remote: URL, previousFailures: Int) -> Bool {
+        guard previousFailures == 0, let user = remote.user, !user.isEmpty else { return false }
+        return SidecarHeaderScope.sameOrigin(challenger, stream: remote)
     }
 
     /// When the task ends: accept the body (nil) or fail.

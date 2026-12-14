@@ -354,6 +354,11 @@ final class MPVTVPlayerViewController: UIViewController {
     /// `eventQueue` only: subtitle side-loads, one async `sub-add` at a time (the queue stall,
     /// Batch E device pass 2026-10-18; see `MPVSubtitleSideLoadQueue`).
     private var subtitleSideLoads = MPVSubtitleSideLoadQueue()
+    /// `eventQueue` only: the sidecar downloads started ahead of the `sub-add` stage
+    /// (`MPVSubtitleSideLoadQueue.downloadsWanted`), by local path: running, or done and waiting for
+    /// their job to reach the slot. Cleared by a reconnect's reset and by close.
+    private enum SidecarFetch { case running, done(MPVSidecarDownloader.Result) }
+    private var sidecarFetches: [String: SidecarFetch] = [:]
     /// `eventQueue` only: the log ring's subtitle attribution window is open for the load in flight.
     private var subtitleLoadWindowOpen = false
     private var fileLoaded = false
@@ -2237,6 +2242,8 @@ final class MPVTVPlayerViewController: UIViewController {
         // the window then holds only what that `sub-add` produced. (Same windows as the old
         // synchronous chain: drain, open, command, drain, close.)
         drainEvents()
+        // Downloads run ahead of the one-at-a-time `sub-add` stage (code r1 P2 #3).
+        defer { startWantedSidecarDownloads() }
         while subtitleSideLoads.inFlight == nil {
             if subtitleLoadWindowOpen {
                 subtitleLoadWindowOpen = false
@@ -2248,21 +2255,19 @@ final class MPVTVPlayerViewController: UIViewController {
             case .settling:
                 if let settled = subtitleSideLoads.settleRefused(id: next.id, now: now) { settleSubtitleSideLoad(settled) }
             case .downloading:
-                guard case .download(let remote, let sendStreamHeaders) = next.job.fetch,
-                      sideLoadMarker.allows(next.job.generation) else {
+                guard sideLoadMarker.allows(next.job.generation) else {
                     // Stale (a reconnect or a leave is on its way here): no network for it.
                     if let settled = subtitleSideLoads.downloadFailed(id: next.id, .cancelled, now: now) {
                         settleSubtitleSideLoad(settled)
                     }
                     continue
                 }
-                let request = MPVSidecarDownloader.Request(
-                    token: next.id, generation: next.job.generation, remote: remote, stream: context.url,
-                    headers: sendStreamHeaders ? sidecarStreamHeaders : [:], localPath: next.job.source)
-                sidecarDownloader.fetch(request) { [weak self] token, result in
-                    guard let self else { return }
-                    self.eventQueue.async { [weak self] in self?.subtitleDownloadFinished(token: token, result: result) }
+                startWantedSidecarDownloads()
+                if case .done(let result)? = sidecarFetches[next.job.source] {
+                    sidecarFetches[next.job.source] = nil
+                    deliverSidecarDownload(id: next.id, path: next.job.source, result: result)
                 }
+                // Else it is running: `sidecarDownloadFinished` delivers it.
             case .loading:
                 issueSubtitleSideLoad(id: next.id, job: next.job)
             }
@@ -2296,27 +2301,71 @@ final class MPVTVPlayerViewController: UIViewController {
         }
     }
 
-    /// `eventQueue` only: a download ended. A result for anything but the job in flight (a reconnect
-    /// or a leave ended it) only deletes its copy.
-    private func subtitleDownloadFinished(token: UInt64, result: MPVSidecarDownloader.Result) {
-        guard mpv != nil else {
-            if case .saved(let path) = result { sidecarDownloader.delete(path: path) }
+    /// `eventQueue` only: starts the wanted downloads that are not running or done yet, under the
+    /// marker's generation check (no network for a replaced generation).
+    private func startWantedSidecarDownloads() {
+        guard mpv != nil else { return }
+        for job in subtitleSideLoads.downloadsWanted(limit: MPVSidecarFetchCheck.maxConcurrentDownloads)
+        where sidecarFetches[job.source] == nil {
+            guard case .download(let remote, let sendStreamHeaders) = job.fetch,
+                  sideLoadMarker.allows(job.generation) else { continue }
+            sidecarFetches[job.source] = .running
+            let request = MPVSidecarDownloader.Request(
+                generation: job.generation, remote: remote, stream: context.url,
+                headers: sendStreamHeaders ? sidecarStreamHeaders : [:], localPath: job.source)
+            sidecarDownloader.fetch(request) { [weak self] path, result in
+                guard let self else { return }
+                self.eventQueue.async { [weak self] in self?.sidecarDownloadFinished(path: path, result: result) }
+            }
+        }
+    }
+
+    /// `eventQueue` only: a download ended. It is delivered when its job holds the slot, else kept
+    /// for when it does. One that a reset or a close already ended only deletes its copy.
+    private func sidecarDownloadFinished(path: String, result: MPVSidecarDownloader.Result) {
+        guard sidecarFetches[path] != nil, mpv != nil else {
+            if case .saved(let saved) = result { sidecarDownloader.delete(path: saved) }
             return
         }
+        if case .failed(let failure) = result {
+            NSLog("[MPVPlayer] subtitle download failed (%@), skipping side-load", failure.rawValue)
+        }
+        if let current = subtitleSideLoads.inFlight, !current.draining, current.phase == .downloading,
+           current.job.source == path {
+            sidecarFetches[path] = nil
+            deliverSidecarDownload(id: current.id, path: path, result: result)
+        } else {
+            sidecarFetches[path] = .done(result)
+        }
+        pumpSubtitleSideLoads()
+    }
+
+    /// `eventQueue` only: the in-flight download job's result: `sub-add` the copy, or settle as failed.
+    private func deliverSidecarDownload(id: UInt64, path: String, result: MPVSidecarDownloader.Result) {
         switch result {
-        case .saved(let path):
-            guard let job = subtitleSideLoads.downloaded(id: token) else {
-                sidecarDownloader.delete(path: path)
+        case .saved(let saved):
+            guard let job = subtitleSideLoads.downloaded(id: id) else {
+                sidecarDownloader.delete(path: saved)
                 return
             }
-            issueSubtitleSideLoad(id: token, job: job)
+            issueSubtitleSideLoad(id: id, job: job)
         case .failed(let failure):
-            NSLog("[MPVPlayer] subtitle download failed (%@), skipping side-load", failure.rawValue)
-            if let settled = subtitleSideLoads.downloadFailed(id: token, failure, now: ProcessInfo.processInfo.systemUptime) {
+            if let settled = subtitleSideLoads.downloadFailed(id: id, failure, now: ProcessInfo.processInfo.systemUptime) {
                 settleSubtitleSideLoad(settled)
             }
-            pumpSubtitleSideLoads()
         }
+    }
+
+    /// `eventQueue` only: a reconnect's reset or a close ends every download started ahead.
+    private func endSidecarFetches() {
+        for (path, fetch) in sidecarFetches {
+            switch fetch {
+            case .running: sidecarDownloader.cancel(localPath: path)
+            case .done(.saved(let saved)): sidecarDownloader.delete(path: saved)
+            case .done(.failed): break
+            }
+        }
+        sidecarFetches.removeAll()
     }
 
     /// `eventQueue` only, from `drainEvents`: the side-load in flight finished (or failed), or a
@@ -2378,10 +2427,12 @@ final class MPVTVPlayerViewController: UIViewController {
         sidecarDownloader.dropGenerations(below: generation)
         eventQueue.async { [weak self] in
             guard let self else { return }
-            if let ended = self.subtitleSideLoads.reset(generation: generation) {
-                self.sidecarDownloader.cancel(token: ended.id)
-                if case .download = ended.job.fetch { self.sidecarDownloader.delete(path: ended.job.source) }
+            if let ended = self.subtitleSideLoads.reset(generation: generation),
+               case .download = ended.job.fetch {
+                self.sidecarDownloader.cancel(localPath: ended.job.source)
+                self.sidecarDownloader.delete(path: ended.job.source)
             }
+            self.endSidecarFetches()
         }
     }
 
@@ -2393,7 +2444,10 @@ final class MPVTVPlayerViewController: UIViewController {
         sideLoads.close()
         eventQueue.async { [weak self] in
             guard let self else { return }
-            if let ended = self.subtitleSideLoads.close() { self.sidecarDownloader.cancel(token: ended.id) }
+            if let ended = self.subtitleSideLoads.close(), case .download = ended.job.fetch {
+                self.sidecarDownloader.cancel(localPath: ended.job.source)
+            }
+            self.endSidecarFetches()
         }
         sidecarDownloader.invalidate()
     }
