@@ -66,6 +66,14 @@ struct MPVSmokeModifier: ViewModifier {
                     // legs set it so a hold-step leg never starts a few seconds before the
                     // fixture's end (the P1 legs hit EOF once the saved position passed ~560 s).
                     ctx.startFromBeginning = UserDefaults.standard.bool(forKey: "debug.mpvSmokeStartOver")
+                    // `debug.mpvSmokeRequestHeaders` "Name: value" (sidecar-headers leg): stream
+                    // headers on the smoke context, so its subtitle file takes the download route.
+                    if let raw = UserDefaults.standard.string(forKey: "debug.mpvSmokeRequestHeaders"),
+                       let colon = raw.firstIndex(of: ":") {
+                        let name = raw[..<colon].trimmingCharacters(in: .whitespaces)
+                        let value = raw[raw.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                        if !name.isEmpty { ctx.requestHeaders = [name: value] }
+                    }
                     // `debug.mpvSmokeAudioDelayMs` <int> (P5 N1 legs): a stream audio-delay hint.
                     if UserDefaults.standard.object(forKey: "debug.mpvSmokeAudioDelayMs") != nil {
                         ctx.streamAudioDelayMs = UserDefaults.standard.integer(forKey: "debug.mpvSmokeAudioDelayMs")

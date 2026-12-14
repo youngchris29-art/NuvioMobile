@@ -1,0 +1,435 @@
+import XCTest
+@testable import NuvioTV
+
+/// mpv subtitle files and the stream's headers (spec `docs/research/mpv-sidecar-headers-2026-12-14/spec.md`):
+/// the route table (§1), the downloader's checks and redirect policy (§2, §6), the side-load queue's
+/// phases, generations and close (§3), the main-side ledger (§4) and the playback marker (design r3).
+final class MPVSidecarDecisionTests: XCTestCase {
+    private typealias Job = MPVSubtitleSideLoadQueue.Job
+    private let stream = URL(string: "https://media.example/films/film.mkv")!
+
+    // MARK: Route
+
+    func testRouteTable() {
+        let benign = ["Referer": "http://ref.invalid/"]
+        let token = ["X-Emby-Token": "fake-emby", "X-Api-Key": "fake-key"]
+        let credentialed = ["Authorization": "Bearer fake", "X-Emby-Token": "fake-emby"]
+        let u: (String) -> URL = { URL(string: $0)! }
+        let rows: [(headers: [String: String], source: String, route: MPVSidecarRoute, why: String)] = [
+            ([:], "https://subs.example/en.srt", .core, "header-free stream: in-core, unchanged"),
+            ([:], "ftp://subs.example/en.srt", .core, "header-free: any scheme as today"),
+            ([:], "rel/en.srt", .core, "header-free: relative as today"),
+            ([:], "https://media.example/en.srt", .core, "header-free same origin"),
+            (token, "https://media.example/subs/en.srt", .download(u("https://media.example/subs/en.srt"), sendStreamHeaders: true), "same origin, M2: app fetch with headers"),
+            (benign, "https://media.example:443/en.srt", .download(u("https://media.example:443/en.srt"), sendStreamHeaders: true), "explicit default port"),
+            (credentialed, "https://media.example/en.srt", .download(u("https://media.example/en.srt"), sendStreamHeaders: false), "M1: credentialed same origin, no headers"),
+            (token, "https://subs.example/en.srt", .download(u("https://subs.example/en.srt"), sendStreamHeaders: false), "other host: the fix"),
+            (token, "https://media.example:8443/en.srt", .download(u("https://media.example:8443/en.srt"), sendStreamHeaders: false), "other port"),
+            (token, "http://media.example/en.srt", .download(u("http://media.example/en.srt"), sendStreamHeaders: false), "scheme differs (no upgrade or downgrade)"),
+            (token, "https://sub.media.example/en.srt", .download(u("https://sub.media.example/en.srt"), sendStreamHeaders: false), "subdomain"),
+            (token, "https://user:pw@media.example/en.srt", .download(u("https://user:pw@media.example/en.srt"), sendStreamHeaders: true), "userinfo ignored by the origin rule"),
+            (token, "https://media.example./en.srt", .download(u("https://media.example./en.srt"), sendStreamHeaders: false), "trailing dot is another spelling"),
+            (token, "/var/mobile/tmp/en.srt", .core, "absolute path: no network"),
+            (token, "file:///var/tmp/en.srt", .core, "file URL, no host"),
+            (token, "file://localhost/var/tmp/en.srt", .core, "file URL, localhost"),
+            (token, "FILE:///var/tmp/en.srt", .core, "file scheme case"),
+            (token, "file://evil.example/en.srt", .refuse, "file URL with a remote host"),
+            (token, "rel/en.srt", .refuse, "relative path"),
+            (token, "ftp://subs.example/en.srt", .refuse, "ftp (M3)"),
+            (token, "data:text/plain,hi", .refuse, "data (M3)"),
+            (token, "dav://subs.example/en.srt", .refuse, "dav (M3)"),
+            (token, "https:///en.srt", .refuse, "no host"),
+            (token, "http://exa mple/en.srt", .refuse, "unparsable"),
+            (token, "", .refuse, "empty"),
+        ]
+        for row in rows {
+            XCTAssertEqual(MPVSidecarRoute.route(source: row.source, stream: stream, headers: row.headers), row.route, row.why)
+        }
+    }
+
+    func testEachCredentialNameInAnyCaseTurnsSameOriginHeadersOff() {
+        for name in ["Authorization", "authorization", "COOKIE", "Proxy-Authorization", "proxy-AUTHORIZATION"] {
+            XCTAssertEqual(MPVSidecarRoute.route(source: "https://media.example/en.srt", stream: stream,
+                                                 headers: [name: "x", "X-Emby-Token": "fake"]),
+                           .download(URL(string: "https://media.example/en.srt")!, sendStreamHeaders: false), name)
+        }
+    }
+
+    /// The invariant, over a grid: with stream headers, no http(s) source ever goes in-core, and the
+    /// headers are sent only to the stream's exact origin.
+    func testNoHeaderBearingNetworkSourceGoesInCoreAndHeadersStayOnOrigin() {
+        let streams = ["https://media.example/f.mkv", "http://127.0.0.1:8791/f.mkv", "http://[::1]:8791/f.mkv"].map { URL(string: $0)! }
+        let sources = ["https://media.example/a.srt", "http://media.example/a.srt", "http://127.0.0.1:8791/a.srt",
+                       "http://127.0.0.1:8792/a.srt", "http://localhost:8791/a.srt", "http://[::1]:8791/a.srt",
+                       "https://other.example/a.srt", "HTTP://MEDIA.EXAMPLE/a.srt"]
+        let headerSets: [[String: String]] = [["X-Emby-Token": "f"], ["Referer": "r"], ["Cookie": "c"]]
+        for s in streams {
+            for src in sources {
+                for h in headerSets {
+                    switch MPVSidecarRoute.route(source: src, stream: s, headers: h) {
+                    case .core, .refuse:
+                        XCTFail("\(src) on \(s) with \(h.keys) did not take the download route")
+                    case .download(let url, let send):
+                        if send {
+                            XCTAssertTrue(SidecarHeaderScope.sameOrigin(url, stream: s), "\(src) on \(s)")
+                            XCTAssertFalse(SidecarHeaderScope.isCredentialed(h))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Fetch checks
+
+    func testResponseStatusTable() {
+        for (status, ok) in [(100, false), (199, false), (200, true), (204, true), (206, true), (299, true),
+                             (300, false), (301, false), (304, false), (401, false), (404, false), (500, false)] {
+            XCTAssertEqual(MPVSidecarFetchCheck.response(status: status, expectedLength: -1) == nil, ok, "status \(status)")
+            XCTAssertEqual(MPVSidecarFetchCheck.completion(status: status, received: 10, transportError: false, onDisk: 0) == nil,
+                           ok, "completion status \(status)")
+        }
+    }
+
+    func testSizeAndBudget() {
+        let cap = MPVSidecarFetchCheck.maxBytes
+        XCTAssertNil(MPVSidecarFetchCheck.response(status: 200, expectedLength: -1), "unknown length")
+        XCTAssertNil(MPVSidecarFetchCheck.response(status: 200, expectedLength: 0))
+        XCTAssertNil(MPVSidecarFetchCheck.response(status: 200, expectedLength: cap))
+        XCTAssertEqual(MPVSidecarFetchCheck.response(status: 200, expectedLength: cap + 1), .tooLarge)
+        XCTAssertNil(MPVSidecarFetchCheck.body(received: cap))
+        XCTAssertEqual(MPVSidecarFetchCheck.body(received: cap + 1), .tooLarge)
+        XCTAssertEqual(MPVSidecarFetchCheck.completion(status: 200, received: 0, transportError: false, onDisk: 0), .empty)
+        XCTAssertEqual(MPVSidecarFetchCheck.completion(status: 200, received: 5, transportError: true, onDisk: 0), .transport)
+        XCTAssertEqual(MPVSidecarFetchCheck.completion(status: nil, received: 5, transportError: false, onDisk: 0), .status)
+        XCTAssertEqual(MPVSidecarFetchCheck.completion(status: 200, received: cap + 1, transportError: false, onDisk: 0), .tooLarge)
+        let budget = MPVSidecarFetchCheck.budgetBytes
+        XCTAssertNil(MPVSidecarFetchCheck.completion(status: 200, received: 10, transportError: false, onDisk: budget - 10))
+        XCTAssertEqual(MPVSidecarFetchCheck.completion(status: 200, received: 11, transportError: false, onDisk: budget - 10), .budget)
+    }
+
+    func testLocalNameTable() {
+        let rows: [(String, String)] = [
+            ("https://s.example/a/en.srt", "3-7.srt"), ("https://s.example/en.ASS", "3-7.ass"),
+            ("https://s.example/en.vtt?token=1", "3-7.vtt"), ("https://s.example/download", "3-7.srt"),
+            ("https://s.example/en.subrip1", "3-7.srt"), ("https://s.example/en.s-t", "3-7.srt"),
+            ("https://s.example/en.%2e%2e", "3-7.srt"), ("https://s.example/en.ssa", "3-7.ssa"),
+            ("https://s.example/en.é", "3-7.srt"),
+        ]
+        for (remote, name) in rows {
+            let url = URL(string: remote) ?? URL(string: remote.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed)!)!
+            XCTAssertEqual(MPVSidecarFetchCheck.localName(generation: 3, serial: 7, remote: url), name, remote)
+        }
+    }
+
+    func testRedirectTable() {
+        let u: (String) -> URL = { URL(string: $0)! }
+        typealias R = MPVSidecarFetchCheck.Redirect
+        let rows: [(String, Bool, R, String)] = [
+            ("https://media.example/other.srt", true, .follow(keepHeaders: true), "same origin, carrying"),
+            ("https://media.example/other.srt", false, .follow(keepHeaders: false), "same origin, already dropped: never re-added"),
+            ("https://cdn.example/en.srt", true, .follow(keepHeaders: false), "off origin: dropped"),
+            ("http://media.example/en.srt", true, .follow(keepHeaders: false), "downgrade is another origin"),
+            ("https://media.example:8443/en.srt", true, .follow(keepHeaders: false), "other port"),
+            ("ftp://media.example/en.srt", true, .refuse, "non-http target"),
+            ("file:///etc/passwd", false, .refuse, "file target"),
+        ]
+        for (target, carrying, expected, why) in rows {
+            XCTAssertEqual(MPVSidecarFetchCheck.redirect(to: u(target), stream: stream, carrying: carrying), expected, why)
+        }
+    }
+
+    // MARK: Queue phases, generations, close
+
+    private func job(_ name: String, rank: Int? = nil, fetch: MPVSubtitleSideLoadQueue.Fetch = .core, generation: Int = 0) -> Job {
+        Job(source: "/tmp/\(name).srt", title: name, lang: "x", rank: rank,
+            originalSource: "https://subs.example/\(name).srt", fetch: fetch, generation: generation)
+    }
+
+    private let dl = MPVSubtitleSideLoadQueue.Fetch.download(remote: URL(string: "https://subs.example/x.srt")!,
+                                                             sendStreamHeaders: false)
+
+    func testMixedRoutesKeepRankOrderAndSettleOnceEachInOrder() {
+        var q = MPVSubtitleSideLoadQueue()
+        q.enqueue(job("plainCore"))
+        q.enqueue(job("frDownload", rank: 1, fetch: dl))
+        q.enqueue(job("refused", rank: 0, fetch: .refused(.refused)))
+        q.enqueue(job("enDownload", rank: 0, fetch: dl))
+        q.enqueue(job("enCore", rank: 0))
+        XCTAssertEqual(q.pending.map(\.title), ["refused", "enDownload", "enCore", "frDownload", "plainCore"])
+
+        var settled: [String] = []
+        var now = 0.0
+        while let s = q.start(now: now) {
+            XCTAssertNil(q.start(now: now), "one job at a time, every phase")
+            now += 1
+            switch s.phase {
+            case .settling:
+                XCTAssertNil(q.finish(replyId: s.id, now: now), "no reply for a refused job")
+                settled.append(q.settleRefused(id: s.id, now: now)!.job.title)
+            case .downloading:
+                XCTAssertNil(q.finish(replyId: s.id, now: now), "a reply while downloading is ignored")
+                XCTAssertEqual(q.downloaded(id: s.id)?.title, s.job.title)
+                XCTAssertNil(q.downloaded(id: s.id), "once")
+                settled.append(q.finish(replyId: s.id, now: now)!.job.title)
+            case .loading:
+                XCTAssertNil(q.downloaded(id: s.id), "a core job never downloads")
+                settled.append(q.finish(replyId: s.id, now: now)!.job.title)
+            }
+            XCTAssertNil(q.finish(replyId: s.id, now: now), "settled once")
+            XCTAssertNil(q.commandRejected(id: s.id), "settled once")
+        }
+        XCTAssertEqual(settled, ["refused", "enDownload", "enCore", "frDownload", "plainCore"])
+        XCTAssertFalse(q.isActive)
+    }
+
+    func testDownloadFailureAndCommandRejectionSettleAsFailed() {
+        var q = MPVSubtitleSideLoadQueue()
+        q.enqueue(job("a", fetch: dl))
+        q.enqueue(job("b", fetch: dl))
+        q.enqueue(job("c"))
+        let a = q.start(now: 0)!
+        XCTAssertEqual(q.downloadFailed(id: a.id, .status, now: 1)?.outcome, .failed(.status))
+        XCTAssertNil(q.downloadFailed(id: a.id, .status, now: 1))
+        let b = q.start(now: 1)!
+        _ = q.downloaded(id: b.id)
+        XCTAssertNil(q.downloadFailed(id: b.id, .status, now: 2), "loading: only a reply or a rejection ends it")
+        let rejected = q.commandRejected(id: b.id, now: 2)
+        XCTAssertEqual(rejected?.outcome, .failed(.loadFailed))
+        if case .download = rejected?.job.fetch {} else { XCTFail("the settlement names a downloaded job (its copy is deleted)") }
+        let c = q.start(now: 2)!
+        XCTAssertEqual(q.commandRejected(id: c.id &+ 1), nil, "another id")
+        XCTAssertEqual(q.commandRejected(id: c.id)?.outcome, .failed(.loadFailed), "core job rejected at once")
+        XCTAssertNil(q.inFlight)
+    }
+
+    func testErrorReplySettlesAsFailed() {
+        var q = MPVSubtitleSideLoadQueue()
+        q.enqueue(job("a"))
+        let a = q.start(now: 0)!
+        XCTAssertEqual(q.finish(replyId: a.id, now: 1, error: -13)?.outcome, .failed(.loadFailed))
+    }
+
+    func testPreferredPendingCoversEveryPhase() {
+        var q = MPVSubtitleSideLoadQueue()
+        q.enqueue(job("en", rank: 0, fetch: dl))
+        let en = q.start(now: 0)!
+        XCTAssertTrue(q.hasPreferredPending, "downloading")
+        _ = q.downloaded(id: en.id)
+        XCTAssertTrue(q.hasPreferredPending, "loading")
+        _ = q.finish(replyId: en.id, now: 1)
+        XCTAssertFalse(q.hasPreferredPending)
+        q.enqueue(job("refused", rank: 0, fetch: .refused(.refused)))
+        _ = q.start(now: 1)
+        XCTAssertTrue(q.hasPreferredPending, "settling")
+    }
+
+    func testDownloadCapRefusesInPlaceAndResetsPerGeneration() {
+        var q = MPVSubtitleSideLoadQueue()
+        let cap = MPVSubtitleSideLoadQueue.maxDownloadsPerGeneration
+        for i in 0..<cap { XCTAssertEqual(q.enqueue(job("d\(i)", fetch: dl)), .admitted) }
+        XCTAssertEqual(q.enqueue(job("over", fetch: dl)), .admittedRefused(.capped))
+        XCTAssertEqual(q.enqueue(job("core")), .admitted, "core jobs are not counted")
+        XCTAssertEqual(q.pending.count, cap + 2)
+        XCTAssertEqual(q.pending[cap].fetch, .refused(.capped), "the capped job keeps its ordered slot")
+        _ = q.reset(generation: 1)
+        XCTAssertEqual(q.enqueue(job("fresh", fetch: dl, generation: 1)), .admitted)
+    }
+
+    func testResetEndsADownloadAndDropsPendingAndOldGenerations() {
+        var q = MPVSubtitleSideLoadQueue()
+        q.enqueue(job("a", fetch: dl))
+        q.enqueue(job("b"))
+        let a = q.start(now: 0)!
+        let ended = q.reset(generation: 1)
+        XCTAssertEqual(ended?.id, a.id, "returned so its fetch is cancelled")
+        XCTAssertNil(q.inFlight)
+        XCTAssertTrue(q.pending.isEmpty)
+        XCTAssertFalse(q.isActive)
+        XCTAssertNil(q.downloaded(id: a.id), "a late download of the old job is stale")
+        XCTAssertNil(q.downloadFailed(id: a.id, .transport, now: 1), "and so is a late failure")
+        XCTAssertEqual(q.enqueue(job("old", generation: 0)), .dropped)
+        XCTAssertEqual(q.enqueue(job("new", generation: 1)), .admitted)
+        XCTAssertNil(q.start(now: 1), "held until the reconnect's file loaded")
+        q.release()
+        let n = q.start(now: 1)!
+        XCTAssertEqual(n.job.title, "new")
+        XCTAssertGreaterThan(n.id, a.id, "ids stay monotonic across a reset")
+    }
+
+    func testResetDrainsAnIssuedSubAdd() {
+        var q = MPVSubtitleSideLoadQueue()
+        q.enqueue(job("a"))
+        let a = q.start(now: 0)!
+        XCTAssertNil(q.reset(generation: 1), "a sub-add already out is not returned")
+        XCTAssertNotNil(q.inFlight)
+        XCTAssertFalse(q.isActive, "the draining slot is not this generation's work")
+        XCTAssertFalse(q.hasPreferredPending)
+        q.release()
+        q.enqueue(job("new", rank: 0, generation: 1))
+        XCTAssertNil(q.start(now: 1), "nothing starts while the old command may still land")
+        XCTAssertNil(q.finish(replyId: a.id, now: 2), "its answer settles nothing")
+        XCTAssertNil(q.inFlight, "but frees the slot")
+        XCTAssertEqual(q.start(now: 2)?.job.title, "new")
+    }
+
+    func testRejectionOfADrainingSlotFreesItWithoutSettlement() {
+        var q = MPVSubtitleSideLoadQueue()
+        q.enqueue(job("a"))
+        let a = q.start(now: 0)!
+        _ = q.reset(generation: 1)
+        XCTAssertNil(q.commandRejected(id: a.id))
+        XCTAssertNil(q.inFlight)
+    }
+
+    func testResetEndsARefusedJobInItsSlot() {
+        var q = MPVSubtitleSideLoadQueue()
+        q.enqueue(job("r", fetch: .refused(.refused)))
+        let r = q.start(now: 0)!
+        XCTAssertEqual(q.reset(generation: 1)?.id, r.id)
+        XCTAssertNil(q.settleRefused(id: r.id, now: 1))
+    }
+
+    func testCloseIsTerminal() {
+        var q = MPVSubtitleSideLoadQueue()
+        q.enqueue(job("a", fetch: dl))
+        q.enqueue(job("b"))
+        let a = q.start(now: 0)!
+        XCTAssertEqual(q.close()?.id, a.id)
+        XCTAssertEqual(q.enqueue(job("c")), .dropped)
+        q.release()
+        XCTAssertNil(q.start(now: 1), "release never reopens a closed queue")
+        XCTAssertNil(q.reset(generation: 1))
+        XCTAssertEqual(q.enqueue(job("d", generation: 1)), .dropped)
+        XCTAssertNil(q.start(now: 1))
+    }
+
+    func testCloseDrainsAnIssuedSubAdd() {
+        var q = MPVSubtitleSideLoadQueue()
+        q.enqueue(job("a"))
+        let a = q.start(now: 0)!
+        XCTAssertNil(q.close())
+        XCTAssertNil(q.finish(replyId: a.id, now: 1))
+        XCTAssertNil(q.inFlight)
+    }
+
+    // MARK: Ledger
+
+    func testLedgerDedupesAndMaps() {
+        var l = MPVSideLoadLedger()
+        XCTAssertTrue(l.admit("https://s/a.srt"))
+        XCTAssertFalse(l.admit("https://s/a.srt"))
+        l.map(local: "/tmp/0-1.srt", original: "https://s/a.srt")
+        XCTAssertEqual(l.original(for: "/tmp/0-1.srt"), "https://s/a.srt")
+        XCTAssertEqual(l.original(for: "https://x/b.srt"), "https://x/b.srt")
+    }
+
+    func testLedgerHandOffsAcrossAReconnect() {
+        var l = MPVSideLoadLedger()
+        let g0a = l.handOff(), g0b = l.handOff()
+        XCTAssertEqual(l.handoffsInFlight, 2)
+        XCTAssertFalse(l.handoffArrived(g0a))
+        l.beginReconnect(generation: 1)
+        XCTAssertEqual(l.handoffsInFlight, 0)
+        XCTAssertTrue(l.admit("https://s/a.srt"), "dedupe starts over")
+        let g1 = l.handOff()
+        XCTAssertEqual(g1, 1)
+        XCTAssertFalse(l.handoffArrived(g0b), "an old batch never decrements the new count")
+        XCTAssertEqual(l.handoffsInFlight, 1)
+        XCTAssertTrue(l.handoffArrived(g1), "the last one of the generation: walk")
+        XCTAssertFalse(l.accepts(0))
+        XCTAssertTrue(l.accepts(1))
+    }
+
+    func testLedgerClose() {
+        var l = MPVSideLoadLedger()
+        let g = l.handOff()
+        l.map(local: "/tmp/x", original: "https://s/x")
+        l.close()
+        XCTAssertFalse(l.accepts(g))
+        XCTAssertFalse(l.handoffArrived(g))
+        XCTAssertFalse(l.admit("https://s/new.srt"))
+        XCTAssertEqual(l.handOff(), g)
+        XCTAssertEqual(l.handoffsInFlight, 0)
+        l.beginReconnect(generation: 5)
+        XCTAssertFalse(l.accepts(l.generation), "closed stays closed")
+    }
+
+    // MARK: Marker
+
+    /// Every (issued, generation, closed) the marker can meet: allowed only for the current
+    /// generation of an open player.
+    func testMarkerStateTable() {
+        for advances in 0...3 {
+            for closeAt in [nil, 0, 1, 2, 3] as [Int?] {
+                var m = MPVPlaybackMarkerState()
+                for step in 0..<advances {
+                    if closeAt == step { m.close() }
+                    m.advance()
+                }
+                if closeAt == advances { m.close() }
+                let closed = closeAt.map { $0 <= advances } ?? false
+                let expectedGeneration = closeAt.map { min($0, advances) } ?? advances
+                XCTAssertEqual(m.generation, expectedGeneration, "advance stops at close")
+                for issued in -1...4 {
+                    XCTAssertEqual(m.allows(issued), !closed && issued == expectedGeneration,
+                                   "advances=\(advances) closeAt=\(String(describing: closeAt)) issued=\(issued)")
+                }
+            }
+        }
+    }
+
+    func testMarkerPerformChecksAtomically() {
+        let marker = MPVPlaybackMarker()
+        var ran = 0
+        XCTAssertTrue(marker.perform(ifCurrent: 0) { ran += 1 })
+        let g = marker.advance()
+        XCTAssertFalse(marker.perform(ifCurrent: 0) { ran += 1 }, "work issued before the reconnect")
+        XCTAssertTrue(marker.perform(ifCurrent: g) { ran += 1 })
+        marker.close()
+        XCTAssertFalse(marker.perform(ifCurrent: g) { ran += 1 }, "work issued before the leave")
+        XCTAssertEqual(ran, 2)
+    }
+
+    /// Design r3 P2 #1: an act queued before a reconnect, run after main advanced the marker but
+    /// before the queue's reset, is refused; P2 #2: likewise across a leave, on another queue.
+    func testWorkQueuedAheadOfTheResetOrTheCloseIsRefused() {
+        let marker = MPVPlaybackMarker()
+        let eventQueue = DispatchQueue(label: "test.event")
+        let gate = DispatchSemaphore(value: 0)
+        let done = expectation(description: "queued work ran")
+        done.expectedFulfillmentCount = 2
+        let issued = marker.generation
+        var acted: [String] = []
+        let lock = NSLock()
+        eventQueue.async { gate.wait() }
+        eventQueue.async {
+            let ran = marker.perform(ifCurrent: issued) { lock.withLock { acted.append("sid") } }
+            XCTAssertFalse(ran)
+            done.fulfill()
+        }
+        eventQueue.async {
+            let ran = marker.perform(ifCurrent: issued) { lock.withLock { acted.append("sub-add") } }
+            XCTAssertFalse(ran)
+            done.fulfill()
+        }
+        marker.advance()           // main: the reconnect is decided
+        gate.signal()              // the queued work runs only now, ahead of any reset
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(acted, [])
+
+        let ioQueue = DispatchQueue(label: "test.io")
+        let gate2 = DispatchSemaphore(value: 0)
+        let wrote = expectation(description: "queued write ran")
+        let current = marker.generation
+        ioQueue.async { gate2.wait() }
+        ioQueue.async {
+            XCTAssertFalse(marker.perform(ifCurrent: current) { lock.withLock { acted.append("write") } })
+            wrote.fulfill()
+        }
+        marker.close()             // main: the leave is decided
+        gate2.signal()
+        wait(for: [wrote], timeout: 5)
+        XCTAssertEqual(acted, [])
+    }
+}

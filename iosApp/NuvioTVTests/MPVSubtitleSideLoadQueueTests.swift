@@ -98,8 +98,8 @@ final class MPVSubtitleSideLoadQueueTests: XCTestCase {
         var q = MPVSubtitleSideLoadQueue()
         q.enqueue(job("a"))
         q.enqueue(job("b"))
-        _ = q.start(now: 0)
-        q.abandonInFlight()
+        let a = q.start(now: 0)!
+        XCTAssertEqual(q.commandRejected(id: a.id)?.outcome, .failed(.loadFailed))
         XCTAssertEqual(q.start(now: 0)?.job.title, "b")
     }
 

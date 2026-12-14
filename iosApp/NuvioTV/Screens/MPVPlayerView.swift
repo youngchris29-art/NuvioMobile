@@ -335,11 +335,22 @@ final class MPVTVPlayerViewController: UIViewController {
     private var didApplyAutoSubtitleOff = false
     /// Set by an explicit pick in selectSubtitle(_:); the waiting auto selection stops. Main only.
     private var didUserSelectSubtitle = false
-    /// Side-load batches handed to `eventQueue` (or downloading on the credential path) that have
-    /// not reached its queue yet. A walk captured before they arrive must not read "nothing left to
-    /// load" (review r1 P3-2). Main only.
-    private var subtitleHandoffsInFlight = 0
-    private var addedSubtitleUrls = Set<String>()
+    /// Main only (spec mpv-sidecar-headers §4): the sources this playback handed to mpv, the side-load
+    /// batches handed to `eventQueue` that have not reached its queue yet (a walk captured before they
+    /// arrive must not read "nothing left to load", review r1 P3-2), and which downloaded copy stands
+    /// for which add-on URL. Scoped to `sideLoadMarker`'s generation.
+    private var sideLoads = MPVSideLoadLedger()
+    /// Any thread: the current-playback marker. A live reconnect advances it and leaving the player
+    /// closes it, on main, at once; every `sub-add`, `sid` write and downloaded-file write checks it
+    /// atomically with the act (`MPVPlaybackMarker.perform`).
+    private let sideLoadMarker: MPVPlaybackMarker
+    /// The app's subtitle download when the stream carries headers (`MPVSidecarRoute`). Its own queue;
+    /// no session or directory exists until the first download.
+    private let sidecarDownloader: MPVSidecarDownloader
+    /// Main: the headers `applyRequestHeaders` gave mpv (the route's input) and a serial for the
+    /// downloaded copies' names.
+    private var sidecarStreamHeaders: [String: String] = [:]
+    private var sidecarSerial = 0
     /// `eventQueue` only: subtitle side-loads, one async `sub-add` at a time (the queue stall,
     /// Batch E device pass 2026-10-18; see `MPVSubtitleSideLoadQueue`).
     private var subtitleSideLoads = MPVSubtitleSideLoadQueue()
@@ -555,8 +566,6 @@ final class MPVTVPlayerViewController: UIViewController {
     private var pendingAudioPick: PlayerReturnHandoff.AudioPick = .auto
     private var pendingEmbeddedSubtitle: PlayerReturnHandoff.SubtitlePick = .auto
     private var pendingSubtitlePick: MPVPendingSubtitlePick?
-    /// Main: side-load sources that are not the add-on's own URL (credential path) → that URL.
-    private var sideLoadOriginalBySource: [String: String] = [:]
     /// Main: the last walk's tracks by meaning and each external subtitle's source: what a viewer pick
     /// is resolved against at the moment it is made.
     private var lastAudioSemantics: [MPVTrackSemantics] = []
@@ -623,6 +632,9 @@ final class MPVTVPlayerViewController: UIViewController {
         self.context = context
         self.state = state
         self.initOwner = PlaybackIdentity.current()
+        let marker = MPVPlaybackMarker()
+        self.sideLoadMarker = marker
+        self.sidecarDownloader = MPVSidecarDownloader(marker: marker)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -652,7 +664,7 @@ final class MPVTVPlayerViewController: UIViewController {
             guard let self else { return }
             self.viewerIntent.viewerPickedSubtitle(id: id, tracks: self.lastSubtitleSemantics,
                                                    externalSources: self.lastSubtitleExternalSources,
-                                                   originalURL: { self.sideLoadOriginalBySource[$0] ?? $0 })
+                                                   originalURL: { self.sideLoads.original(for: $0) })
             self.selectSubtitle(id)
         }
         state.setSpeed = { [weak self] speed in
@@ -936,6 +948,9 @@ final class MPVTVPlayerViewController: UIViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        // Spec mpv-sidecar-headers §6 (design r3): leaving, replaced or discarded ends the subtitle
+        // side-loads before anything else (no `sub-add`, track switch or file write after this).
+        if isLeavingPlayer || teardownStop.disposition != .normal { closeSideLoads() }
         if isLeavingPlayer {
             closeFailover()
             // r1 P3 #6: no job runs out its pass and no connection stays open under the next screen.
@@ -1228,19 +1243,13 @@ final class MPVTVPlayerViewController: UIViewController {
     /// `Key: Value` pairs comma-joined, `\` and `,` escaped in values, and an explicit "" clear
     /// when there are no headers so a header-free load can never inherit a previous stream's
     /// headers should this handle ever load more than one file. Called before `loadfile`.
-    /// Credential-class header names (lowercased). When the stream carries any of these, mpv's
-    /// GLOBAL `http-header-fields` would also send them to every `sub-add` URL — i.e. leak the
-    /// media host's credentials to unrelated subtitle providers (Codex 2026-08-20 round 4, P1).
-    /// `subAdd` checks this flag and side-loads such subtitles through its own credential-free
-    /// download instead of letting the core fetch them.
-    private static let credentialHeaderNames: Set<String> = ["authorization", "cookie", "proxy-authorization"]
-    private var streamHeadersCarryCredentials = false
-
+    /// The headers are GLOBAL on the handle: an in-core `sub-add <url>` would send them to the
+    /// subtitle host (and FFmpeg replays them on a redirect). `subAdd` routes every subtitle file of a
+    /// stream with headers through `MPVSidecarRoute` (spec mpv-sidecar-headers), which keeps them on
+    /// the stream's own origin; `sidecarStreamHeaders` is its input, exactly what mpv got here.
     private func applyRequestHeaders(_ headers: [String: String]) {
         guard mpv != nil else { return }
-        streamHeadersCarryCredentials = headers.keys.contains {
-            Self.credentialHeaderNames.contains($0.lowercased())
-        }
+        sidecarStreamHeaders = headers
         if headers.isEmpty {
             setMpvString("http-header-fields", "")
             return
@@ -1286,6 +1295,9 @@ final class MPVTVPlayerViewController: UIViewController {
         guard mpv != nil else { return }
         let sideLoadActive = subtitleSideLoads.isActive
         let preferredLoadsPending = subtitleSideLoads.hasPreferredPending
+        // Design r3 P2 (r2 #1): the snapshot belongs to the queue's generation; main publishes,
+        // restores picks and auto-selects from it only while that generation is current.
+        let snapshotGeneration = subtitleSideLoads.generation
         let count = getInt("track-list/count")
         var audio: [PlayerTrack] = []
         var subs: [PlayerTrack] = [PlayerTrack(id: -1, label: String(localized: "Off"), isSelected: getString("sid") == "no")]
@@ -1347,7 +1359,7 @@ final class MPVTVPlayerViewController: UIViewController {
         }
 
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.sideLoads.accepts(snapshotGeneration) else { return }
             let newSubs = subs.count > 1 ? subs : []
             // Don't rebuild the lists while the picker is open — reassigning them rebuilds the
             // SwiftUI list and snaps focus back to the top. Exception: the picker is showing its
@@ -1360,7 +1372,7 @@ final class MPVTVPlayerViewController: UIViewController {
             }
             // Hand-offs still on their way, and an add-on subtitle search still running, count as
             // loading (review r1 P3-2): their files have not reached the queue yet.
-            let arriving = self.subtitleHandoffsInFlight > 0 || self.state.subtitleSearchInFlight
+            let arriving = self.sideLoads.handoffsInFlight > 0 || self.state.subtitleSearchInFlight
             // spec-mpv-return §3.3: remember the picks by meaning, and restore a return's picks
             // before the automatic selection runs (a restored pick counts as the viewer's).
             self.noteReturnWalk(audio: audioInfos.map { MPVTrackSemantics(id: $0.id, lang: $0.lang, title: $0.title) },
@@ -1541,7 +1553,7 @@ final class MPVTVPlayerViewController: UIViewController {
             didAutoSelectSubtitles = true
             if !didApplyAutoSubtitleOff {
                 didApplyAutoSubtitleOff = true
-                eventQueue.async { [weak self] in self?.setMpvString("sid", "no") }
+                writeSubtitleTrack(nil)
             }
             return
         }
@@ -1580,14 +1592,14 @@ final class MPVTVPlayerViewController: UIViewController {
                                                 noTargets: plan.targets.isEmpty) {
         case .select(let sid):
             didAutoSelectSubtitles = true
-            eventQueue.async { [weak self] in self?.setMpvInt("sid", sid) }
+            writeSubtitleTrack(sid)
         case .off(let final):
             // Forced-only plan with no forced track in that language, or no target language at
             // all ("No subtitles", BUG-171): keep subtitles off.
             if final { didAutoSelectSubtitles = true }
             guard !didApplyAutoSubtitleOff else { break }
             didApplyAutoSubtitleOff = true
-            eventQueue.async { [weak self] in self?.setMpvString("sid", "no") }
+            writeSubtitleTrack(nil)
         case .wait:
             break
         case .done:
@@ -2107,7 +2119,7 @@ final class MPVTVPlayerViewController: UIViewController {
         }
     }
 
-    /// The repository's add-on list for THIS title, side-loaded (`addedSubtitleUrls` dedupes). Key
+    /// The repository's add-on list for THIS title, side-loaded (`sideLoads` dedupes). Key
     /// check: never side-load a lingering list that belongs to a different title. W3 (5a): also run
     /// when the search ends after the file loaded, so files that arrived before `FILE_LOADED` are
     /// not lost when no later list emission follows.
@@ -2148,62 +2160,48 @@ final class MPVTVPlayerViewController: UIViewController {
         subAdd([MPVSubtitleSideLoadQueue.Job(source: url, title: title, lang: lang, rank: rank)])
     }
 
-    /// Main. Hands the new files to the side-load queue on `eventQueue`, which runs `sub-add`
-    /// asynchronously, one file at a time (`MPVSubtitleSideLoadQueue`): a synchronous `sub-add`
-    /// downloads the file before it returns and held the queue for minutes on a long add-on list.
+    /// Main. Hands the new files to the side-load queue on `eventQueue`, which works one job at a
+    /// time (`MPVSubtitleSideLoadQueue`): a synchronous `sub-add` downloads the file before it
+    /// returns and held the queue for minutes on a long add-on list.
+    ///
+    /// Sidecar headers (spec mpv-sidecar-headers): with stream headers set, every file is routed by
+    /// `MPVSidecarRoute`. An http(s) file is downloaded by the app (the stream's headers only on its
+    /// own origin, never after an off-origin redirect) and mpv gets the local copy; anything else
+    /// non-local is refused. Header-free streams keep the in-core `sub-add <url>`, byte for byte.
+    /// Every job, whatever its route, waits in the queue's order and settles there exactly once.
     private func subAdd(_ jobs: [MPVSubtitleSideLoadQueue.Job]) {
         guard mpv != nil else { return }
-        var direct: [MPVSubtitleSideLoadQueue.Job] = []
-        for job in jobs where !addedSubtitleUrls.contains(job.source) {
-            addedSubtitleUrls.insert(job.source)
-            let url = job.source
-            // Credential leak guard (Codex round 4, P1): with credential-class stream headers set
-            // globally on this handle, an in-core `sub-add <http url>` would send them to the
-            // subtitle host. Download the file ourselves WITHOUT those headers and hand mpv a local
-            // path instead. Only this rare credential case takes the new path — header-free and
-            // benign-header (Referer/UA) streams keep the exact in-core behavior below.
-            if streamHeadersCarryCredentials,
-               let remote = URL(string: url), remote.scheme == "http" || remote.scheme == "https" {
-                subtitleHandoffsInFlight += 1
-                URLSession.shared.dataTask(with: remote) { [weak self] data, _, error in
-                    guard let self else { return }
-                    guard let data, error == nil, !data.isEmpty else {
-                        NSLog("[MPVPlayer] credential-scoped subtitle fetch failed — skipping side-load")
-                        DispatchQueue.main.async {
-                            self.resolvePendingSubtitlePick(.sideLoadFailed(originalURL: url))
-                            self.subtitleHandoffArrived()
-                        }
-                        return
-                    }
-                    let ext = remote.pathExtension.isEmpty ? "srt" : remote.pathExtension
-                    let local = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("mpv-sub-\(UUID().uuidString).\(ext)")
-                    do {
-                        try data.write(to: local)
-                    } catch {
-                        NSLog("[MPVPlayer] credential-scoped subtitle write failed — skipping side-load")
-                        DispatchQueue.main.async {
-                            self.resolvePendingSubtitlePick(.sideLoadFailed(originalURL: url))
-                            self.subtitleHandoffArrived()
-                        }
-                        return
-                    }
-                    let localJob = MPVSubtitleSideLoadQueue.Job(source: local.path, title: job.title,
-                                                                 lang: job.lang, rank: job.rank, originalSource: url)
-                    self.handOffSubtitleSideLoads([localJob], counted: true)
-                }.resume()
-                continue
+        let generation = sideLoads.generation
+        var routed: [MPVSubtitleSideLoadQueue.Job] = []
+        for job in jobs where sideLoads.admit(job.source) {
+            var routedJob = job
+            routedJob.generation = generation
+            switch MPVSidecarRoute.route(source: job.source, stream: context.url, headers: sidecarStreamHeaders) {
+            case .core:
+                break
+            case .download(let remote, let sendStreamHeaders):
+                sidecarSerial += 1
+                let local = sidecarDownloader.localPath(generation: generation, serial: sidecarSerial, remote: remote)
+                routedJob = MPVSubtitleSideLoadQueue.Job(
+                    source: local, title: job.title, lang: job.lang, rank: job.rank, originalSource: job.source,
+                    fetch: .download(remote: remote, sendStreamHeaders: sendStreamHeaders), generation: generation)
+                // Mapped before mpv can load it: the first walk that sees the track already knows
+                // the add-on URL behind it (spec-mpv-return §3.3).
+                sideLoads.map(local: local, original: job.source)
+            case .refuse:
+                routedJob.fetch = .refused(.refused)
+                NSLog("[MPVPlayer] subtitle source refused: not http(s) or local while the stream has headers")
             }
-            direct.append(job)
+            routed.append(routedJob)
         }
-        guard !direct.isEmpty else { return }
-        subtitleHandoffsInFlight += 1
-        handOffSubtitleSideLoads(direct, counted: true)
+        guard !routed.isEmpty else { return }
+        handOffSubtitleSideLoads(routed, generation: sideLoads.handOff())
     }
 
-    /// Any thread. Queues the jobs on `eventQueue`, then (when `counted`) settles the hand-off
-    /// counter on main once they are in the queue, where the next walk sees them.
-    private func handOffSubtitleSideLoads(_ jobs: [MPVSubtitleSideLoadQueue.Job], counted: Bool) {
+    /// Main. Queues the jobs on `eventQueue`, then settles the hand-off counter on main once they are
+    /// in the queue, where the next walk sees them. A batch of an older generation is dropped by the
+    /// queue and never touches the new count.
+    private func handOffSubtitleSideLoads(_ jobs: [MPVSubtitleSideLoadQueue.Job], generation: Int) {
         #if DEBUG
         let delay = MPVReturnDebug.subtitleSideLoadDelaySec
         #else
@@ -2216,19 +2214,20 @@ final class MPVTVPlayerViewController: UIViewController {
                 self.pumpSubtitleSideLoads()
             }
             // Strong hop to main (critique C13): `deinit` can never run on `eventQueue`.
-            if counted { DispatchQueue.main.async { self.subtitleHandoffArrived() } }
+            DispatchQueue.main.async { self.subtitleHandoffArrived(generation: generation) }
         }
     }
 
-    /// Main. A hand-off reached the queue (or was dropped): when it was the last one, walk once so
-    /// a selection that waited on it can be decided.
-    private func subtitleHandoffArrived() {
-        subtitleHandoffsInFlight = max(0, subtitleHandoffsInFlight - 1)
-        if subtitleHandoffsInFlight == 0, fileLoaded { refreshTracksAsync() }
+    /// Main. A hand-off reached the queue (or was dropped): when it was the last one of the current
+    /// generation, walk once so a selection that waited on it can be decided.
+    private func subtitleHandoffArrived(generation: Int) {
+        if sideLoads.handoffArrived(generation), fileLoaded { refreshTracksAsync() }
     }
 
     /// `eventQueue` only, never from inside `drainEvents` (it drains). Closes the finished load's
-    /// attribution window and issues the next `sub-add`, unless one is still in flight.
+    /// attribution window and starts the next job, unless one is still in flight (a draining one
+    /// included). A download job's `sub-add` is issued when its download lands
+    /// (`subtitleDownloadFinished`); a refused job settles here, with no command.
     private func pumpSubtitleSideLoads() {
         guard mpv != nil else { return }
         // r2 P3: the fetch's FFmpeg lines (URL-less `tcp:` / `tls:` lines) are buffered while
@@ -2238,65 +2237,172 @@ final class MPVTVPlayerViewController: UIViewController {
         // the window then holds only what that `sub-add` produced. (Same windows as the old
         // synchronous chain: drain, open, command, drain, close.)
         drainEvents()
-        guard subtitleSideLoads.inFlight == nil else { return }
-        if subtitleLoadWindowOpen {
-            subtitleLoadWindowOpen = false
-            logRing.subtitleLoadDrained()
+        while subtitleSideLoads.inFlight == nil {
+            if subtitleLoadWindowOpen {
+                subtitleLoadWindowOpen = false
+                logRing.subtitleLoadDrained()
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard let next = subtitleSideLoads.start(now: now) else { return }
+            switch next.phase {
+            case .settling:
+                if let settled = subtitleSideLoads.settleRefused(id: next.id, now: now) { settleSubtitleSideLoad(settled) }
+            case .downloading:
+                guard case .download(let remote, let sendStreamHeaders) = next.job.fetch,
+                      sideLoadMarker.allows(next.job.generation) else {
+                    // Stale (a reconnect or a leave is on its way here): no network for it.
+                    if let settled = subtitleSideLoads.downloadFailed(id: next.id, .cancelled, now: now) {
+                        settleSubtitleSideLoad(settled)
+                    }
+                    continue
+                }
+                let request = MPVSidecarDownloader.Request(
+                    token: next.id, generation: next.job.generation, remote: remote, stream: context.url,
+                    headers: sendStreamHeaders ? sidecarStreamHeaders : [:], localPath: next.job.source)
+                sidecarDownloader.fetch(request) { [weak self] token, result in
+                    guard let self else { return }
+                    self.eventQueue.async { [weak self] in self?.subtitleDownloadFinished(token: token, result: result) }
+                }
+            case .loading:
+                issueSubtitleSideLoad(id: next.id, job: next.job)
+            }
         }
-        guard let next = subtitleSideLoads.start(now: ProcessInfo.processInfo.systemUptime) else { return }
+    }
+
+    /// `eventQueue` only: `sub-add` for the job in flight, under the playback marker (no command for
+    /// a generation a reconnect or a leave already replaced).
+    private func issueSubtitleSideLoad(id: UInt64, job: MPVSubtitleSideLoadQueue.Job) {
         subtitleLoadWindowOpen = true
         logRing.subtitleLoadBegan()
-        let status = commandAsync(replyId: next.id, "sub-add", args: [next.job.source, "auto", next.job.title, next.job.lang])
+        var status: CInt = -1
+        sideLoadMarker.perform(ifCurrent: job.generation) {
+            status = commandAsync(replyId: id, "sub-add", args: [job.source, "auto", job.title, job.lang])
+        }
         #if DEBUG
         let n = subtitleSideLoads.finished + 1
-        if n <= 3 || next.job.preferred || n % MPVSubtitleSideLoadQueue.walkEvery == 0 {
-            NSLog("[SubLoad] start n=%ld pref=%d pending=%ld status=%d", n, next.job.preferred ? 1 : 0,
+        if n <= 3 || job.preferred || n % MPVSubtitleSideLoadQueue.walkEvery == 0 {
+            NSLog("[SubLoad] start n=%ld pref=%d pending=%ld status=%d", n, job.preferred ? 1 : 0,
                   subtitleSideLoads.pending.count, status)
         }
         #endif
         if status < 0 {
-            // Refused outright (already logged): no reply will come, so move on. The last job
-            // still gets its final walk (review r1 P3-1).
-            subtitleSideLoads.abandonInFlight()
+            // Refused outright (already logged) or stale: no reply will come, so the job settles as
+            // failed now and the pump moves on. The last job still gets its final walk (review r1 P3-1).
+            if let settled = subtitleSideLoads.commandRejected(id: id, now: ProcessInfo.processInfo.systemUptime) {
+                settleSubtitleSideLoad(settled)
+            }
             if !subtitleSideLoads.isActive { refreshTracksAsync() }
             eventQueue.async { [weak self] in self?.pumpSubtitleSideLoads() }
         }
     }
 
-    /// `eventQueue` only, from `drainEvents`: the side-load in flight finished (or failed).
-    private func finishSubtitleSideLoad(replyId: UInt64, error: CInt) {
-        guard let finish = subtitleSideLoads.finish(replyId: replyId, now: ProcessInfo.processInfo.systemUptime) else { return }
-        checkError(error)
-        #if DEBUG
-        let n = subtitleSideLoads.finished
-        if n <= 3 || finish.job.preferred || n % MPVSubtitleSideLoadQueue.walkEvery == 0 || !subtitleSideLoads.isActive {
-            NSLog("[SubLoad] done n=%ld pref=%d took=%ldms err=%d pending=%ld", n, finish.job.preferred ? 1 : 0,
-                  Int(finish.tookSec * 1000), error, subtitleSideLoads.pending.count)
+    /// `eventQueue` only: a download ended. A result for anything but the job in flight (a reconnect
+    /// or a leave ended it) only deletes its copy.
+    private func subtitleDownloadFinished(token: UInt64, result: MPVSidecarDownloader.Result) {
+        guard mpv != nil else {
+            if case .saved(let path) = result { sidecarDownloader.delete(path: path) }
+            return
         }
-        #endif
-        if finish.walkTracks { refreshTracksAsync() }
-        // spec-mpv-return §3.3: the add-on URL behind the loaded source, and whether it failed.
-        let source = finish.job.source, original = finish.job.original, failed = error < 0
-        DispatchQueue.main.async {
-            if source != original { self.sideLoadOriginalBySource[source] = original }
-            if failed { self.resolvePendingSubtitlePick(.sideLoadFailed(originalURL: original)) }
+        switch result {
+        case .saved(let path):
+            guard let job = subtitleSideLoads.downloaded(id: token) else {
+                sidecarDownloader.delete(path: path)
+                return
+            }
+            issueSubtitleSideLoad(id: token, job: job)
+        case .failed(let failure):
+            NSLog("[MPVPlayer] subtitle download failed (%@), skipping side-load", failure.rawValue)
+            if let settled = subtitleSideLoads.downloadFailed(id: token, failure, now: ProcessInfo.processInfo.systemUptime) {
+                settleSubtitleSideLoad(settled)
+            }
+            pumpSubtitleSideLoads()
+        }
+    }
+
+    /// `eventQueue` only, from `drainEvents`: the side-load in flight finished (or failed), or a
+    /// draining slot's answer freed it.
+    private func finishSubtitleSideLoad(replyId: UInt64, error: CInt) {
+        let settled = subtitleSideLoads.finish(replyId: replyId, now: ProcessInfo.processInfo.systemUptime, error: error)
+        if let settled {
+            checkError(error)
+            #if DEBUG
+            let n = subtitleSideLoads.finished
+            if n <= 3 || settled.job.preferred || n % MPVSubtitleSideLoadQueue.walkEvery == 0 || !subtitleSideLoads.isActive {
+                NSLog("[SubLoad] done n=%ld pref=%d took=%ldms err=%d pending=%ld", n, settled.job.preferred ? 1 : 0,
+                      Int(settled.tookSec * 1000), error, subtitleSideLoads.pending.count)
+            }
+            #endif
+            settleSubtitleSideLoad(settled)
         }
         eventQueue.async { [weak self] in self?.pumpSubtitleSideLoads() }
+    }
+
+    /// `eventQueue` only: the one settlement point of a job. A failed download copy is deleted; the
+    /// failure reaches a waiting return pick on main only for the current generation of an open player.
+    private func settleSubtitleSideLoad(_ settled: MPVSubtitleSideLoadQueue.Settlement) {
+        if settled.walkTracks { refreshTracksAsync() }
+        guard case .failed = settled.outcome else { return }
+        if case .download = settled.job.fetch { sidecarDownloader.delete(path: settled.job.source) }
+        let original = settled.job.original, generation = settled.generation
+        DispatchQueue.main.async {
+            guard self.sideLoads.accepts(generation) else { return }
+            self.resolvePendingSubtitlePick(.sideLoadFailed(originalURL: original))
+        }
+    }
+
+    /// Any thread → `eventQueue`: a `sid` write (a track switch) decided on main for the current
+    /// generation. It runs under the playback marker, so a switch queued before a reconnect or a
+    /// leave never lands after it (design r3 P2 #1).
+    private func writeSubtitleTrack(_ sid: Int64?) {
+        let generation = sideLoadMarker.generation
+        eventQueue.async { [weak self] in
+            guard let self, let mpv = self.mpv else { return }
+            self.sideLoadMarker.perform(ifCurrent: generation) {
+                if let sid {
+                    var v = sid
+                    mpv_set_property(mpv, "sid", MPV_FORMAT_INT64, &v)
+                } else {
+                    self.checkError(mpv_set_property_string(mpv, "sid", "no"))
+                }
+            }
+        }
+    }
+
+    /// Main: a live reconnect starts a new side-load generation (spec §5), in this order: the marker
+    /// and the ledger advance at once (nothing of the old generation can act from here on), then on
+    /// `eventQueue` the queue resets and holds (pending work goes, a download in flight is cancelled,
+    /// a `sub-add` already out drains) before the reconnect's `loadfile` is queued behind it.
+    private func beginSideLoadReconnect() {
+        let generation = sideLoadMarker.advance()
+        sideLoads.beginReconnect(generation: generation)
+        sidecarDownloader.dropGenerations(below: generation)
+        eventQueue.async { [weak self] in
+            guard let self else { return }
+            if let ended = self.subtitleSideLoads.reset(generation: generation) {
+                self.sidecarDownloader.cancel(token: ended.id)
+                if case .download = ended.job.fetch { self.sidecarDownloader.delete(path: ended.job.source) }
+            }
+        }
+    }
+
+    /// Main, idempotent: leaving the player (or being replaced or discarded). The marker and the
+    /// ledger close at once; then the queue closes on `eventQueue` and the downloader invalidates on
+    /// its queue. No `sub-add`, track switch or file write can follow (design r3 P2 #2).
+    private func closeSideLoads() {
+        sideLoadMarker.close()
+        sideLoads.close()
+        eventQueue.async { [weak self] in
+            guard let self else { return }
+            if let ended = self.subtitleSideLoads.close() { self.sidecarDownloader.cancel(token: ended.id) }
+        }
+        sidecarDownloader.invalidate()
     }
 
     private func selectSubtitle(_ id: Int) {
         didUserSelectSubtitle = true
         resolvePendingSubtitlePick(.userPicked)
         guard mpv != nil else { return }
-        eventQueue.async { [weak self] in
-            guard let self, let mpv = self.mpv else { return }
-            if id < 0 {
-                self.checkError(mpv_set_property_string(mpv, "sid", "no"))
-            } else {
-                var v = Int64(id)
-                mpv_set_property(mpv, "sid", MPV_FORMAT_INT64, &v)
-            }
-        }
+        writeSubtitleTrack(id < 0 ? nil : Int64(id))
         refreshTracksAsync()
     }
 
@@ -3598,6 +3704,9 @@ final class MPVTVPlayerViewController: UIViewController {
         case .reconnect(let attempt):
             print("[Live] end of stream on a live channel, reconnect \(attempt)/\(LiveReconnectPolicy.limit)")
             liveReconnectLoading = true
+            // `loadfile replace` drops the side-loaded tracks: a new side-load generation first
+            // (spec mpv-sidecar-headers §5), queued on `eventQueue` ahead of the reload.
+            beginSideLoadReconnect()
             // Review r2-3, r3 P2 #2, r4 #1: the reopen may restart the timeline. After teardown
             // (no store) there is nothing to replace.
             if previewStore != nil { beginPreviewTimeline() }
@@ -3657,12 +3766,20 @@ final class MPVTVPlayerViewController: UIViewController {
     /// track, so hand them to mpv again (the same sources `onFileLoaded` adds). The viewer's pick
     /// among them is not restored (best-effort, rare on a live channel): the tracks are back in
     /// the list to choose from.
+    ///
+    /// The reconnect already started a new side-load generation (`beginSideLoadReconnect`): files
+    /// handed off while it loaded are waiting in the held queue and the ledger dedupes against them.
+    /// The queue starts again here.
     private func restoreSideLoadedSubtitlesAfterLiveReconnect() {
-        addedSubtitleUrls.removeAll()
         for sub in context.externalSubtitles {
             subAdd(url: sub.url, title: sub.name ?? sub.language, lang: sub.language, rank: 0)
         }
         sideLoadCompletedAddonSubtitles()
+        eventQueue.async { [weak self] in
+            guard let self else { return }
+            self.subtitleSideLoads.release()
+            self.pumpSubtitleSideLoads()
+        }
     }
 
     /// (d) `eof-reached` just rose (keep-open holds the last frame). A stream that ran dry well
@@ -3900,6 +4017,10 @@ final class MPVTVPlayerViewController: UIViewController {
         previewTimeline.thumbs.cancel()
         thumbnailer?.close()
         thumbnailer = nil
+        // Spec mpv-sidecar-headers §6: the marker closes (no later `sub-add`, `sid` or file write) and
+        // the downloader ends, also when `mpv` is already gone. No `self` capture (runs in `deinit`).
+        sideLoadMarker.close()
+        sidecarDownloader.invalidate()
         guard let ctx = mpv else { return }
         mpv = nil
         // mpv invokes the wakeup callback under the lock this call takes, so once it returns no
@@ -5291,14 +5412,14 @@ extension MPVTVPlayerViewController {
             pendingEmbeddedSubtitle = .auto
             didUserSelectSubtitle = true
             print("[MPVReturn] subtitle pick g=\(g) -> off")
-            eventQueue.async { [weak self] in self?.setMpvString("sid", "no") }
+            writeSubtitleTrack(nil)
         case .embedded where !subs.isEmpty:
             let pick = pendingEmbeddedSubtitle
             pendingEmbeddedSubtitle = .auto
             if case .select(let id)? = MPVSelectionRestore.choose(pick, tracks: subs) {
                 didUserSelectSubtitle = true
                 print("[MPVReturn] subtitle pick g=\(g) -> select(\(id))")
-                if id != selectedSubtitle { eventQueue.async { [weak self] in self?.setMpvInt("sid", Int64(id)) } }
+                if id != selectedSubtitle { writeSubtitleTrack(Int64(id)) }
             } else {
                 print("[MPVReturn] subtitle pick g=\(g) -> notFound (auto)")
             }
@@ -5307,7 +5428,7 @@ extension MPVTVPlayerViewController {
         }
         if pendingSubtitlePick?.isPending == true {
             for ext in externalSubs {
-                let original = sideLoadOriginalBySource[ext.source] ?? ext.source
+                let original = sideLoads.original(for: ext.source)
                 resolvePendingSubtitlePick(.trackAppeared(originalURL: original, trackID: ext.id))
                 if pendingSubtitlePick?.isPending != true { break }
             }
@@ -5322,7 +5443,7 @@ extension MPVTVPlayerViewController {
         switch outcome {
         case .select(let id):
             didUserSelectSubtitle = true
-            eventQueue.async { [weak self] in self?.setMpvInt("sid", Int64(id)) }
+            writeSubtitleTrack(Int64(id))
             refreshTracksAsync()
         case .fallbackAuto:
             // The automatic choice was waiting: the next walk decides it.

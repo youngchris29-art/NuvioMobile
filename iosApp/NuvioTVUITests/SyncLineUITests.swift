@@ -23,7 +23,10 @@ final class SyncLineUITests: XCTestCase {
 
     private func pause(_ s: TimeInterval) { Thread.sleep(forTimeInterval: s) }
 
-    private func launch(withSubtitle: Bool) throws -> XCUIApplication {
+    /// `crossOriginWithHeaders` (mpv sidecar headers): the smoke stream gets a fake request header and
+    /// the subtitle is addressed through `localhost` while the stream uses `127.0.0.1` (another origin
+    /// to the same server), so the file takes the app's download route instead of mpv's in-core fetch.
+    private func launch(withSubtitle: Bool, crossOriginWithHeaders: Bool = false) throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["PLAYER_BAR_PROBE"] == "1", "PLAYER_BAR_PROBE not set")
         let url = try XCTUnwrap(env["PLAYER_SMOKE_URL"], "PLAYER_SMOKE_URL not set")
@@ -31,7 +34,13 @@ final class SyncLineUITests: XCTestCase {
         var args = ["-debug.mpvSmokeURL", url, "-player.nativeDolbyVision", "NO",
                     "-player.bufferMB", "8", "-debug.mpvSmokeStartOver", "YES"]
         if withSubtitle {
-            let sub = try XCTUnwrap(env["PLAYER_SMOKE_SUB_URL"], "PLAYER_SMOKE_SUB_URL not set")
+            var sub = try XCTUnwrap(env["PLAYER_SMOKE_SUB_URL"], "PLAYER_SMOKE_SUB_URL not set")
+            if crossOriginWithHeaders {
+                try XCTSkipUnless(url.contains("127.0.0.1") && sub.contains("127.0.0.1"),
+                                  "the cross-origin leg needs the fixture server on 127.0.0.1")
+                sub = sub.replacingOccurrences(of: "127.0.0.1", with: "localhost")
+                args += ["-debug.mpvSmokeRequestHeaders", "X-Smoke-Token: fake-smoke"]
+            }
             args += ["-debug.mpvSmokeSubtitleURL", sub]
         }
         app.launchArguments += args
@@ -89,6 +98,20 @@ final class SyncLineUITests: XCTestCase {
         if reset.exists, PlayerChrome.focusWalk(app, to: reset) {
             remote.press(.select)
         }
+    }
+
+    /// mpv sidecar headers (spec `docs/research/mpv-sidecar-headers-2026-12-14/spec.md`): a subtitle
+    /// file on another origin than a stream with request headers is downloaded by the app and mpv
+    /// loads the local copy; the row appears and Sync Line reads its cues from that copy. This proves
+    /// the route works in the app; that no header reaches the other origin is proven headlessly by
+    /// `MPVSidecarLoopbackTests`.
+    func testMpvCrossOriginSidecarWithStreamHeadersLoads() throws {
+        let app = try launch(withSubtitle: true, crossOriginWithHeaders: true)
+        PlayerChrome.openDisc(app, "subtitles")
+        selectSmokeSubtitleAndReachSyncLine(app)
+        remote.press(.select)
+        let cue0 = element(app, "player.panel.syncLine.cue.0")
+        XCTAssertTrue(cue0.waitForExistence(timeout: 12), "Sync Line could not read the downloaded copy")
     }
 
     func testSyncLineHiddenWithoutExternalSubtitle() throws {
