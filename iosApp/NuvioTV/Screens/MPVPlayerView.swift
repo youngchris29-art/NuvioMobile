@@ -2432,12 +2432,17 @@ final class MPVTVPlayerViewController: UIViewController {
         let generation = sideLoadMarker.generation
         eventQueue.async { [weak self] in
             guard let self, let mpv = self.mpv else { return }
+            // Asynchronous under the marker (code r4 P2 #1): the lock covers only the submission,
+            // so a busy mpv never holds `advance()` / `close()` on main. mpv copies the value.
             self.sideLoadMarker.perform(ifCurrent: generation) {
                 if let sid {
                     var v = sid
-                    mpv_set_property(mpv, "sid", MPV_FORMAT_INT64, &v)
+                    self.checkError(mpv_set_property_async(mpv, 0, "sid", MPV_FORMAT_INT64, &v))
                 } else {
-                    self.checkError(mpv_set_property_string(mpv, "sid", "no"))
+                    "no".withCString { text in
+                        var value: UnsafePointer<CChar>? = text
+                        self.checkError(mpv_set_property_async(mpv, 0, "sid", MPV_FORMAT_STRING, &value))
+                    }
                 }
             }
         }

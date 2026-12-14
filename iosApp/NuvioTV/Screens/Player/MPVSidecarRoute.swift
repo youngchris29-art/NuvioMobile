@@ -157,6 +157,12 @@ nonisolated enum MPVSidecarFetchCheck {
         return nil
     }
 
+    /// An attempt's commit (code r4 P2 #2): every file already passed its own per-file checks while
+    /// it arrived; together they answer only to the disk budget.
+    static func commit(total: Int64, othersOnDisk: Int64) -> Failure? {
+        othersOnDisk + total > budgetBytes ? .budget : nil
+    }
+
     enum Redirect: Equatable, Sendable {
         case follow(keepHeaders: Bool)
         case refuse

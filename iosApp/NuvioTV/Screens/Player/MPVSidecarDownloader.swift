@@ -146,8 +146,7 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
                         completion: @escaping Completion) {
         staged[request.fetchId] = nil
         let total = done.reduce(Int64(0)) { $0 + $1.bytes }
-        if let failure = MPVSidecarFetchCheck.completion(status: 200, received: max(total, 1), transportError: false,
-                                                         onDisk: committedBytes() + inProgressBytes()) {
+        if let failure = MPVSidecarFetchCheck.commit(total: total, othersOnDisk: committedBytes() + inProgressBytes()) {
             discard(done.map(\.part), of: request)
             return completion(request.localPath, .failed(failure))
         }

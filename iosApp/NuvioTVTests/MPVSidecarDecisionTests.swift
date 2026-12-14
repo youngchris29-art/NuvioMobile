@@ -119,6 +119,14 @@ final class MPVSidecarDecisionTests: XCTestCase {
     /// Every input of the challenge decision, crossed: answered only for a Basic/Digest, non-proxy
     /// challenge whose protection space AND request are the subtitle URL's own origin, first try, with
     /// a user in the URL (code r1 P2 #1, r2 P2 #1).
+    /// Code r4 P2 #2: a pair is judged at commit by the budget only, never by the per-file cap.
+    func testCommitChecksOnlyTheBudget() {
+        let cap = MPVSidecarFetchCheck.maxBytes, budget = MPVSidecarFetchCheck.budgetBytes
+        XCTAssertNil(MPVSidecarFetchCheck.commit(total: cap + 4096, othersOnDisk: 0), "a full-size .sub plus its .idx")
+        XCTAssertNil(MPVSidecarFetchCheck.commit(total: 10, othersOnDisk: budget - 10))
+        XCTAssertEqual(MPVSidecarFetchCheck.commit(total: 11, othersOnDisk: budget - 10), .budget)
+    }
+
     func testChallengeDecisionIsExhaustive() {
         let u: (String) -> URL = { URL(string: $0)! }
         let remotes = [u("https://user:pw@s.example/a.srt"), u("https://s.example/a.srt"), u("https://:pw@s.example/a.srt")]
