@@ -116,21 +116,95 @@ final class MPVSidecarDecisionTests: XCTestCase {
         XCTAssertEqual(MPVSidecarFetchCheck.body(received: MPVSidecarFetchCheck.maxBytes + 1, othersOnDisk: 0), .tooLarge)
     }
 
-    func testChallengeTable() {
+    /// Every input of the challenge decision, crossed: answered only for a Basic/Digest, non-proxy
+    /// challenge whose protection space AND request are the subtitle URL's own origin, first try, with
+    /// a user in the URL (code r1 P2 #1, r2 P2 #1).
+    func testChallengeDecisionIsExhaustive() {
         let u: (String) -> URL = { URL(string: $0)! }
-        let rows: [(String, String, Int, Bool, String)] = [
-            ("https://s.example/a.srt", "https://user:pw@s.example/a.srt", 0, true, "own credentials, own origin"),
-            ("https://s.example/other/b.srt", "https://user:pw@s.example/a.srt", 0, true, "same origin, other path"),
-            ("https://s.example/a.srt", "https://user:pw@s.example/a.srt", 1, false, "answered once only"),
-            ("https://cdn.example/a.srt", "https://user:pw@s.example/a.srt", 0, false, "a hop to another origin"),
-            ("http://s.example/a.srt", "https://user:pw@s.example/a.srt", 0, false, "scheme differs"),
-            ("https://s.example:8443/a.srt", "https://user:pw@s.example/a.srt", 0, false, "port differs"),
-            ("https://s.example/a.srt", "https://s.example/a.srt", 0, false, "no credentials in the URL"),
-            ("https://s.example/a.srt", "https://:pw@s.example/a.srt", 0, false, "empty user"),
+        let remotes = [u("https://user:pw@s.example/a.srt"), u("https://s.example/a.srt"), u("https://:pw@s.example/a.srt")]
+        let challengers = [u("https://s.example/b.srt"), u("https://cdn.example/a.srt"), u("http://s.example/a.srt"),
+                           u("https://s.example:8443/a.srt")]
+        let hosts: [(String, Int, String?)] = [("s.example", 443, "https"), ("S.EXAMPLE", 443, "https"),
+                                               ("proxy.example", 443, "https"), ("s.example", 8080, "https"),
+                                               ("s.example", 443, "http"), ("s.example", 443, nil), ("s.example", 443, "ftp")]
+        let methods = [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
+                       NSURLAuthenticationMethodNTLM, NSURLAuthenticationMethodClientCertificate,
+                       NSURLAuthenticationMethodDefault]
+        var answered = 0
+        for remote in remotes {
+            for challenger in challengers {
+                for (host, port, scheme) in hosts {
+                    for proxy in [false, true] {
+                        for method in methods {
+                            for failures in [0, 1, 2] {
+                                let space = MPVSidecarFetchCheck.ChallengeSpace(host: host, port: port, scheme: scheme,
+                                                                                isProxy: proxy, method: method)
+                                let got = MPVSidecarFetchCheck.answersChallenge(space, challenger: challenger, remote: remote,
+                                                                                previousFailures: failures)
+                                let expected = remote.user == "user" && challenger.host == "s.example" && challenger.port == nil
+                                    && challenger.scheme == "https" && host.lowercased() == "s.example" && port == 443
+                                    && scheme == "https" && !proxy && failures == 0
+                                    && (method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest)
+                                XCTAssertEqual(got, expected, "\(remote) \(challenger) \(host):\(port) \(String(describing: scheme)) proxy=\(proxy) \(method) f=\(failures)")
+                                if got { answered += 1 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(answered, 4, "Basic/Digest x two spellings of the host")
+        XCTAssertFalse(MPVSidecarFetchCheck.answersChallenge(
+            .init(host: "proxy.example", port: 3128, scheme: "http", isProxy: true, method: NSURLAuthenticationMethodHTTPBasic),
+            challenger: u("http://s.example/a.srt"), remote: u("http://user:pw@s.example/a.srt"), previousFailures: 0),
+            "a proxy's challenge never gets the subtitle server's credentials")
+        XCTAssertTrue(MPVSidecarFetchCheck.answersChallenge(
+            .init(host: "127.0.0.1", port: 8792, scheme: "http", isProxy: false, method: NSURLAuthenticationMethodHTTPBasic),
+            challenger: u("http://127.0.0.1:8792/a.srt"), remote: u("http://user:pw@127.0.0.1:8792/a.srt"), previousFailures: 0))
+    }
+
+    func testVobSubCompanionTable() {
+        let u: (String) -> URL = { URL(string: $0)! }
+        let rows: [(String, String?)] = [
+            ("https://s.example/m/movie.idx", "https://s.example/m/movie.sub"),
+            ("https://s.example/m/movie.IDX?t=1", "https://s.example/m/movie.SUB?t=1"),
+            ("https://user:pw@s.example/movie.idx", "https://user:pw@s.example/movie.sub"),
+            ("https://s.example/m/my%20movie.idx", "https://s.example/m/my%20movie.sub"),
+            ("https://s.example/m/movie.srt", nil), ("https://s.example/m/movie.sub", nil),
+            ("https://s.example/idx", nil), ("https://s.example/m/movie.idx2", nil),
         ]
-        for (challenger, remote, failures, expected, why) in rows {
-            XCTAssertEqual(MPVSidecarFetchCheck.answersChallenge(from: u(challenger), remote: u(remote),
-                                                                 previousFailures: failures), expected, why)
+        for (remote, companion) in rows {
+            XCTAssertEqual(MPVSidecarFetchCheck.companion(for: u(remote))?.absoluteString, companion, remote)
+        }
+        XCTAssertEqual(MPVSidecarFetchCheck.companionLocalPath(for: "/tmp/d/0-3.idx"), "/tmp/d/0-3.sub")
+        XCTAssertNil(MPVSidecarFetchCheck.companionLocalPath(for: "/tmp/d/0-3.srt"))
+        XCTAssertEqual(MPVSidecarFetchCheck.localName(generation: 0, serial: 3, remote: u("https://s.example/movie.idx")), "0-3.idx")
+    }
+
+    /// Code r2 P2 #3: every running download counts against the limit; a wanted file without room
+    /// stops running downloads that are no longer wanted, newest first.
+    func testFetchPlanTable() {
+        typealias P = MPVSidecarFetchCheck.FetchPlan
+        let rows: [(wanted: [String], running: [String], done: Set<String>, plan: P, why: String)] = [
+            (["a", "b", "c"], [], [], P(start: ["a", "b", "c"], cancel: []), "empty: start the three"),
+            (["a", "b", "c"], ["a"], [], P(start: ["b", "c"], cancel: []), "one running"),
+            (["a", "b", "c"], ["a"], ["b"], P(start: ["c"], cancel: []), "done ones wait, not refetched"),
+            (["a", "b", "c"], ["a", "b", "c"], [], P(start: [], cancel: []), "full and all wanted"),
+            (["p", "a", "b"], ["a", "b", "c"], [], P(start: ["p"], cancel: ["c"]), "a higher rank displaces the newest unwanted"),
+            (["p", "q", "a"], ["a", "b", "c"], [], P(start: ["p", "q"], cancel: ["c", "b"]), "two displaced, newest first"),
+            (["p", "q", "r"], ["x", "y", "z"], [], P(start: ["p", "q", "r"], cancel: ["z", "y", "x"]), "all displaced"),
+            (["p"], ["x", "y", "z"], [], P(start: ["p"], cancel: ["z"]), "only as many as needed"),
+            (["a", "b"], ["x", "y"], ["a"], P(start: ["b"], cancel: []), "room for one: no cancel"),
+            (["p", "a"], ["a", "x", "y"], ["p"], P(start: [], cancel: []), "wanted one is done: nothing to start"),
+            ([], ["x", "y", "z"], [], P(start: [], cancel: []), "nothing wanted: running ones finish"),
+            (["a"], ["x", "y", "z", "w"], [], P(start: ["a"], cancel: ["w", "z"]), "over the limit already"),
+        ]
+        for row in rows {
+            let plan = MPVSidecarFetchCheck.fetchPlan(wanted: row.wanted, running: row.running, done: row.done, limit: 3)
+            XCTAssertEqual(plan, row.plan, row.why)
+            XCTAssertLessThanOrEqual(row.running.count - plan.cancel.count + plan.start.count, max(3, row.running.count - plan.cancel.count),
+                                     "\(row.why): never above the limit by starting")
+            XCTAssertTrue(Set(plan.cancel).isDisjoint(with: row.wanted), "\(row.why): a wanted download is never stopped")
         }
     }
 

@@ -234,6 +234,34 @@ final class MPVSidecarLoopbackTests: XCTestCase {
         XCTAssertEqual(size, HeaderLogServer.bigBytes)
     }
 
+    /// Code r2 P2 #2: a VobSub `.idx` brings its `.sub` (same basename, beside the copy), under the
+    /// same header policy; without the `.sub` the job fails and leaves nothing.
+    func testVobSubPairDownloadsTogether() throws {
+        let d = downloader()
+        let same = sideLoad("http://127.0.0.1:\(a.port)/movie.idx", handle: nil, headers: Self.benign, downloader: d, token: 1)
+        guard case .saved(let idx)? = same.result else { return XCTFail("pair failed: \(String(describing: same.result))") }
+        XCTAssertTrue(idx.hasSuffix(".idx"))
+        let sub = String(idx.dropLast(4)) + ".sub"
+        XCTAssertEqual(FileManager.default.contents(atPath: sub), HeaderLogServer.vobSubBody, "the .sub sits beside the copy")
+        XCTAssertEqual(Set(streamHeaders(in: try XCTUnwrap(a.hits(path: "/movie.sub").first))), ["x-emby-token", "x-api-key", "referer"],
+                       "same origin: the .sub follows the .idx's header policy (M2)")
+
+        let other = sideLoad("http://127.0.0.1:\(b.port)/movie.idx", handle: nil, headers: Self.benign, downloader: d, token: 2)
+        guard case .saved? = other.result else { return XCTFail("other-origin pair failed") }
+        for path in ["/movie.idx", "/movie.sub"] {
+            XCTAssertEqual(streamHeaders(in: try XCTUnwrap(b.hits(path: path).first)), [], "\(path) got a stream header")
+        }
+
+        let lonely = sideLoad("http://127.0.0.1:\(b.port)/lonely.idx", handle: nil, headers: Self.benign, downloader: d, token: 3)
+        guard case .failed? = lonely.result else { return XCTFail("an .idx without its .sub was accepted") }
+        XCTAssertTrue(b.hits(path: "/lonely.idx").isEmpty, "the .idx is not fetched once its .sub failed")
+        let drained = expectation(description: "io drained")
+        d.sync { drained.fulfill() }
+        wait(for: [drained], timeout: 5)
+        let left = ((try? FileManager.default.contentsOfDirectory(atPath: d.directory.path)) ?? []).filter { $0.hasPrefix("0-3") }
+        XCTAssertEqual(left, [], "the failed pair left a file")
+    }
+
     func testBadResponsesFailAndLeaveNoFile() throws {
         let d = downloader()
         for (i, path) in ["/missing.srt", "/huge.srt", "/empty.srt"].enumerated() {
@@ -334,6 +362,7 @@ final class HeaderLogServer: @unchecked Sendable {
     var challengeRedirectTarget: () -> String = { "/" }
     static let basicUserPw = "Basic dXNlcjpwdw=="   // user:pw (fake)
     static let bigBytes: Int64 = 9 * 1024 * 1024
+    static let vobSubBody = Data([0x00, 0x00, 0x01, 0xBA] + [UInt8](repeating: 0x5A, count: 2044))
 
     init() throws {
         let params = NWParameters.tcp
@@ -406,6 +435,9 @@ final class HeaderLogServer: @unchecked Sendable {
                 status = 401; extra = ["WWW-Authenticate: Basic realm=\"test\""]; body = Data("no".utf8)
             }
         case "/redirect-challenge.srt": status = 302; extra = ["Location: \(challengeRedirectTarget())"]; body = Data()
+        case "/movie.idx": body = Data("# VobSub index file, v7 (do not modify this line!)\nsize: 720x480\nid: en, index: 0\ntimestamp: 00:00:00:500, filepos: 000000000\n".utf8)
+        case "/movie.sub": body = Self.vobSubBody
+        case "/lonely.sub": status = 404; body = Data("not found".utf8)
         case "/big.srt":
             var big = Data(count: Int(Self.bigBytes))
             big.replaceSubrange(0..<srt.count, with: srt)

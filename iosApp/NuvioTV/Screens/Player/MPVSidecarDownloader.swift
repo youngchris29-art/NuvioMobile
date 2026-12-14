@@ -23,6 +23,11 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         /// The stream's headers when the route sends them, else empty.
         let headers: [String: String]
         let localPath: String
+        /// The job this request belongs to (its own `localPath`, or the `.idx` a companion serves).
+        var jobPath: String? = nil
+        /// The caller's id for this fetch (both steps of a VobSub pair share it); `cancel(fetchId:)`.
+        var fetchId: UInt64 = 0
+        var job: String { jobPath ?? localPath }
     }
 
     enum Result: Equatable, Sendable {
@@ -61,6 +66,7 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
     private var invalidated = false
     private var entries: [Int: Entry] = [:]
     private var onDisk: [String: (generation: Int, bytes: Int64)] = [:]
+    private var cancelledFetches = Set<UInt64>()
 
     init(marker: MPVPlaybackMarker,
          directory: URL = FileManager.default.temporaryDirectory
@@ -76,9 +82,33 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
                                                                         remote: remote)).path
     }
 
+    /// Downloads the job's file; for a VobSub `.idx` the `.sub` beside it first, under the same
+    /// header and redirect policy (same origin as the `.idx`), saved beside the copy. The result names
+    /// the job's local path; it is saved only when every file is.
     func fetch(_ request: Request, completion: @escaping Completion) {
+        guard let companionRemote = MPVSidecarFetchCheck.companion(for: request.remote),
+              let companionPath = MPVSidecarFetchCheck.companionLocalPath(for: request.localPath) else {
+            return start(request, completion: completion)
+        }
+        let companion = Request(generation: request.generation, remote: companionRemote, stream: request.stream,
+                                headers: request.headers, localPath: companionPath, jobPath: request.localPath,
+                                fetchId: request.fetchId)
+        start(companion) { [self] _, result in
+            // On `ioQueue`.
+            guard case .saved = result else { return completion(request.localPath, result) }
+            start(request) { [self] path, result in
+                if case .failed = result { removeCopy(companionPath) }
+                completion(path, result)
+            }
+        }
+    }
+
+    private func start(_ request: Request, completion: @escaping Completion) {
         ioQueue.async { [self] in
             guard !invalidated else { return }
+            if cancelledFetches.contains(request.fetchId) {
+                return completion(request.localPath, .failed(.cancelled))
+            }
             let session = self.session ?? makeSession()
             var urlRequest = URLRequest(url: Self.withoutUserInfo(request.remote),
                                         cachePolicy: .reloadIgnoringLocalCacheData,
@@ -92,10 +122,12 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         }
     }
 
-    /// Stops the download of `localPath` (its job ended); its completion reports `cancelled`.
-    func cancel(localPath: String) {
+    /// Stops fetch `fetchId` (its job ended or was displaced), a later step of a VobSub pair
+    /// included; its completion reports `cancelled`.
+    func cancel(fetchId: UInt64) {
         ioQueue.async { [self] in
-            for entry in entries.values where entry.request.localPath == localPath {
+            cancelledFetches.insert(fetchId)
+            for entry in entries.values where entry.request.fetchId == fetchId {
                 entry.failure = .cancelled
                 entry.task.cancel()
             }
@@ -105,10 +137,16 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
     /// A copy mpv could not load, or one that arrived for nobody.
     func delete(path: String) {
         ioQueue.async { [self] in
-            guard path.hasPrefix(directory.path) else { return }
-            try? FileManager.default.removeItem(atPath: path)
-            onDisk[path] = nil
+            removeCopy(path)
+            if let companion = MPVSidecarFetchCheck.companionLocalPath(for: path) { removeCopy(companion) }
         }
+    }
+
+    /// `ioQueue` only.
+    private func removeCopy(_ path: String) {
+        guard path.hasPrefix(directory.path) else { return }
+        try? FileManager.default.removeItem(atPath: path)
+        onDisk[path] = nil
     }
 
     /// A reconnect: the copies and downloads of older generations belonged to the replaced file.
@@ -241,10 +279,11 @@ nonisolated final class MPVSidecarDownloader: NSObject, URLSessionDataDelegate, 
         if space.authenticationMethod == NSURLAuthenticationMethodServerTrust {
             return completionHandler(.performDefaultHandling, nil)
         }
+        let described = MPVSidecarFetchCheck.ChallengeSpace(
+            host: space.host, port: space.port, scheme: space.protocol, isProxy: space.isProxy(),
+            method: space.authenticationMethod)
         guard let entry = entries[task.taskIdentifier], let challenger = task.currentRequest?.url,
-              space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic
-                || space.authenticationMethod == NSURLAuthenticationMethodHTTPDigest,
-              MPVSidecarFetchCheck.answersChallenge(from: challenger, remote: entry.request.remote,
+              MPVSidecarFetchCheck.answersChallenge(described, challenger: challenger, remote: entry.request.remote,
                                                     previousFailures: challenge.previousFailureCount),
               let user = entry.request.remote.user else {
             return completionHandler(.cancelAuthenticationChallenge, nil)

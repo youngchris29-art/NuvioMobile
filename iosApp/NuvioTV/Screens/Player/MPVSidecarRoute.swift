@@ -71,12 +71,73 @@ nonisolated enum MPVSidecarFetchCheck {
         return nil
     }
 
-    /// An authentication challenge: answered only with the subtitle URL's own user and password, only
-    /// from that URL's origin, and only once. Never for the stream's credentials, never after a hop
-    /// to another origin.
-    static func answersChallenge(from challenger: URL, remote: URL, previousFailures: Int) -> Bool {
-        guard previousFailures == 0, let user = remote.user, !user.isEmpty else { return false }
-        return SidecarHeaderScope.sameOrigin(challenger, stream: remote)
+    /// The parts of an authentication challenge the decision reads (from `URLProtectionSpace`).
+    struct ChallengeSpace: Equatable, Sendable {
+        var host: String
+        var port: Int
+        /// `URLProtectionSpace.protocol`: "http" / "https".
+        var scheme: String?
+        var isProxy: Bool
+        /// `URLProtectionSpace.authenticationMethod`.
+        var method: String
+    }
+
+    /// An authentication challenge (code r1 P2 #1, r2 P2 #1): answered only with the subtitle URL's own
+    /// user and password, only for a Basic or Digest challenge of that URL's own origin (the protection
+    /// space AND the request it arrived on), never from a proxy, and only once. Never the stream's
+    /// credentials, never after a hop to another origin.
+    static func answersChallenge(_ space: ChallengeSpace, challenger: URL, remote: URL,
+                                 previousFailures: Int) -> Bool {
+        guard previousFailures == 0, !space.isProxy,
+              space.method == NSURLAuthenticationMethodHTTPBasic || space.method == NSURLAuthenticationMethodHTTPDigest,
+              let user = remote.user, !user.isEmpty,
+              let scheme = space.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              SidecarHeaderScope.sameOrigin(challenger, stream: remote) else { return false }
+        var parts = URLComponents()
+        parts.scheme = scheme
+        parts.host = space.host.contains(":") && !space.host.hasPrefix("[") ? "[\(space.host)]" : space.host
+        parts.port = space.port
+        guard let spaceURL = parts.url else { return false }
+        return SidecarHeaderScope.sameOrigin(spaceURL, stream: remote)
+    }
+
+    /// A VobSub `.idx` names its picture data by basename: the `.sub` beside it must come along (code
+    /// r2 P2 #2). The same URL with the path's extension swapped, query kept; nil for anything else.
+    static func companion(for remote: URL) -> URL? {
+        guard remote.pathExtension.lowercased() == "idx",
+              var parts = URLComponents(url: remote, resolvingAgainstBaseURL: false) else { return nil }
+        let path = parts.percentEncodedPath
+        guard let dot = path.lastIndex(of: ".") else { return nil }
+        parts.percentEncodedPath = String(path[..<dot]) + (path.hasSuffix("IDX") ? ".SUB" : ".sub")
+        return parts.url
+    }
+
+    /// The local name of a companion: the job's copy with `.sub` for `.idx`.
+    static func companionLocalPath(for localPath: String) -> String? {
+        guard localPath.lowercased().hasSuffix(".idx") else { return nil }
+        return String(localPath.dropLast(4)) + ".sub"
+    }
+
+    /// Which downloads to start and which to stop (code r1 P2 #3, r2 P2 #3), one decision:
+    /// `wanted` in queue order (`MPVSubtitleSideLoadQueue.downloadsWanted`), `running` oldest first,
+    /// `done` waiting for their job. At most `limit` run at once, counting every running download;
+    /// when a wanted file has no room, running downloads that are no longer wanted are stopped,
+    /// newest first (they start again when wanted).
+    struct FetchPlan: Equatable, Sendable {
+        var start: [String]
+        var cancel: [String]
+    }
+
+    static func fetchPlan(wanted: [String], running: [String], done: Set<String>, limit: Int) -> FetchPlan {
+        let wantedSet = Set(wanted)
+        let missing = wanted.filter { !running.contains($0) && !done.contains($0) }
+        var room = limit - running.count
+        var cancel: [String] = []
+        for path in running.reversed() where !wantedSet.contains(path) && room < missing.count {
+            cancel.append(path)
+            room += 1
+        }
+        return FetchPlan(start: Array(missing.prefix(max(0, room))), cancel: cancel)
     }
 
     /// When the task ends: accept the body (nil) or fail.
