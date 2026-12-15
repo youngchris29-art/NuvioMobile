@@ -899,12 +899,7 @@ final class HomeViewModel: ObservableObject {
         // Watch progress → Continue Watching row.
         // Ownership 2.15: re-renders on the profile state OR the owner's view, and the rows are
         // the view's only when it belongs to the profile the state displays (CurrentProfileContext).
-        let progressContext = CurrentProfileContext { [weak self] _ in
-            guard let self, self.pipelineGeneration == gen else { return }
-            self.refreshContinueWatching()
-        }
-        progressContext.start()
-        progressWatcher = progressContext
+        bindProgressFrames(to: .shared, generation: gen)
 
         // Episode Shuffle: the master switch or a show's toggle changes the badge without touching
         // any progress entry.
@@ -1098,13 +1093,31 @@ final class HomeViewModel: ObservableObject {
     /// Rebuilds the Continue Watching row from the shared provider-aware builder. Called by every
     /// watcher that can change what the row contains: the progress entries themselves, the active
     /// progress source, and the Trakt continue-watching days cap.
+    /// Review finding 4: the row is built from the frame the shared model just pushed (the same one
+    /// the rail's header was taken from), never from a second read of the flows.
+    func bindProgressFrames(to source: ProfileFrameModel, generation gen: Int) {
+        let progressContext = CurrentProfileContext(source: source) { [weak self] frame in
+            guard let self, self.pipelineGeneration == gen else { return }
+            self.refreshContinueWatching(from: frame)
+        }
+        progressContext.start()
+        progressWatcher = progressContext
+    }
+
+    /// A refresh the frame did not trigger (provider or days-cap change): rebuilt from the shared
+    /// model's current frame, the one the rail shows.
     private func refreshContinueWatching() {
+        guard let frame = progressWatcher?.frame else { return }
+        refreshContinueWatching(from: frame)
+    }
+
+    private func refreshContinueWatching(from frame: CurrentProfileFrame) {
         // Kotlin data classes bridge `equals` as `isEqual`, so `!=` is a structural compare. The
         // progress flow emits on every playback save while Home sits under the player; an
         // unchanged row must not republish.
-        inProgressContinueWatching = CurrentProfileContext.current()?.continueWatchingRow(
+        inProgressContinueWatching = frame.continueWatchingRow(
             limit: ContinueWatchingRowKt.ContinueWatchingRowScanLimit
-        ) ?? []
+        )
         publishContinueWatching()
         scheduleNextUpRefresh()
     }

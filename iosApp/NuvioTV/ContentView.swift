@@ -8,6 +8,8 @@ import SharedCore
 struct ContentView: View {
     @StateObject private var auth = AuthViewModel()
     @StateObject private var profiles = ProfilesViewModel()
+    /// Review finding 4: the rail's profile comes from the same frame the screens' rows do.
+    @ObservedObject private var profileFrame = ProfileFrameModel.shared
     @StateObject private var posterStyle = PosterStyleModel()
     @StateObject private var cardDepth = CardDepthStyleModel()
     @StateObject private var appTheme = AppThemeModel()
@@ -131,6 +133,7 @@ struct ContentView: View {
         autoEnterLatch.apply(.autoEnterRan)
         // Idempotent (the picker's own `onAppear` calls it too).
         profiles.start()
+        ProfileFrameModel.shared.ensureStarted()
         switch profiles.rememberedStartup(alreadyFiredThisLaunch: consumed) {
         case nil:
             return
@@ -205,7 +208,7 @@ struct ContentView: View {
             case .main:
                 if entered {
                     MainTabView(
-                        activeProfile: profiles.activeProfile,
+                        activeProfile: profileFrame.header ?? profiles.activeProfile,
                         // H-1B-ii: handed down (not re-created) so the theme `.id()` rebuild of
                         // this Group cannot re-create Home's data pipeline.
                         home: home,

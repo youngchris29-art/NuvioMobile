@@ -44,9 +44,9 @@ final class CurrentProfileContextTests: XCTestCase {
         return WatchView(ref: ref, seq: seq, progress: progress, baseMode: false)
     }
 
-    private enum Order: CaseIterable { case stateFirst, viewFirst }
+    fileprivate enum Order: CaseIterable { case stateFirst, viewFirst }
 
-    private struct Scenario {
+    fileprivate struct Scenario {
         let name: String
         let state0: ProfileState, view0: WatchView
         let state1: ProfileState, view1: WatchView
@@ -142,6 +142,71 @@ final class CurrentProfileContextTests: XCTestCase {
         let frame = try XCTUnwrap(pairing.receive(view: Self.view(of: Self.a, seq: 1)))
         let found = frame.progressForVideo(videoId: "tt1", parentMetaId: "tt1", seasonNumber: nil, episodeNumber: nil)
         XCTAssertEqual(found?.title, "A")
+    }
+}
+
+/// Review finding 4: the rail's header and Home's Continue Watching row come from ONE frame of the
+/// shared `ProfileFrameModel`. The real `HomeViewModel` is bound to a model the test feeds itself
+/// (`watchesKotlin: false`), the two emissions are scheduled independently in both orders, and after
+/// every emission the header the rail would render and the rows Home exposes are checked against the
+/// same frame: A's rows never sit under B's header.
+@MainActor
+extension CurrentProfileContextTests {
+    private func homeTags(_ home: HomeViewModel) -> [String] { home.continueWatching.map { $0.title } }
+
+    private func assertSameFrame(_ model: ProfileFrameModel, _ home: HomeViewModel, _ context: String,
+                                 file: StaticString = #filePath, line: UInt = #line) throws {
+        let frame = try XCTUnwrap(model.frame, context, file: file, line: line)
+        XCTAssertEqual(model.header?.id, frame.headerProfile?.id, "\(context): the rail's header is the frame's", file: file, line: line)
+        XCTAssertEqual(homeTags(home), rowTags(frame), "\(context): Home's rows are the frame's rows", file: file, line: line)
+        for tag in homeTags(home) {
+            XCTAssertEqual(tag, model.header?.id, "\(context): rows of \(tag) under header \(model.header?.id ?? "none")", file: file, line: line)
+        }
+    }
+
+    func testHomeAndRailShareOneFrameUnderIndependentEmissions() throws {
+        for scenario in Self.scenarios {
+            for order in Order.allCases {
+                let context = "\(scenario.name) \(order)"
+                let model = ProfileFrameModel(watchesKotlin: false)
+                let home = HomeViewModel()
+                home.bindProgressFrames(to: model, generation: 0)
+                model.receive(state: scenario.state0)
+                XCTAssertTrue(homeTags(home).isEmpty, "\(context): one half is not a frame")
+                model.receive(view: scenario.view0)
+                try assertSameFrame(model, home, "\(context) start")
+                XCTAssertEqual(homeTags(home), ["A"], "\(context): the settled start shows A")
+
+                switch order {
+                case .stateFirst:
+                    model.receive(state: scenario.state1)
+                    try assertSameFrame(model, home, "\(context) between")
+                    XCTAssertEqual(homeTags(home), scenario.afterStateOnly.map { [$0] } ?? [], "\(context) between")
+                    model.receive(view: scenario.view1)
+                case .viewFirst:
+                    model.receive(view: scenario.view1)
+                    try assertSameFrame(model, home, "\(context) between")
+                    XCTAssertEqual(homeTags(home), scenario.afterViewOnly.map { [$0] } ?? [], "\(context) between")
+                    model.receive(state: scenario.state1)
+                }
+                try assertSameFrame(model, home, "\(context) settled")
+                XCTAssertEqual(homeTags(home), scenario.settledRows.map { [$0] } ?? [], "\(context) settled")
+            }
+        }
+    }
+
+    /// A subscriber sees the frame the model and the rail already hold (same turn, no lag).
+    func testSubscriberSeesTheModelsFrameAndHeaderAlreadyAssigned() throws {
+        let model = ProfileFrameModel(watchesKotlin: false)
+        var seen: [(String?, String?)] = []
+        let token = model.subscribe { frame in seen.append((frame.headerProfile?.id, model.header?.id)) }
+        model.receive(state: Self.state(active: Self.a, rows: [Self.a, Self.b]))
+        model.receive(view: Self.view(of: Self.a, seq: 1))
+        model.receive(state: Self.state(active: Self.b, rows: [Self.a, Self.b]))
+        model.unsubscribe(token)
+        model.receive(view: Self.view(of: Self.b, seq: 2))
+        XCTAssertEqual(seen.count, 2)
+        for pair in seen { XCTAssertEqual(pair.0, pair.1) }
     }
 }
 

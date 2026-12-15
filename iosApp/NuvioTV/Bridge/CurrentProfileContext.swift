@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SharedCore
 
@@ -66,30 +67,111 @@ struct CurrentProfilePairing {
     }
 }
 
-/// Watches the profile state and the owner's view and hands `onChange` a recomputed frame on either.
-/// One per screen model; synchronous one-off reads (a view body, a button handler) use `current()`.
+/// Ownership spec 2.15 (I2), review finding 4: the ONE source of `CurrentProfileFrame` for the whole
+/// shell. It holds the pairing and the only two Kotlin watchers; the rail's profile header
+/// (`header`) and every screen model's rows (`CurrentProfileContext` subscriptions, the static
+/// readers) come from the same `frame` value, assigned and pushed to every subscriber in the same
+/// main-thread turn, so no render pairs the rail from frame N with rows from frame N-1 or from the
+/// live flows. `static let shared`, like `IdentityModel.shared`: the frame is app-wide state, not
+/// per-screen, and screen models are created outside the view tree (`home` in `ContentView`).
+///
+/// Only `header` is `@Published`: the app root observes this model, and the frame itself changes on
+/// every playback save (the owner's view re-emits), which must not re-evaluate the app root.
 @MainActor
-final class CurrentProfileContext {
+final class ProfileFrameModel: ObservableObject {
+    static let shared = ProfileFrameModel()
+
+    /// The profile the rail renders; nil until the first frame. Written only when it changes.
+    @Published private(set) var header: NuvioProfile?
     private(set) var frame: CurrentProfileFrame?
+
     private var pairing = CurrentProfilePairing()
     nonisolated(unsafe) private var stateWatcher: FlowWatcher?
     nonisolated(unsafe) private var viewWatcher: FlowWatcher?
+    /// Guarded by `lock`: `unsubscribe` runs from screen models' nonisolated `deinit`.
+    nonisolated(unsafe) private var subscribers: [UUID: (CurrentProfileFrame) -> Void] = [:]
+    private nonisolated let lock = NSLock()
+    private var started = false
+    private let watchesKotlin: Bool
+
+    /// `watchesKotlin: false` is for tests, which feed `receive(state:)` / `receive(view:)` themselves.
+    init(watchesKotlin: Bool = true, displayedOf: @escaping (ProfileState) -> DisplayedProfile? = CurrentProfileFrame.ownerDisplayed) {
+        self.watchesKotlin = watchesKotlin
+        pairing.displayedOf = displayedOf
+    }
+
+    /// Idempotent. Seeds both halves from the flows' current values, then watches both.
+    func ensureStarted() {
+        guard !started, watchesKotlin else { return }
+        started = true
+        if let state = ProfileRepository.shared.state.value_ as? ProfileState { _ = pairing.receive(state: state) }
+        if let view = WatchStateOwner.shared.view.value_ as? WatchView { _ = pairing.receive(view: view) }
+        publish(pairing.frame)
+        stateWatcher = FlowWatcherKt.watch(ProfileRepository.shared.state) { [weak self] emitted in
+            guard let state = emitted as? ProfileState else { return }
+            self?.receive(state: state)
+        }
+        viewWatcher = FlowWatcherKt.watch(WatchStateOwner.shared.view) { [weak self] emitted in
+            guard let view = emitted as? WatchView else { return }
+            self?.receive(view: view)
+        }
+    }
+
+    func receive(state: ProfileState) { publish(pairing.receive(state: state)) }
+    func receive(view: WatchView) { publish(pairing.receive(view: view)) }
+
+    /// Registers `onChange`; it is called at once with the current frame when there is one, then
+    /// synchronously on every later frame, after `frame` and `header` already hold that frame.
+    func subscribe(_ onChange: @escaping (CurrentProfileFrame) -> Void) -> UUID {
+        ensureStarted()
+        let id = UUID()
+        lock.lock(); subscribers[id] = onChange; lock.unlock()
+        if let frame { onChange(frame) }
+        return id
+    }
+
+    nonisolated func unsubscribe(_ id: UUID) { lock.lock(); subscribers[id] = nil; lock.unlock() }
+
+    private func publish(_ next: CurrentProfileFrame?) {
+        guard let next else { return }
+        frame = next
+        if header != next.headerProfile { header = next.headerProfile }
+        lock.lock(); let current = Array(subscribers.values); lock.unlock()
+        for onChange in current { onChange(next) }
+    }
+
+    deinit {
+        stateWatcher?.cancel()
+        viewWatcher?.cancel()
+    }
+}
+
+/// One screen model's subscription to the shared frame (no watchers of its own). Synchronous
+/// one-off reads (a view body, a button handler) use the statics, which read the shared frame, never
+/// the flows, so a body cannot pair a rail rendered from one frame with rows from a newer one.
+@MainActor
+final class CurrentProfileContext {
+    nonisolated(unsafe) private var token: UUID?
+    private let source: ProfileFrameModel
     private let onChange: (CurrentProfileFrame) -> Void
 
-    init(onChange: @escaping (CurrentProfileFrame) -> Void) {
+    /// `source` is the shared model except in tests, which hand in one they feed themselves.
+    init(source: ProfileFrameModel = .shared, onChange: @escaping (CurrentProfileFrame) -> Void) {
+        self.source = source
         self.onChange = onChange
     }
 
-    /// One frame from the flows' current values (nil only before the Kotlin singletons publish).
-    nonisolated static func current() -> CurrentProfileFrame? {
-        guard let state = ProfileRepository.shared.state.value_ as? ProfileState,
-              let view = WatchStateOwner.shared.view.value_ as? WatchView else { return nil }
-        return CurrentProfileFrame(state: state, view: view)
+    var frame: CurrentProfileFrame? { source.frame }
+
+    /// The shared frame the rail renders from (nil only before the Kotlin singletons publish).
+    static func current() -> CurrentProfileFrame? {
+        ProfileFrameModel.shared.ensureStarted()
+        return ProfileFrameModel.shared.frame
     }
 
     /// The saved entry for one video under the profile now displayed; nil when the rows are not that
     /// profile's. Replaces `WatchProgressRepository.shared.progressForVideo` in screens.
-    nonisolated static func progressForVideo(videoId: String, parentMetaId: String?, seasonNumber: KotlinInt?,
+    static func progressForVideo(videoId: String, parentMetaId: String?, seasonNumber: KotlinInt?,
                                  episodeNumber: KotlinInt?) -> WatchProgressEntry? {
         current()?.progressForVideo(videoId: videoId, parentMetaId: parentMetaId,
                                     seasonNumber: seasonNumber, episodeNumber: episodeNumber)
@@ -97,35 +179,11 @@ final class CurrentProfileContext {
 
     func start() {
         stop()
-        // Seed both halves from the current values so the first emission of either flow already
-        // pairs with the other half instead of waiting for it.
-        if let state = ProfileRepository.shared.state.value_ as? ProfileState { _ = pairing.receive(state: state) }
-        if let view = WatchStateOwner.shared.view.value_ as? WatchView { _ = pairing.receive(view: view) }
-        stateWatcher = FlowWatcherKt.watch(ProfileRepository.shared.state) { [weak self] emitted in
-            guard let self, let state = emitted as? ProfileState else { return }
-            self.publish(self.pairing.receive(state: state))
-        }
-        viewWatcher = FlowWatcherKt.watch(WatchStateOwner.shared.view) { [weak self] emitted in
-            guard let self, let view = emitted as? WatchView else { return }
-            self.publish(self.pairing.receive(view: view))
-        }
+        token = source.subscribe(onChange)
     }
 
     nonisolated func stop() {
-        stateWatcher?.cancel()
-        viewWatcher?.cancel()
-        stateWatcher = nil
-        viewWatcher = nil
-    }
-
-    private func publish(_ next: CurrentProfileFrame?) {
-        guard let next else { return }
-        frame = next
-        onChange(next)
-    }
-
-    deinit {
-        stateWatcher?.cancel()
-        viewWatcher?.cancel()
+        if let token { source.unsubscribe(token) }
+        token = nil
     }
 }
