@@ -890,15 +890,25 @@ object ContinueWatchingNextUp {
     @Throws(Throwable::class)
     suspend fun resolveEntries(limit: Int): List<WatchProgressEntry> {
         ensureInputsLoaded()
-        return withContext(Dispatchers.Default) { engine.resolve(::currentInputs, limit) }
+        return withContext(Dispatchers.Default) { engine.resolve({ currentInputs() }, limit) }
+    }
+
+    /**
+     * Ownership spec 2.15: Up Next from the caller's frame, its displayed slot and rows, so a result
+     * is resolved from the rows of the profile it is tagged with, not the repository's newer ones.
+     */
+    @Throws(Throwable::class)
+    suspend fun resolveEntries(limit: Int, slot: Int, entries: List<WatchProgressEntry>): List<WatchProgressEntry> {
+        ensureInputsLoaded()
+        return withContext(Dispatchers.Default) { engine.resolve({ currentInputs(slot, entries) }, limit) }
     }
 
     /** The repositories' current state (StateFlow values: safe to read off main). */
-    private fun currentInputs(): NextUpInputs {
+    private fun currentInputs(slot: Int? = null, frameEntries: List<WatchProgressEntry>? = null): NextUpInputs {
         val prefs = ContinueWatchingPreferencesRepository.uiState.value
         val source = WatchProgressRepository.activeSourceState.value
         return NextUpInputs(
-            profileId = ProfileRepository.activeProfileId,
+            profileId = slot ?: ProfileRepository.activeProfileId,
             source = source,
             preferFurthestEpisode = prefs.upNextFromFurthestEpisode,
             showUnairedNextUp = prefs.showUnairedNextUp,
@@ -906,7 +916,7 @@ object ContinueWatchingNextUp {
             nowEpochMs = WatchProgressClock.nowEpochMs(),
             todayIsoDate = CurrentDateProvider.todayIsoDate(),
             // The published projection (the same list mobile's Home reads), not a private snapshot.
-            entries = WatchProgressRepository.uiState.value.entries,
+            entries = frameEntries ?: WatchProgressRepository.uiState.value.entries,
             // Read only off Trakt; see [NextUpInputs.historyItems].
             historyItems = if (source == WatchProgressSource.TRAKT) emptyList() else WatchedRepository.uiState.value.items,
             isProgressSeed = { entry, now -> WatchProgressRepository.shouldUseAsNextUpSeed(entry, now) },

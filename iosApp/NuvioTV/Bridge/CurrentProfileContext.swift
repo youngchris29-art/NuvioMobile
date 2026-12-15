@@ -24,6 +24,10 @@ struct CurrentProfileFrame {
         self.displayed = displayedOf(state)
     }
 
+    /// Who this frame belongs to: the displayed row's slot and profile id. A replaced profile changes
+    /// it; a playback save re-emitting the same profile does not.
+    var identity: String? { displayed.map { "\($0.profile.profileIndex):\($0.profile.id)" } }
+
     /// The profile the header renders its name and avatar from.
     var headerProfile: NuvioProfile? { state.activeProfile }
 

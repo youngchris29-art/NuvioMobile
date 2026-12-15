@@ -280,7 +280,10 @@ final class HomeViewModel: ObservableObject {
     /// Up Next: the provider-aware in-progress row and the resolved next-up entries, merged into
     /// `continueWatching` by `publishContinueWatching()`.
     private var inProgressContinueWatching: [WatchProgressEntry] = []
-    private var nextUpEntries: [WatchProgressEntry] = []
+    /// Ownership spec 2.15 (I2): the Up Next entries and the profile identity they were resolved
+    /// for, one value; `frameIdentity` is the identity of the frame the row is currently built from.
+    private var nextUpHeld: HeldNextUp?
+    private var frameIdentity: String?
     /// Review P3-1: the pipeline's first Up Next refresh skips the debounce, later ones wait it
     /// (`NextUpRefreshScheduler`, unit-tested in `NextUpRefreshPacingTests`).
     private lazy var nextUpScheduler = NextUpRefreshScheduler { [weak self] in
@@ -550,7 +553,8 @@ final class HomeViewModel: ObservableObject {
         rows = []
         continueWatching = []
         inProgressContinueWatching = []
-        nextUpEntries = []
+        nextUpHeld = nil
+        frameIdentity = nil
         nextUpScheduler.reset()
         continueWatchingPosterPattern = ""
         // URLs embed the profile's custom-poster pattern/keys; drop failure verdicts with it.
@@ -952,9 +956,10 @@ final class HomeViewModel: ObservableObject {
             guard let self, self.pipelineGeneration == gen else { return }
             // A dismissal (Remove on an Up Next card, here or synced from the phone) drops its card
             // now; the re-resolution below only confirms it after the debounce.
-            let kept = ContinueWatchingNextUp.shared.withoutDismissed(entries: self.nextUpEntries)
-            if kept.count != self.nextUpEntries.count {
-                self.nextUpEntries = kept
+            if let held = self.nextUpHeld,
+               case let kept = ContinueWatchingNextUp.shared.withoutDismissed(entries: held.entries),
+               kept.count != held.entries.count {
+                self.nextUpHeld = HeldNextUp(identity: held.identity, entries: kept)
                 self.publishContinueWatching()
             }
             self.scheduleNextUpRefresh()
@@ -1112,6 +1117,12 @@ final class HomeViewModel: ObservableObject {
     }
 
     private func refreshContinueWatching(from frame: CurrentProfileFrame) {
+        if frame.identity != frameIdentity {
+            // A different profile owns the row now: its Up Next is not the held one's.
+            frameIdentity = frame.identity
+            nextUpHeld = nil
+            nextUpScheduler.reset()
+        }
         // Kotlin data classes bridge `equals` as `isEqual`, so `!=` is a structural compare. The
         // progress flow emits on every playback save while Home sits under the player; an
         // unchanged row must not republish.
@@ -1127,7 +1138,7 @@ final class HomeViewModel: ObservableObject {
     private func publishContinueWatching() {
         let next = ContinueWatchingNextUpKt.mergeContinueWatchingWithNextUp(
             inProgress: inProgressContinueWatching,
-            nextUp: nextUpEntries
+            nextUp: HeldNextUp.entries(nextUpHeld, for: frameIdentity)
         )
         if next != continueWatching { continueWatching = next }
         refreshShuffleParentIds()
@@ -1147,18 +1158,27 @@ final class HomeViewModel: ObservableObject {
     /// teardown is dropped by the generation check.
     private func runNextUpRefresh() async {
         let gen = pipelineGeneration
+        // Tagged before the fetch, and resolved from that same frame's slot and rows (spec 2.15).
+        guard let frame = progressWatcher?.frame, let identity = frame.identity, identity == frameIdentity,
+              let slot = frame.displayed?.profile.profileIndex else { return }
         do {
             let entries = try await ContinueWatchingNextUp.shared.resolveEntries(
-                limit: Int32(ContinueWatchingNextUpKt.ContinueWatchingNextUpResolveLimit)
+                limit: Int32(ContinueWatchingNextUpKt.ContinueWatchingNextUpResolveLimit),
+                slot: slot,
+                entries: frame.progress.entries
             )
             guard !Task.isCancelled, pipelineGeneration == gen else { return }
-            if entries != nextUpEntries {
-                nextUpEntries = entries
-                publishContinueWatching()
-            }
+            acceptNextUp(entries, resolvedFor: identity)
         } catch {
             NSLog("[UpNext] resolution failed: %@", String(describing: error))
         }
+    }
+
+    /// Keeps a resolved Up Next result only while the frame still has the identity it was resolved for.
+    func acceptNextUp(_ entries: [WatchProgressEntry], resolvedFor identity: String?) {
+        guard let identity, identity == frameIdentity else { return }
+        nextUpHeld = HeldNextUp(identity: identity, entries: entries)
+        publishContinueWatching()
     }
 
     /// Assigned only on change so an unrelated emission does not re-render (and disturb focus in)
@@ -1976,4 +1996,16 @@ struct NextUpRefreshPacing: Equatable {
 
     /// Pipeline teardown or a hard stop: the next pipeline's first refresh is fast again.
     mutating func reset() { hasStarted = false }
+}
+
+/// Ownership spec 2.15 (I2): Up Next entries paired with the profile identity they were resolved for.
+struct HeldNextUp {
+    let identity: String
+    let entries: [WatchProgressEntry]
+
+    /// The one decision: held entries show only for the identity they were resolved for.
+    static func entries(_ held: HeldNextUp?, for current: String?) -> [WatchProgressEntry] {
+        guard let held, let current, held.identity == current else { return [] }
+        return held.entries
+    }
 }

@@ -195,6 +195,94 @@ extension CurrentProfileContextTests {
         }
     }
 
+    /// A card for a different series than the progress row (the merge keeps one card per series).
+    private func upNext(_ tag: String) -> [WatchProgressEntry] {
+        let base = Self.entry("UP-\(tag)")
+        return [WatchProgressEntry(
+            contentType: "series", parentMetaId: "up-\(tag)", parentMetaType: "series", videoId: "up-\(tag):1:2",
+            title: base.title, logo: nil, poster: nil, background: nil, seasonNumber: KotlinInt(int: 1),
+            episodeNumber: KotlinInt(int: 2), episodeTitle: nil, episodeThumbnail: nil,
+            lastPositionMs: 0, durationMs: 0, lastUpdatedEpochMs: 0,
+            providerName: nil, providerAddonId: nil, lastStreamTitle: nil, lastStreamSubtitle: nil,
+            pauseDescription: nil, lastSourceUrl: nil, isCompleted: false,
+            progressPercent: nil, source: "local",
+            trackingProviderId: nil, trackingProviderItemId: nil, trackingSourceUrl: nil,
+            progressKey: nil, excludedNextUpSeasons: [], trackingEpisodeKey: nil, excludedNextUpEpisodeKeys: [])]
+    }
+
+    private func boundHome(_ model: ProfileFrameModel) -> HomeViewModel {
+        let home = HomeViewModel()
+        home.bindProgressFrames(to: model, generation: 0)
+        return home
+    }
+
+    private func feed(_ model: ProfileFrameModel, _ p: NuvioProfile, seq: Int64) {
+        model.receive(state: Self.state(active: p, rows: [p, Self.b]))
+        model.receive(view: Self.view(of: p, seq: seq))
+    }
+
+    /// Up Next resolved for A shows with A's frame; the same profile re-emitting (a playback save) keeps it.
+    func testUpNextShowsForItsProfileAndSurvivesAReEmission() throws {
+        let model = ProfileFrameModel(watchesKotlin: false)
+        let home = boundHome(model)
+        feed(model, Self.a, seq: 1)
+        let identityA = try XCTUnwrap(model.frame?.identity)
+        home.acceptNextUp(upNext("A"), resolvedFor: identityA)
+        XCTAssertEqual(homeTags(home), ["A", "UP-A"])
+        model.receive(view: Self.view(of: Self.a, seq: 2))
+        XCTAssertEqual(model.frame?.identity, identityA)
+        XCTAssertEqual(homeTags(home), ["A", "UP-A"], "a playback save keeps the held Up Next")
+    }
+
+    /// A replacement (same slot, new profile id) drops A's Up Next at once: none beside B's header.
+    func testReplacementDropsTheOldProfilesUpNext() throws {
+        let model = ProfileFrameModel(watchesKotlin: false)
+        let home = boundHome(model)
+        feed(model, Self.a, seq: 1)
+        home.acceptNextUp(upNext("A"), resolvedFor: try XCTUnwrap(model.frame?.identity))
+        model.receive(state: Self.state(active: Self.aNew, rows: [Self.aNew, Self.b]))
+        XCTAssertFalse(homeTags(home).contains("UP-A"), "list pulled ahead")
+        model.receive(view: Self.view(of: Self.aNew, seq: 2))
+        XCTAssertEqual(homeTags(home), ["A2"], "settled replacement")
+    }
+
+    /// A result resolved for A and accepted after the switch to B is dropped; B's own is kept.
+    func testLateResultForTheOldProfileIsDropped() throws {
+        let model = ProfileFrameModel(watchesKotlin: false)
+        let home = boundHome(model)
+        feed(model, Self.a, seq: 1)
+        let identityA = try XCTUnwrap(model.frame?.identity)
+        feed(model, Self.b, seq: 2)
+        let identityB = try XCTUnwrap(model.frame?.identity)
+        XCTAssertNotEqual(identityA, identityB)
+        home.acceptNextUp(upNext("A"), resolvedFor: identityA)
+        XCTAssertEqual(homeTags(home), ["B"])
+        home.acceptNextUp(upNext("B"), resolvedFor: identityB)
+        XCTAssertEqual(homeTags(home), ["B", "UP-B"])
+    }
+
+    /// The pure decision over its cases.
+    func testHeldNextUpDecision() {
+        let held = HeldNextUp(identity: "1:A", entries: upNext("A"))
+        XCTAssertEqual(HeldNextUp.entries(held, for: "1:A").count, 1)
+        XCTAssertTrue(HeldNextUp.entries(held, for: "1:A2").isEmpty)
+        XCTAssertTrue(HeldNextUp.entries(held, for: "2:A").isEmpty)
+        XCTAssertTrue(HeldNextUp.entries(held, for: nil).isEmpty)
+        XCTAssertTrue(HeldNextUp.entries(nil, for: "1:A").isEmpty)
+    }
+
+    /// Exhaustive: displayed profile (none, A, replacement A2, B in another slot) x the identity the
+    /// result was resolved for x whether the frame state is held: shown only on an exact match.
+    func testHeldNextUpRuleIsExhaustive() {
+        let identities: [String?] = [nil, "1:A", "1:A2", "2:B"]
+        for current in identities {
+            for resolved in identities.compactMap({ $0 }) {
+                let shown = HeldNextUp.entries(HeldNextUp(identity: resolved, entries: upNext(resolved)), for: current)
+                XCTAssertEqual(shown.isEmpty, current != resolved, "held for \(resolved), frame \(current ?? "none")")
+            }
+        }
+    }
+
     /// A subscriber sees the frame the model and the rail already hold (same turn, no lag).
     func testSubscriberSeesTheModelsFrameAndHeaderAlreadyAssigned() throws {
         let model = ProfileFrameModel(watchesKotlin: false)
