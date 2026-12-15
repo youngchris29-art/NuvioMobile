@@ -114,23 +114,34 @@ object TraktTrackingProgressProvider : TrackingProgressProvider {
         )
     }
 
+    override fun captureRequestLabel(): Long? = TraktProgressRepository.currentRequestId()
+
     override suspend fun removeProgress(entries: Collection<WatchProgressEntry>) {
+        removeProgress(entries, captured = null)
+    }
+
+    override suspend fun removeProgress(entries: Collection<WatchProgressEntry>, captured: Long?) {
+        var sentAny = false
         entries
             .filter { entry -> isTraktCompatibleId(entry.parentMetaId) }
             .distinctBy { entry -> Triple(entry.parentMetaId, entry.seasonNumber, entry.episodeNumber) }
             .forEach { entry ->
                 try {
-                    TraktProgressRepository.removeProgress(
+                    val sent = TraktProgressRepository.removeProgress(
                         contentId = entry.parentMetaId,
                         seasonNumber = entry.seasonNumber,
                         episodeNumber = entry.episodeNumber,
+                        captured = captured,
                     )
+                    if (sent) sentAny = true
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
                     log.e(error) { "Failed to remove Trakt progress for ${entry.parentMetaId}" }
                 }
             }
+        // The repository refreshes after each uncaptured removal; a captured batch refreshes once here.
+        if (captured != null && sentAny) TraktProgressRepository.refreshNow()
     }
 
     override fun applyOptimisticRemoval(entries: Collection<WatchProgressEntry>) {

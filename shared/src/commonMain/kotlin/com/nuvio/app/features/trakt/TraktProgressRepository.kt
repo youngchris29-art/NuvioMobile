@@ -1,8 +1,17 @@
 package com.nuvio.app.features.trakt
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.core.identity.IdentityPhase
+import com.nuvio.app.core.identity.IdentityRuntime
+import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.addons.httpGetTextWithHeaders
 import com.nuvio.app.features.addons.httpRequestRaw
+import com.nuvio.app.features.watchstate.rules.TraktAdmission
+import com.nuvio.app.features.watchstate.rules.TraktAdmissionOutcome
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.tmdb.TmdbService
@@ -108,10 +117,174 @@ object TraktProgressRepository {
     private var showIdSiblingsMap: Map<String, Set<String>> = emptyMap()
     fun getShowIdSiblings(): Map<String, Set<String>> = showIdSiblingsMap
 
+    /**
+     * Ownership spec 2.6.2: one plain lock for the request id and every cached-state mutation.
+     * Never held across a suspension; never taken around a coroutine Mutex or a suspend call.
+     * Lock order: commit lock, then publishLock.
+     */
+    private val publishLock = SynchronizedObject()
+
+    // Test seams (the defaults are today's transport and auth).
+    internal var getHook: suspend (String, Map<String, String>) -> String =
+        { url, headers -> httpGetTextWithHeaders(url = url, headers = headers) }
+    internal var rawHook: suspend (String, String, Map<String, String>, String) -> RawHttpResponse =
+        { method, url, headers, body -> httpRequestRaw(method = method, url = url, headers = headers, body = body) }
+    internal var headersProvider: suspend () -> Map<String, String>? = { TraktAuthRepository.authorizedHeaders() }
+    internal var authenticatedProvider: () -> Boolean = { TraktAuthRepository.isAuthenticated.value }
+    internal var addonMetaFetcher: suspend (String, String) -> MetaDetails? =
+        { type, id -> MetaDetailsRepository.fetch(type = type, id = id) }
+
+    private suspend fun transportGet(url: String, headers: Map<String, String>): String = getHook(url, headers)
+
+    private suspend fun transportRaw(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        body: String,
+    ): RawHttpResponse = rawHook(method, url, headers, body)
+
+    /** Tests: puts the seams back to the real transport. */
+    internal fun resetSeamsForTest() {
+        getHook = { url, headers -> httpGetTextWithHeaders(url = url, headers = headers) }
+        rawHook = { method, url, headers, body -> httpRequestRaw(method = method, url = url, headers = headers, body = body) }
+        headersProvider = { TraktAuthRepository.authorizedHeaders() }
+        authenticatedProvider = { TraktAuthRepository.isAuthenticated.value }
+        addonMetaFetcher = { type, id -> MetaDetailsRepository.fetch(type = type, id = id) }
+    }
+
+    /** Tests: seeds the cached remote entries through the guarded path. */
+    internal fun seedRemoteForTest(entries: List<WatchProgressEntry>) {
+        publishNow("seedForTest") {
+            remoteEntriesSnapshot = entries
+            publishProgressState()
+        }
+    }
+
+    /** Tests: a cache mutation outside publishIf / publishNow (strict mode throws). */
+    internal fun unguardedMutationForTest() {
+        publishProgressState()
+    }
+
+    /** Tests: the current request id. */
+    internal fun requestIdForTest(): Long = currentRequestId()
+
+    /** Tests: back to a fresh cache and id. */
+    internal fun resetStateForTest() {
+        synchronized(publishLock) {
+            IdentityLocks.inCacheGuard {
+                refreshRequestId = 0L
+                resetCacheStateLocked()
+            }
+        }
+    }
+
+    /** The request id, read under [publishLock] (a field read: no suspension, no other lock). */
+    internal fun currentRequestId(): Long = synchronized(publishLock) { refreshRequestId }
+
+    /**
+     * Ownership spec 2.6.2: runs [block] only while [captured] is still the current request id,
+     * compare and mutation under one hold of [publishLock]. A dropped publish is logged and returns
+     * null. [block] must not return null itself and must not suspend.
+     */
+    internal fun <T> publishIf(captured: Long, op: String, checkInBaseMode: Boolean = true, block: () -> T): T? {
+        var ran = false
+        var current = 0L
+        var out: T? = null
+        // OW16: a step that had no request-id check at 2801c8e6a8 keeps running unchecked in base
+        // mode (composeApp); it is still under the lock and the cache guard.
+        val check = IdentityGate.barrierMode || checkInBaseMode
+        synchronized(publishLock) {
+            IdentityLocks.inCacheGuard {
+                current = refreshRequestId
+                if (!check || TraktAdmission.mayPublish(captured, refreshRequestId)) {
+                    ran = true
+                    out = block()
+                }
+            }
+        }
+        if (!ran) {
+            log.i { "[WatchState] trakt publish dropped op=$op captured=$captured current=$current" }
+            return null
+        }
+        return out
+    }
+
+    /** Synchronous UI-thread mutators: [block] under [publishLock] and the cache guard, no id check. */
+    @Suppress("UNUSED_PARAMETER")
+    internal fun publishNow(op: String, block: () -> Unit) {
+        synchronized(publishLock) {
+            IdentityLocks.inCacheGuard { block() }
+        }
+    }
+
+    /**
+     * Ownership spec 2.6.2 (Trakt admission): may an operation start, and under which request id.
+     * Base mode always admits. [allocate] takes a fresh id inside the same section (a refresh).
+     * Returns null, logged, when the identity phase admits no owner section.
+     */
+    internal fun admit(op: String, allocate: Boolean = false): Long? {
+        if (!IdentityGate.barrierMode) {
+            return synchronized(publishLock) {
+                if (allocate) nextRefreshRequestId() else refreshRequestId
+            }
+        }
+        var refused: IdentityPhase? = null
+        val id = IdentityLocks.withCommit {
+            val phase = IdentityRuntime.snapshot().phase
+            synchronized(publishLock) {
+                when (val outcome = TraktAdmission.decide(phase, refreshRequestId)) {
+                    is TraktAdmissionOutcome.Admit -> if (allocate) nextRefreshRequestId() else outcome.capturedId
+                    is TraktAdmissionOutcome.Refuse -> {
+                        refused = outcome.phase
+                        null
+                    }
+                }
+            }
+        }
+        refused?.let { phase -> log.i { "[WatchState] trakt refused op=$op phase=$phase" } }
+        return id
+    }
+
+    /**
+     * Ownership spec 2.6.2: called by the owner in the commit section that moves the identity phase
+     * to Applying or Closed. Nonblocking: bumps the id and resets the published cache.
+     */
+    internal fun onApplyStartLocked() {
+        synchronized(publishLock) {
+            IdentityLocks.inCacheGuard {
+                refreshRequestId += 1L
+                // The previous profile's published cache must not be what the next profile's first
+                // publish starts from: plain field resets only, nothing that waits.
+                remoteEntriesSnapshot = emptyList()
+                hiddenProgressShowIds.value = emptySet()
+                watchedShowEpisodesById = emptyMap()
+                showIdToTraktPathId = emptyMap()
+                showIdSiblingsMap = emptyMap()
+                lastKnownMoviesWatchedAt = null
+                lastKnownEpisodeActivityFingerprint = null
+                lastKnownActivityFingerprint = null
+                optimisticProgress.value = emptyMap()
+                _uiState.value = TraktProgressUiState()
+            }
+        }
+    }
+
+    private fun guardCacheWrite(site: String) {
+        if (IdentityLocks.cacheGuardDepth != 0) return
+        val message = "[WatchState] unguarded cache write site=$site"
+        log.e { message }
+        if (IdentityLocks.strictLockOrder) throw IllegalStateException(message)
+    }
+
     init {
         scope.launch {
             while (true) {
                 delay(refreshIntervalMs)
+                val captured = admit("worker")
+                if (captured == null) {
+                    resetRefreshInterval()
+                    continue
+                }
                 TraktAuthRepository.ensureLoaded()
                 TraktSettingsRepository.ensureLoaded()
                 if (!shouldUseTraktProgress(
@@ -124,7 +297,7 @@ object TraktProgressRepository {
                 }
 
                 runCatching {
-                    refreshIfActivityChanged()
+                    refreshIfActivityChanged(captured)
                 }.onFailure { error ->
                     if (error is CancellationException) throw error
                     log.w { "Periodic Trakt activity refresh failed: ${error.message}" }
@@ -154,18 +327,21 @@ object TraktProgressRepository {
     }
 
     fun onProfileChanged() {
-        invalidateInFlightRefreshes()
-        hasLoaded = false
-        remoteEntriesSnapshot = emptyList()
-        optimisticProgress.value = emptyMap()
-        hiddenProgressShowIds.value = emptySet()
-        resetActivitySnapshot()
-        resetShowProgressCaches()
-        _uiState.value = TraktProgressUiState()
+        synchronized(publishLock) {
+            IdentityLocks.inCacheGuard { resetCacheStateLocked() }
+        }
         ensureLoaded()
     }
 
     fun clearLocalState() {
+        synchronized(publishLock) {
+            IdentityLocks.inCacheGuard { resetCacheStateLocked() }
+        }
+    }
+
+    /** Caller holds [publishLock] inside the cache guard. */
+    private fun resetCacheStateLocked() {
+        guardCacheWrite("resetCacheState")
         invalidateInFlightRefreshes()
         hasLoaded = false
         remoteEntriesSnapshot = emptyList()
@@ -209,8 +385,12 @@ object TraktProgressRepository {
 
     suspend fun invalidateAndRefresh() {
         ensureLoaded()
-        invalidateInFlightRefreshes()
-        resetActivitySnapshot()
+        synchronized(publishLock) {
+            IdentityLocks.inCacheGuard {
+                invalidateInFlightRefreshes()
+                resetActivitySnapshot()
+            }
+        }
         episodeProgressMutex.withLock {
             episodeProgressFetchedAtMsByContentId.clear()
             episodeProgressLastAttemptAtMsByContentId.clear()
@@ -226,7 +406,8 @@ object TraktProgressRepository {
         ensureLoaded()
         val normalizedContentId = contentId.trim()
         if (normalizedContentId.isBlank()) return
-        val headers = TraktAuthRepository.authorizedHeaders() ?: return
+        val captured = admit("episodeProgress") ?: return
+        val headers = headersProvider() ?: return
         val cacheKey = canonicalLookupKey(normalizedContentId)
         val now = TraktPlatformClock.nowEpochMs()
 
@@ -248,14 +429,19 @@ object TraktProgressRepository {
 
         try {
             val entries = fetchEpisodeProgressEntries(headers = headers, contentId = normalizedContentId)
-            remoteEntriesSnapshot = mergeNewestByVideoId(remoteEntriesSnapshot + entries)
-            reconcileOptimisticProgress(remoteEntriesSnapshot)
-            publishProgressState(entries = remoteEntriesSnapshot)
-            episodeProgressMutex.withLock {
-                episodeProgressFetchedAtMsByContentId[cacheKey] = TraktPlatformClock.nowEpochMs()
+            val published = publishIf(captured, "episodeProgress", checkInBaseMode = false) {
+                remoteEntriesSnapshot = mergeNewestByVideoId(remoteEntriesSnapshot + entries)
+                reconcileOptimisticProgress(remoteEntriesSnapshot)
+                publishProgressState(entries = remoteEntriesSnapshot)
+                _uiState.value.entries
             }
-            if (entries.isNotEmpty()) {
-                launchHydration(requestId = refreshRequestId, entries = _uiState.value.entries)
+            if (published != null) {
+                episodeProgressMutex.withLock {
+                    episodeProgressFetchedAtMsByContentId[cacheKey] = TraktPlatformClock.nowEpochMs()
+                }
+                if (entries.isNotEmpty()) {
+                    launchHydration(requestId = captured, entries = published)
+                }
             }
         } finally {
             episodeProgressMutex.withLock {
@@ -264,17 +450,17 @@ object TraktProgressRepository {
         }
     }
 
-    private suspend fun refreshIfActivityChanged() {
-        val headers = TraktAuthRepository.authorizedHeaders() ?: return
-        if (hasActivityChanged(headers) || !_uiState.value.hasLoadedRemoteProgress) {
+    private suspend fun refreshIfActivityChanged(captured: Long) {
+        val headers = headersProvider() ?: return
+        if (hasActivityChanged(headers, captured) || !_uiState.value.hasLoadedRemoteProgress) {
             refreshNow()
         }
     }
 
-    private suspend fun hasActivityChanged(headers: Map<String, String>): Boolean {
+    private suspend fun hasActivityChanged(headers: Map<String, String>, captured: Long): Boolean {
         val activities = runCatching {
             val endpoint = "$BASE_URL/sync/last_activities"
-            val payload = httpGetTextWithHeaders(
+            val payload = transportGet(
                 url = endpoint,
                 headers = headers,
             )
@@ -286,29 +472,36 @@ object TraktProgressRepository {
         }.getOrNull() ?: return !_uiState.value.hasLoadedRemoteProgress
 
         val moviesWatchedAt = activities.movies?.watchedAt
-        if (moviesWatchedAt != lastKnownMoviesWatchedAt) {
-            lastKnownMoviesWatchedAt = moviesWatchedAt
-        }
-
         val episodeFingerprint = listOfNotNull(
             activities.episodes?.pausedAt,
             activities.episodes?.watchedAt,
         ).joinToString("|")
-        if (episodeFingerprint != lastKnownEpisodeActivityFingerprint) {
-            lastKnownEpisodeActivityFingerprint = episodeFingerprint
-            episodeProgressMutex.withLock {
-                episodeProgressFetchedAtMsByContentId.clear()
-            }
-        }
-
         val fingerprint = listOfNotNull(
             activities.movies?.pausedAt,
             activities.movies?.watchedAt,
             activities.episodes?.pausedAt,
             activities.episodes?.watchedAt,
         ).joinToString("|")
-        val changed = fingerprint != lastKnownActivityFingerprint
-        lastKnownActivityFingerprint = fingerprint
+
+        var clearEpisodeFetchTimes = false
+        val changed = publishIf(captured, "activity", checkInBaseMode = false) {
+            guardCacheWrite("activityFingerprint")
+            if (moviesWatchedAt != lastKnownMoviesWatchedAt) {
+                lastKnownMoviesWatchedAt = moviesWatchedAt
+            }
+            if (episodeFingerprint != lastKnownEpisodeActivityFingerprint) {
+                lastKnownEpisodeActivityFingerprint = episodeFingerprint
+                clearEpisodeFetchTimes = true
+            }
+            val activityChanged = fingerprint != lastKnownActivityFingerprint
+            lastKnownActivityFingerprint = fingerprint
+            activityChanged
+        } ?: return false
+        if (clearEpisodeFetchTimes) {
+            episodeProgressMutex.withLock {
+                episodeProgressFetchedAtMsByContentId.clear()
+            }
+        }
         return changed
     }
 
@@ -317,6 +510,7 @@ object TraktProgressRepository {
     }
 
     private fun resetActivitySnapshot() {
+        guardCacheWrite("resetActivitySnapshot")
         lastKnownMoviesWatchedAt = null
         lastKnownEpisodeActivityFingerprint = null
         lastKnownActivityFingerprint = null
@@ -324,6 +518,7 @@ object TraktProgressRepository {
     }
 
     private fun resetShowProgressCaches() {
+        guardCacheWrite("resetShowProgressCaches")
         watchedShowEpisodesById = emptyMap()
         showIdToTraktPathId = emptyMap()
         showIdSiblingsMap = emptyMap()
@@ -334,16 +529,20 @@ object TraktProgressRepository {
 
     private suspend fun refreshNowInternal() {
         ensureLoaded()
-        val requestId = nextRefreshRequestId()
-        val headers = TraktAuthRepository.authorizedHeaders()
+        val requestId = admit("refresh", allocate = true) ?: return
+        val headers = headersProvider()
         if (headers == null) {
-            remoteEntriesSnapshot = emptyList()
-            optimisticProgress.value = emptyMap()
-            _uiState.value = TraktProgressUiState()
+            publishIf(requestId, "refresh") {
+                remoteEntriesSnapshot = emptyList()
+                optimisticProgress.value = emptyMap()
+                _uiState.value = TraktProgressUiState()
+            }
             return
         }
 
-        publishProgressState(isLoading = true, errorMessage = null)
+        publishIf(requestId, "refresh") {
+            publishProgressState(isLoading = true, errorMessage = null)
+        } ?: return
 
         val playbackEntries = runCatching {
             fetchPlaybackEntries(headers)
@@ -353,47 +552,50 @@ object TraktProgressRepository {
         }.getOrNull()
 
         if (playbackEntries == null) {
-            if (!isLatestRefreshRequest(requestId)) return
-            // Keep the current snapshot, and let the next poll retry instead of treating
-            // this activity change as already fetched (upstream NuvioTV befc72857).
-            lastKnownActivityFingerprint = null
-            _uiState.value = _uiState.value.copy(
-                isLoading = false,
-                errorMessage = resourceString(
-                    "Failed to load Trakt progress",
-                    StringKey.trakt_progress_load_failed,
-                ),
-            )
+            publishIf(requestId, "refresh") {
+                // Keep the current snapshot, and let the next poll retry instead of treating
+                // this activity change as already fetched (upstream NuvioTV befc72857).
+                lastKnownActivityFingerprint = null
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    errorMessage = resourceString(
+                        "Failed to load Trakt progress",
+                        StringKey.trakt_progress_load_failed,
+                    ),
+                )
+            }
             return
         }
-        if (!isLatestRefreshRequest(requestId)) return
 
         // Merge new playback entries into the existing state rather than replacing it wholesale.
         // This prevents the CW list from briefly losing "next up" seeds (like One Piece) for the
         // ~2.8s gap between fetchPlaybackEntries completing and the full sync finishing.
-        val existingEntries = remoteEntriesSnapshot
-        remoteEntriesSnapshot = if (existingEntries.isEmpty()) {
-            playbackEntries
-        } else {
-            mergeNewestByVideoId(existingEntries + playbackEntries)
-        }
-        publishProgressState(
-            entries = remoteEntriesSnapshot,
-            isLoading = true,
-            errorMessage = null,
-            hasLoadedRemoteProgress = false,
-        )
+        publishIf(requestId, "refresh") {
+            val existingEntries = remoteEntriesSnapshot
+            remoteEntriesSnapshot = if (existingEntries.isEmpty()) {
+                playbackEntries
+            } else {
+                mergeNewestByVideoId(existingEntries + playbackEntries)
+            }
+            publishProgressState(
+                entries = remoteEntriesSnapshot,
+                isLoading = true,
+                errorMessage = null,
+                hasLoadedRemoteProgress = false,
+            )
+        } ?: return
 
+        var hiddenIds: Set<String>? = null
         val completedEntries = runCatching {
             coroutineScope {
                 val history = async { fetchHistoryEntries(headers) }
-                val watchedShowSeeds = async { fetchWatchedShowSeedEntries(headers) }
+                val watchedShowSeeds = async { fetchWatchedShowSeedEntries(headers, requestId) }
                 val hiddenShows = async { fetchHiddenShowIds(headers) }
-                
+
                 val list = history.await() + watchedShowSeeds.await()
                 // A failed dropped-shows fetch keeps the previous hidden set; the next
                 // refresh retries (upstream NuvioTV befc72857).
-                hiddenShows.await()?.let { hiddenProgressShowIds.value = it }
+                hiddenIds = hiddenShows.await()
                 list
             }
         }.onFailure { error ->
@@ -402,28 +604,30 @@ object TraktProgressRepository {
         }.getOrNull()
 
         if (completedEntries == null) {
-            if (!isLatestRefreshRequest(requestId)) return
-            publishProgressState(
-                isLoading = false,
-                errorMessage = null,
-                hasLoadedRemoteProgress = false,
-            )
+            publishIf(requestId, "refresh") {
+                publishProgressState(
+                    isLoading = false,
+                    errorMessage = null,
+                    hasLoadedRemoteProgress = false,
+                )
+            }
             return
         }
 
-        if (!isLatestRefreshRequest(requestId)) return
+        val visibleEntries = publishIf(requestId, "refresh") {
+            hiddenIds?.let { hiddenProgressShowIds.value = it }
+            remoteEntriesSnapshot = mergeNewestByVideoId(playbackEntries + completedEntries)
+            reconcileOptimisticProgress(remoteEntriesSnapshot)
 
-        remoteEntriesSnapshot = mergeNewestByVideoId(playbackEntries + completedEntries)
-        reconcileOptimisticProgress(remoteEntriesSnapshot)
+            publishProgressState(
+                entries = remoteEntriesSnapshot,
+                isLoading = false,
+                errorMessage = null,
+                hasLoadedRemoteProgress = true,
+            )
+            _uiState.value.entries
+        } ?: return
 
-        publishProgressState(
-            entries = remoteEntriesSnapshot,
-            isLoading = false,
-            errorMessage = null,
-            hasLoadedRemoteProgress = true,
-        )
-
-        val visibleEntries = _uiState.value.entries
         if (visibleEntries.isNotEmpty()) {
             launchHydration(requestId = requestId, entries = visibleEntries)
         }
@@ -433,16 +637,18 @@ object TraktProgressRepository {
         requestId: Long,
         entries: List<WatchProgressEntry>,
     ) {
-        metadataHydrationJob?.cancel()
-        metadataHydrationJob = scope.launch {
-            runCatching {
-                hydrateEntriesFromAddonMeta(
-                    requestId = requestId,
-                    entries = entries,
-                )
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                log.w { "Failed to hydrate Trakt metadata: ${error.message}" }
+        publishIf(requestId, "hydrationLaunch") {
+            metadataHydrationJob?.cancel()
+            metadataHydrationJob = scope.launch {
+                runCatching {
+                    hydrateEntriesFromAddonMeta(
+                        requestId = requestId,
+                        entries = entries,
+                    )
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    log.w { "Failed to hydrate Trakt metadata: ${error.message}" }
+                }
             }
         }
     }
@@ -453,6 +659,7 @@ object TraktProgressRepository {
         errorMessage: String? = _uiState.value.errorMessage,
         hasLoadedRemoteProgress: Boolean = _uiState.value.hasLoadedRemoteProgress,
     ) {
+        guardCacheWrite("publishProgressState")
         val publishedEntries = mergeWithActiveOptimistic(entries)
         _uiState.value = TraktProgressUiState(
             entries = publishedEntries,
@@ -477,12 +684,14 @@ object TraktProgressRepository {
         if (current.isEmpty()) return emptyList()
         val active = current.filterValues { entry -> entry.expiresAtMs > now }
         if (active.size != current.size) {
+            guardCacheWrite("activeOptimisticEntries")
             optimisticProgress.value = active
         }
         return active.values.map { it.progress }
     }
 
     private fun putOptimisticProgress(entry: WatchProgressEntry) {
+        guardCacheWrite("putOptimisticProgress")
         val now = TraktPlatformClock.nowEpochMs()
         optimisticProgress.update { current ->
             val active = current
@@ -502,12 +711,14 @@ object TraktProgressRepository {
     private fun removeOptimisticProgress(
         shouldRemove: (WatchProgressEntry) -> Boolean,
     ) {
+        guardCacheWrite("removeOptimisticProgress")
         optimisticProgress.update { current ->
             current.filterValues { optimistic -> !shouldRemove(optimistic.progress) }
         }
     }
 
     private fun reconcileOptimisticProgress(remoteEntries: List<WatchProgressEntry>) {
+        guardCacheWrite("reconcileOptimisticProgress")
         if (remoteEntries.isEmpty() || optimisticProgress.value.isEmpty()) return
         val remoteByVideoId = remoteEntries.associateBy { it.videoId }
         val now = TraktPlatformClock.nowEpochMs()
@@ -539,27 +750,32 @@ object TraktProgressRepository {
     }
 
     fun applyOptimisticProgress(entry: WatchProgressEntry) {
-        if (!TraktAuthRepository.isAuthenticated.value) return
+        if (!authenticatedProvider()) return
         val normalizedEntry = entry.normalizedCompletion()
-        putOptimisticProgress(normalizedEntry)
-        val completedSeason = normalizedEntry.seasonNumber
-        val completedEpisode = normalizedEntry.episodeNumber
-        if (normalizedEntry.isCompleted && completedSeason != null && completedEpisode != null) {
-            optimisticallyAddWatchedEpisode(
-                contentId = normalizedEntry.parentMetaId,
-                season = completedSeason,
-                episode = completedEpisode,
-            )
+        publishNow("applyOptimisticProgress") {
+            putOptimisticProgress(normalizedEntry)
+            val completedSeason = normalizedEntry.seasonNumber
+            val completedEpisode = normalizedEntry.episodeNumber
+            if (normalizedEntry.isCompleted && completedSeason != null && completedEpisode != null) {
+                optimisticallyAddWatchedEpisode(
+                    contentId = normalizedEntry.parentMetaId,
+                    season = completedSeason,
+                    episode = completedEpisode,
+                )
+            }
+            publishProgressState()
         }
-        publishProgressState()
     }
 
     fun applyOptimisticRemoval(videoId: String) {
-        if (!TraktAuthRepository.isAuthenticated.value) return
+        if (!authenticatedProvider()) return
         if (videoId.isBlank()) return
-        removeOptimisticProgress { it.videoId == videoId }
-        remoteEntriesSnapshot = remoteEntriesSnapshot.filterNot { it.videoId == videoId }
-        publishProgressState()
+        publishNow("applyOptimisticRemoval") {
+            guardCacheWrite("applyOptimisticRemoval")
+            removeOptimisticProgress { it.videoId == videoId }
+            remoteEntriesSnapshot = remoteEntriesSnapshot.filterNot { it.videoId == videoId }
+            publishProgressState()
+        }
     }
 
     fun applyOptimisticRemoval(
@@ -567,10 +783,22 @@ object TraktProgressRepository {
         seasonNumber: Int? = null,
         episodeNumber: Int? = null,
     ) {
-        if (!TraktAuthRepository.isAuthenticated.value) return
+        if (!authenticatedProvider()) return
         val normalizedContentId = contentId.trim()
         if (normalizedContentId.isBlank()) return
         if (!hasCompleteTraktEpisodeContext(seasonNumber, episodeNumber)) return
+        publishNow("applyOptimisticRemoval") {
+            applyOptimisticRemovalLocked(normalizedContentId, seasonNumber, episodeNumber)
+        }
+    }
+
+    /** Caller holds [publishLock] inside the cache guard (publishNow or publishIf). */
+    private fun applyOptimisticRemovalLocked(
+        normalizedContentId: String,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+    ) {
+        guardCacheWrite("applyOptimisticRemoval")
         val shouldRemove: (WatchProgressEntry) -> Boolean = { entry ->
             entry.matchesTraktRemovalContext(
                 contentId = normalizedContentId,
@@ -590,25 +818,44 @@ object TraktProgressRepository {
         publishProgressState()
     }
 
+    /**
+     * [captured] is the request id the owner section captured when it requested the removal
+     * (ownership spec 2.6.2, r4 P2-6). Null keeps today's behaviour. Non-null: the optimistic
+     * mutation runs in `publishIf(captured)` after the headers are fetched, and nothing is sent
+     * when it did not run.
+     */
     suspend fun removeProgress(
         contentId: String,
         seasonNumber: Int? = null,
         episodeNumber: Int? = null,
-    ) {
+        captured: Long? = null,
+    ): Boolean {
         val normalizedContentId = contentId.trim()
-        if (normalizedContentId.isBlank()) return
-        if (!hasCompleteTraktEpisodeContext(seasonNumber, episodeNumber)) return
-        val headers = TraktAuthRepository.authorizedHeaders() ?: return
+        if (normalizedContentId.isBlank()) return false
+        if (!hasCompleteTraktEpisodeContext(seasonNumber, episodeNumber)) return false
+        val headers = headersProvider() ?: return false
 
-        applyOptimisticRemoval(
-            contentId = normalizedContentId,
-            seasonNumber = seasonNumber,
-            episodeNumber = episodeNumber,
-        )
+        if (captured == null) {
+            applyOptimisticRemoval(
+                contentId = normalizedContentId,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+            )
+        } else {
+            val ran = publishIf(captured, "removeProgress") {
+                if (authenticatedProvider()) {
+                    applyOptimisticRemovalLocked(normalizedContentId, seasonNumber, episodeNumber)
+                }
+            }
+            if (ran == null) {
+                log.i { "[WatchState] trakt removal skipped: request id moved on captured=$captured" }
+                return false
+            }
+        }
 
         val playbackMovies = runCatching {
             json.decodeFromString<List<TraktPlaybackItem>>(
-                httpGetTextWithHeaders(
+                transportGet(
                     url = "$BASE_URL/sync/playback/movies",
                     headers = headers,
                 ),
@@ -616,7 +863,7 @@ object TraktProgressRepository {
         }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
         val playbackEpisodes = runCatching {
             json.decodeFromString<List<TraktPlaybackItem>>(
-                httpGetTextWithHeaders(
+                transportGet(
                     url = "$BASE_URL/sync/playback/episodes",
                     headers = headers,
                 ),
@@ -628,7 +875,7 @@ object TraktProgressRepository {
             .forEach { item ->
                 item.id?.let { playbackId ->
                     runCatching {
-                        httpRequestRaw(
+                        transportRaw(
                             method = "DELETE",
                             url = "$BASE_URL/sync/playback/$playbackId",
                             headers = headers,
@@ -654,7 +901,7 @@ object TraktProgressRepository {
             .forEach { item ->
                 item.id?.let { playbackId ->
                     runCatching {
-                        httpRequestRaw(
+                        transportRaw(
                             method = "DELETE",
                             url = "$BASE_URL/sync/playback/$playbackId",
                             headers = headers,
@@ -667,7 +914,10 @@ object TraktProgressRepository {
                 }
             }
 
-        refreshNow()
+        // A captured removal's caller refreshes once after the whole batch: a refresh here would
+        // move the request id and drop the batch's later removals.
+        if (captured == null) refreshNow()
+        return true
     }
 
     /** Returns null when any page failed, so a failure is not mistaken for "nothing hidden". */
@@ -675,7 +925,7 @@ object TraktProgressRepository {
         collectTraktHiddenShowIds { page, limit ->
             val endpoint = "$BASE_URL/users/hidden/dropped?type=show&page=$page&limit=$limit"
             val payload = runCatching {
-                httpGetTextWithHeaders(
+                transportGet(
                     url = endpoint,
                     headers = headers,
                 )
@@ -693,13 +943,13 @@ object TraktProgressRepository {
         val episodesEndpoint = "$BASE_URL/sync/playback/episodes"
         val payloads = coroutineScope {
             val moviesPayload = async {
-                httpGetTextWithHeaders(
+                transportGet(
                     url = moviesEndpoint,
                     headers = headers,
                 )
             }
             val episodesPayload = async {
-                httpGetTextWithHeaders(
+                transportGet(
                     url = episodesEndpoint,
                     headers = headers,
                 )
@@ -750,7 +1000,7 @@ object TraktProgressRepository {
                 append("$BASE_URL/sync/history/episodes?page=$page&limit=$HISTORY_PAGE_LIMIT")
                 cutoffMs?.let { append("&start_at=").append(epochMsToTraktIso(it)) }
             }
-            val response = httpRequestRaw(
+            val response = transportRaw(
                 method = "GET",
                 url = url,
                 headers = headers,
@@ -800,7 +1050,7 @@ object TraktProgressRepository {
             append("$BASE_URL/sync/history/movies?limit=$HISTORY_PAGE_LIMIT")
             cutoffMs?.let { append("&start_at=").append(epochMsToTraktIso(it)) }
         }
-        val payload = httpGetTextWithHeaders(url = url, headers = headers)
+        val payload = transportGet(url = url, headers = headers)
         val mapped = json.decodeFromString<List<TraktHistoryMovieItem>>(payload)
             .mapIndexedNotNull { index, item -> mapHistoryMovie(item = item, fallbackIndex = index) }
             .filter { entry -> cutoffMs == null || entry.lastUpdatedEpochMs >= cutoffMs }
@@ -810,24 +1060,26 @@ object TraktProgressRepository {
 
     private suspend fun fetchWatchedShowSeedEntries(
         headers: Map<String, String>,
+        requestId: Long,
     ): List<WatchProgressEntry> = withContext(Dispatchers.Default) {
         ContinueWatchingPreferencesRepository.ensureLoaded()
         val useFurthestEpisode = ContinueWatchingPreferencesRepository.uiState.value.upNextFromFurthestEpisode
         val watchedShows = TraktWatchedShowSnapshotRepository.get(headers)
-        updateWatchedShowCaches(watchedShows)
-        val mapped = fixAmbiguousWatchedShowSeeds(
-            watchedShows.mapNotNull { item ->
-                mapWatchedShowSeed(
-                    item = item,
-                    useFurthestEpisode = useFurthestEpisode,
-                )
-            },
-        )
-            .sortedByDescending { entry -> entry.lastUpdatedEpochMs }
-        mapped
+        val seeds = watchedShows.mapNotNull { item ->
+            mapWatchedShowSeed(
+                item = item,
+                useFurthestEpisode = useFurthestEpisode,
+            )
+        }
+        val fixedSeeds = publishIf(requestId, "watchedShowCaches", checkInBaseMode = false) {
+            updateWatchedShowCaches(watchedShows)
+            fixAmbiguousWatchedShowSeeds(seeds)
+        } ?: return@withContext emptyList()
+        fixedSeeds.sortedByDescending { entry -> entry.lastUpdatedEpochMs }
     }
 
     private fun updateWatchedShowCaches(items: List<TraktWatchedShowSnapshotItem>) {
+        guardCacheWrite("updateWatchedShowCaches")
         val siblingsMap = mutableMapOf<String, MutableSet<String>>()
 
         items.forEach { item ->
@@ -924,7 +1176,7 @@ object TraktProgressRepository {
         contentId: String,
     ): List<WatchProgressEntry> = withContext(Dispatchers.Default) {
         val pathId = resolveToTraktAcceptedId(headers = headers, contentId = contentId)
-        val response = httpRequestRaw(
+        val response = transportRaw(
             method = "GET",
             url = "$BASE_URL/shows/$pathId/progress/watched?hidden=false&specials=false&count_specials=false",
             headers = headers,
@@ -983,7 +1235,7 @@ object TraktProgressRepository {
             }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
 
             val response = runCatching {
-                httpRequestRaw(
+                transportRaw(
                     method = "GET",
                     url = "$BASE_URL/search/tmdb/$tmdb?type=show",
                     headers = headers,
@@ -1069,6 +1321,7 @@ object TraktProgressRepository {
         episode: Int,
         add: Boolean,
     ) {
+        guardCacheWrite("updateWatchedEpisodeCache")
         val key = contentId.trim()
         if (key.isBlank()) return
         val keysToUpdate = showIdSiblingsMap[key]
@@ -1137,22 +1390,25 @@ object TraktProgressRepository {
         return score
     }
 
-    private fun nextRefreshRequestId(): Long {
+    private fun nextRefreshRequestId(): Long = synchronized(publishLock) {
         refreshRequestId += 1L
-        return refreshRequestId
+        refreshRequestId
     }
 
     private fun invalidateInFlightRefreshes() {
-        refreshRequestId += 1L
-        inFlightRefresh?.cancel()
-        inFlightRefresh = null
-        metadataHydrationJob?.cancel()
-        metadataHydrationJob = null
+        synchronized(publishLock) {
+            refreshRequestId += 1L
+            inFlightRefresh?.cancel()
+            inFlightRefresh = null
+            metadataHydrationJob?.cancel()
+            metadataHydrationJob = null
+        }
     }
 
-    private fun isLatestRefreshRequest(requestId: Long): Boolean = refreshRequestId == requestId
+    private fun isLatestRefreshRequest(requestId: Long): Boolean =
+        synchronized(publishLock) { refreshRequestId == requestId }
 
-    private suspend fun hydrateEntriesFromAddonMeta(
+    internal suspend fun hydrateEntriesFromAddonMeta(
         requestId: Long,
         entries: List<WatchProgressEntry>,
     ) = coroutineScope {
@@ -1196,42 +1452,44 @@ object TraktProgressRepository {
             if (hydrated.isEmpty()) return@repeat
 
             val hydratedByVideoId = hydrated.associateBy { entry -> entry.videoId }
-            val remoteVideoIds = remoteEntriesSnapshot.mapTo(mutableSetOf()) { entry -> entry.videoId }
-            val remoteHydrated = hydrated.filter { entry -> entry.videoId in remoteVideoIds }
-            var changed = false
-            if (remoteHydrated.isNotEmpty()) {
-                val merged = mergeEntriesPreferRichMetadata(
-                    current = remoteEntriesSnapshot,
-                    hydrated = remoteHydrated,
-                )
-                if (merged != remoteEntriesSnapshot) {
-                    remoteEntriesSnapshot = merged
-                    changed = true
-                }
-            }
-
-            optimisticProgress.update { current ->
-                val updated = current.mapValues { (videoId, optimistic) ->
-                    val hydratedEntry = hydratedByVideoId[videoId] ?: return@mapValues optimistic
-                    val normalizedHydrated = hydratedEntry.normalizedCompletion()
-                    if (shouldReplaceEntry(existing = optimistic.progress, candidate = normalizedHydrated)) {
-                        optimistic.copy(progress = normalizedHydrated)
-                    } else {
-                        optimistic
+            publishIf(requestId, "hydration") {
+                val remoteVideoIds = remoteEntriesSnapshot.mapTo(mutableSetOf()) { entry -> entry.videoId }
+                val remoteHydrated = hydrated.filter { entry -> entry.videoId in remoteVideoIds }
+                var changed = false
+                if (remoteHydrated.isNotEmpty()) {
+                    val merged = mergeEntriesPreferRichMetadata(
+                        current = remoteEntriesSnapshot,
+                        hydrated = remoteHydrated,
+                    )
+                    if (merged != remoteEntriesSnapshot) {
+                        remoteEntriesSnapshot = merged
+                        changed = true
                     }
                 }
-                if (updated != current) {
-                    changed = true
-                }
-                updated
-            }
 
-            if (changed) {
-                publishProgressState(
-                    isLoading = false,
-                    errorMessage = null,
-                )
-            }
+                optimisticProgress.update { current ->
+                    val updated = current.mapValues { (videoId, optimistic) ->
+                        val hydratedEntry = hydratedByVideoId[videoId] ?: return@mapValues optimistic
+                        val normalizedHydrated = hydratedEntry.normalizedCompletion()
+                        if (shouldReplaceEntry(existing = optimistic.progress, candidate = normalizedHydrated)) {
+                            optimistic.copy(progress = normalizedHydrated)
+                        } else {
+                            optimistic
+                        }
+                    }
+                    if (updated != current) {
+                        changed = true
+                    }
+                    updated
+                }
+
+                if (changed) {
+                    publishProgressState(
+                        isLoading = false,
+                        errorMessage = null,
+                    )
+                }
+            } ?: throw CancellationException("Superseded Trakt metadata hydration request $requestId")
         }
         results.close()
     }
@@ -1246,7 +1504,7 @@ object TraktProgressRepository {
         }
         return try {
             withTimeoutOrNull(METADATA_FETCH_TIMEOUT_MS) {
-                MetaDetailsRepository.fetch(type = normalizedType, id = metaId)
+                addonMetaFetcher(normalizedType, metaId)
             }
         } catch (error: CancellationException) {
             throw error

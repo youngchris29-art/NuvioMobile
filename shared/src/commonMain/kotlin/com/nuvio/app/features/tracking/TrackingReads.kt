@@ -169,6 +169,18 @@ interface TrackingProgressProvider {
     suspend fun refresh(force: Boolean, sourceChanged: Boolean)
     fun snapshot(): TrackingProgressSnapshot
     suspend fun removeProgress(entries: Collection<WatchProgressEntry>)
+
+    /**
+     * Ownership spec 2.6.2: the provider cache's request label, read by the owner inside the
+     * section that requests a removal. Null for providers without one.
+     */
+    fun captureRequestLabel(): Long? = null
+
+    /** Removal with the label captured in the requesting section; providers without labels ignore it. */
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun removeProgress(entries: Collection<WatchProgressEntry>, captured: Long?) {
+        removeProgress(entries)
+    }
     fun applyOptimisticRemoval(entries: Collection<WatchProgressEntry>) = Unit
 
     /**
