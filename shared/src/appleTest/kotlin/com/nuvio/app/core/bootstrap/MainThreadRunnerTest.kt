@@ -78,4 +78,18 @@ class MainThreadRunnerTest {
         MainThreadRunner.runAndWait { ran.value = 1 }
         assertEquals(1, ran.value)
     }
+
+    /** Ownership spec T23 (OW24): under the commit lock the step refuses instead of waiting for main. */
+    @Test
+    fun underTheCommitLockTheStepRefusesWithoutWaitingForMain() {
+        val ran = AtomicInt(0)
+        val failure = offMain(pumpMain = true) {
+            com.nuvio.app.core.identity.IdentityLocks.withCommit {
+                MainThreadRunner.runAndWait { ran.value = 1 }
+            }
+        }
+        assertEquals(null, failure)
+        drainMain()
+        assertEquals(0, ran.value, "the block never ran: nothing was queued on main")
+    }
 }
