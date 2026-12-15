@@ -4,7 +4,16 @@ import com.nuvio.app.features.player.PlayerPlaybackSnapshot
 import com.nuvio.app.features.tracking.TrackingScrobbleEvent
 import com.nuvio.app.features.watching.domain.isProgressComplete
 import com.nuvio.app.features.watching.domain.shouldStoreProgress
+import com.nuvio.app.features.watchprogress.PersistWatcher
+import com.nuvio.app.features.watchprogress.RecordingSyncAdapter
 import com.nuvio.app.features.watchprogress.WatchProgressPlaybackSession
+import com.nuvio.app.features.watchprogress.WatchProgressRepository
+import com.nuvio.app.features.watchprogress.awaitReceive
+import com.nuvio.app.features.watchprogress.sweepEntry
+import com.nuvio.app.features.watchprogress.toStoredStamp
+import com.nuvio.app.features.watchstate.OwnerFixture
+import com.nuvio.app.features.watchstate.WatchStateOwner
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -126,5 +135,42 @@ class ExternalPlaybackProgressTest {
         val plan = assertNotNull(planExternalPlaybackProgress(positionSec = 4000.0, durationMs = 3_600_000L))
         assertEquals(100.0, plan.stopScrobblePercent)
         assertNull(assertNotNull(planExternalPlaybackProgress(positionSec = 10.0, durationMs = 0L)).stopScrobblePercent)
+    }
+
+    // Ownership spec O1a T11: the external-player return wired to the REAL repository, barrier mode
+    // with the owner loaded for slot 1 (the cases above inject the sinks and never reach it).
+    @Test
+    fun barrierReturnWritesThroughTheOwnerWithTheStoredDurationFallback() = runTest {
+        val adapter = RecordingSyncAdapter()
+        val watcher = PersistWatcher()
+        val originalAdapter = WatchProgressRepository.syncAdapter
+        WatchProgressRepository.syncAdapter = adapter
+        val ref = OwnerFixture.enter(entries = listOf(sweepEntry("tt123").copy(durationMs = 3_600_000L, lastPositionMs = 10_000L)))
+        watcher.attach()
+        try {
+            val withArtwork = playback().copy(
+                poster = "https://example.com/tt123/poster.jpg",
+                background = "https://example.com/tt123/background.jpg",
+            )
+            writeExternalPlaybackProgress(
+                session = session(durationMs = null, playback = withArtwork),
+                positionSec = 1800.0,
+                existingDurationMs = ::activeProfileProgressDurationMs,
+                upsert = { playback, snapshot -> WatchProgressRepository.upsertPlaybackProgress(playback, snapshot) },
+                scrobbleStop = { _, _ -> },
+            )
+
+            val row = WatchStateOwner.view.value.progress.entries.single { it.videoId == "tt123" }
+            assertEquals(1_800_000L, row.lastPositionMs)
+            assertEquals(3_600_000L, row.durationMs, "the stored entry's duration was the fallback")
+            assertEquals(ref, WatchStateOwner.view.value.ref)
+            assertEquals(listOf("tt123"), awaitReceive(adapter.pushes).map { it.videoId })
+            val file = watcher.awaitFile { it.entries.singleOrNull { e -> e.videoId == "tt123" }?.lastPositionMs == 1_800_000L }
+            assertEquals(ref.toStoredStamp(), file.owner)
+        } finally {
+            watcher.detach()
+            WatchProgressRepository.syncAdapter = originalAdapter
+            OwnerFixture.exit()
+        }
     }
 }

@@ -58,6 +58,8 @@ internal object OwnerFixture {
     ): ProfileRef {
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
         WatchStateOwner.resetForTest()
+        // The owner's seq restarts at 0; the process-wide queue must not remember a higher one.
+        WatchProgressRepository.ownedPersistQueue.resetForTest()
         val active = rows.first { it.profileIndex == slot }
         profiles = ProfileState(
             profiles = rows,
@@ -117,6 +119,10 @@ internal object OwnerFixture {
         } finally {
             IdentityGate.barrierMode = false
             WatchStateOwner.resetForTest()
+            WatchProgressRepository.ownedPersistQueue.resetForTest()
+            WatchProgressRepository.nuvioSignedInForTest = null
+            WatchProgressRepository.providerAuthenticatedForTest = null
+            WatchProgressRepository.resetMetaFetcherForTest()
             WatchProgressStorage.removeKey(watchProgressPayloadKey(slot))
             resetIdentityForTest()
         }

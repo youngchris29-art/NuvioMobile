@@ -927,7 +927,15 @@ object WatchProgressRepository {
 
     private fun isProgressProviderAvailable(providerId: TrackingProviderId): Boolean =
         TrackingProviderRegistry.progressProvider(providerId) != null &&
-            TrackingProviderRegistry.isAuthenticated(providerId)
+            (providerAuthenticatedForTest?.invoke(providerId) ?: TrackingProviderRegistry.isAuthenticated(providerId))
+
+    // Test seams (T11 barrier sweep): null in production.
+    internal var nuvioSignedInForTest: (() -> Boolean)? = null
+    internal var providerAuthenticatedForTest: ((TrackingProviderId) -> Boolean)? = null
+    internal var metaFetcher: suspend (String, String) -> MetaDetails? = { type, id -> MetaDetailsRepository.fetch(type, id) }
+    internal fun resetMetaFetcherForTest() {
+        metaFetcher = { type, id -> MetaDetailsRepository.fetch(type, id) }
+    }
 
     private suspend fun removeProviderProgress(
         provider: TrackingProgressProvider,
@@ -950,7 +958,8 @@ object WatchProgressRepository {
         force: Boolean,
     ): Boolean {
         val authState = AuthRepository.state.value
-        if (authState !is AuthState.Authenticated || authState.isAnonymous) {
+        val signedIn = nuvioSignedInForTest?.invoke() ?: (authState is AuthState.Authenticated && !authState.isAnonymous)
+        if (!signedIn) {
             // There is no upstream source for this account, so local state is authoritative.
             if (IdentityGate.barrierMode) {
                 applyPull(profileId, operationGeneration, "localSource") {
@@ -1603,7 +1612,7 @@ object WatchProgressRepository {
                 delay(retryDelayMs)
             }
             meta = try {
-                MetaDetailsRepository.fetch(key.metaType, key.metaId)
+                metaFetcher(key.metaType, key.metaId)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {

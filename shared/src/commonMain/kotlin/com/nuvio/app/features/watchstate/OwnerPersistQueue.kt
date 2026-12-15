@@ -55,6 +55,12 @@ internal class OwnerPersistQueue<K, P>(
     private var state: PersistQueueState<K, P> = PersistQueue.initial()
     private val waiters = mutableMapOf<Long, WatchStateLatch>()
 
+    /** Tests: a fresh queue (the owner's resetForTest restarts the load seq at 0). */
+    internal fun resetForTest() = synchronized(lock) {
+        state = PersistQueue.initial()
+        waiters.clear()
+    }
+
     /** Tests: every output, in order (T24 compares the runner with the model). */
     internal var onOutput: (PersistOutput<K, P>) -> Unit = {}
 

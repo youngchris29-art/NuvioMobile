@@ -1,6 +1,10 @@
 package com.nuvio.app.features.watchprogress
 
 import com.nuvio.app.features.player.PlayerPlaybackSnapshot
+import com.nuvio.app.features.watchstate.OwnerFixture
+import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.rules.PersistDropReason
+import com.nuvio.app.features.watchstate.rules.PersistRequest
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -76,6 +80,62 @@ class WatchProgressRepositoryPersistTest {
             WatchProgressRepository.persistQueue = original
         }
     }
+
+    /**
+     * T11 barrier counterpart of the sign-out test above. The legacy `persistQueue` seam is replaced
+     * by the owner's persist queue in barrier mode, so this drives the owner's clear step instead:
+     * it drops the outgoing account's pending persist, waits for the write in flight, and closes the
+     * queue, so nothing of that account lands after the wipe erases the file.
+     */
+    @Test
+    fun `barrier - sign-out drops a persist launched before the wipe`() = runTest {
+        val watcher = PersistWatcher()
+        val ref = OwnerFixture.enter(entries = listOf(entry("tt-seed")))
+        watcher.attach()
+        try {
+            WatchProgressRepository.upsertPlaybackProgress(
+                session = WatchProgressPlaybackSession(
+                    profileId = 1,
+                    contentType = "movie",
+                    parentMetaId = "tt-outgoing",
+                    parentMetaType = "movie",
+                    videoId = "tt-outgoing",
+                    title = "Title tt-outgoing",
+                    poster = "https://example.com/tt-outgoing/poster.jpg",
+                    background = "https://example.com/tt-outgoing/background.jpg",
+                ),
+                snapshot = PlayerPlaybackSnapshot(isLoading = false, isPlaying = true, durationMs = 1_200_000L, positionMs = 60_000L),
+                syncRemote = false,
+            )
+
+            // Sign-out: the owner's clear step (queue closed, in-flight write awaited), then the wipe's erase.
+            WatchProgressRepository.clearLocalState()
+            assertTrue(WatchProgressRepository.ownedPersistQueue.accountsWithWork().isEmpty())
+            WatchProgressStorage.removeKey(watchProgressPayloadKey(1))
+
+            // A persist of the outgoing account that arrives after the clear is dropped as closed.
+            WatchProgressRepository.ownedPersistQueue.enqueue(
+                PersistRequest(
+                    key = 1,
+                    account = ref.account,
+                    seq = WatchStateOwner.loadStateForTest().seq,
+                    payload = StoredWatchProgressPayload(entries = listOf(entry("tt-outgoing")), owner = ref.toStoredStamp()),
+                ),
+            )
+            assertEquals(PersistDropReason.Closed, awaitReceive(watcher.dropped))
+            assertTrue(WatchProgressRepository.ownedPersistQueue.accountsWithWork().isEmpty())
+            assertNull(readStoredFile(1), "nothing of the outgoing account is written back after the erase")
+        } finally {
+            watcher.detach()
+            OwnerFixture.exit()
+        }
+    }
+
+    // T11 opt-outs (barrier mode removes these paths by design):
+    //  - `a profile load prefers the in-flight snapshot over the stored file` exercises the legacy
+    //    `persistQueue` seam and `loadFromDisk`, which barrier mode refuses (the owner's load step reads the file).
+    //  - `a cross-profile upsert keeps the in-flight persist ...` is the cross-profile file branch (G2, spec 2.7),
+    //    dropped and logged in barrier mode; the drop is asserted in WatchProgressBarrierSweepTest.
 
     @Test
     fun `a cross-profile upsert keeps the in-flight persist of the outgoing profile and its own entry`() = runTest {
