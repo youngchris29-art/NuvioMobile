@@ -681,7 +681,7 @@ object WatchProgressRepository {
                         // changes matter here even though they must not touch `uiState` — most
                         // importantly a profile switch, which clears the outgoing profile's
                         // snapshot only after loadFromDisk() has already published.
-                        publishFollowedShows()
+                        publishFollowedShowsFromCollector()
                     }
                 }
             }
@@ -691,7 +691,7 @@ object WatchProgressRepository {
         // not necessarily emit through any provider's `changes`.
         syncScope.launch {
             TrackingProviderRegistry.connectedProviderIds.collectLatest {
-                publishFollowedShows()
+                publishFollowedShowsFromCollector()
             }
         }
 
@@ -2118,6 +2118,19 @@ object WatchProgressRepository {
                 )
             }.onFailure { e ->
                 log.e(e) { "Failed to push watch progress scrobble" }
+                if (IdentityGate.barrierMode) {
+                    // The rollback and the retry read and write the loaded profile's rows: bound to the push's load, a switch drops them.
+                    val seq = operationGeneration ?: return@onFailure
+                    WatchStateOwner.section(Binding.Load(seq), "scrobbleRollback") {
+                        remoteWriteDeduplicator.clearEntry(profileId = profileId, progressKey = entry.resolvedProgressKey())
+                    }
+                    if (isRetry) return@onFailure
+                    delay(WATCH_PROGRESS_REMOTE_WRITE_DEDUP_WINDOW_MS)
+                    WatchStateOwner.section(Binding.Load(seq), "scrobbleRetry") {
+                        latestScrobbleForRetry(profileId = profileId, failedEntry = entry)?.let { pushScrobbleToServer(it, profileId, isRetry = true) }
+                    }
+                    return@onFailure
+                }
                 // The deduplicator recorded this entry at send time; a failed push must not keep
                 // suppressing identical rewrites (a terminal flush may already have been absorbed
                 // inside the window — see RemoteProgressWriteDeduplicator). Roll the key back and
@@ -2160,6 +2173,8 @@ object WatchProgressRepository {
     }
 
     private fun publish() {
+        // _uiState and followedShows are copies of the loaded profile's rows: in barrier mode only an owner section publishes them.
+        OwnerGuard.check("publish")
         val entries = currentEntries()
         val sortedEntries = entries.sortedByDescending { it.lastUpdatedEpochMs }
         val providerSnapshot = activeProgressProvider()?.let(::providerSnapshot)
@@ -2506,6 +2521,7 @@ object WatchProgressRepository {
         metadataEnrichmentBackoff.clear()
         // Keyed by slot, not account: the next account's slot must not inherit this one's recent sends.
         remoteWriteDeduplicator.clear()
+        _followedShows.value = emptyList()
         synchronized(barrierPullsLock) { barrierPulls.clear() }
         lastSuccessfulPushEpochMs = 0L
         deltaCursorEventId = 0L
@@ -2594,7 +2610,13 @@ object WatchProgressRepository {
      * the second call this flow would keep serving the previous profile's titles to the Upcoming
      * row. `uiState` and metadata resolution stay correctly active-only.
      */
+    /** Codex round 2 #2: barrier mode recomputes in a section bound to the current load, so a copy of one load's rows cannot publish after the next installs. */
+    private fun publishFollowedShowsFromCollector() {
+        if (IdentityGate.barrierMode) WatchStateOwner.sectionCurrent("followedShows") { publishFollowedShows() } else publishFollowedShows()
+    }
+
     private fun publishFollowedShows() {
+        OwnerGuard.check("followedShows")
         _followedShows.value = unionFollowedShowEntries(
             nuvioEntries = localEntriesSnapshot(),
             // CONNECTED providers only. Disconnecting Trakt clears its credentials but not
