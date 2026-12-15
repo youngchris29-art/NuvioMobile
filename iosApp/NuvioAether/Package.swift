@@ -19,9 +19,11 @@ let package = Package(
     dependencies: [
         // Pinned: Aether ships minors almost daily, and a bump is its own task with the fixture matrix
         // rerun (plan section 11).
+        // Fork pin (2026-12-15): 7.71.2 plus four availability guards raised to tvOS 27.2 for the tvOS 27.3 SDK
+        // (MetalFX). Drop the fork when the engine is bumped past 7.83.0. LGPL v3: the modified source stays public.
         .package(
-            url: "https://github.com/superuser404notfound/AetherEngine",
-            exact: "7.71.2",
+            url: "https://github.com/youngchris29-art/AetherEngine",
+            revision: "276200a96a21c1f44b8272afd9205cbc31695156",
             traits: ["TrueHDObjectAudio", "DTSXObjectAudio", "DualLayerDolbyVision"]
         ),
     ],
