@@ -239,6 +239,9 @@ final class PlayerTopPanelModel: ObservableObject {
     /// The profile's subtitle style as last published by `PlayerSettingsRepository`; nil before the
     /// first value. Never written by the view: a press writes the repository and this follows.
     @Published private(set) var subtitleStyle: SubtitleStyleState?
+    /// Aether with Settings › Player › "Use Apple TV caption style" on: the Apple TV's caption style draws
+    /// the text subtitles, so the Style view says so and its rows are off. Set by the Aether controller only.
+    @Published var styleSetByAppleTV = false
     /// A Style view press (wired by the engine adapter to `SubtitleStyleEdits.apply`).
     var onStyleEdit: ((SubtitleStyleEdit) -> Void)?
     private var styleWatcher: FlowWatcher?

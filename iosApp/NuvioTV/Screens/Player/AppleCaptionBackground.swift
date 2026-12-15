@@ -28,9 +28,10 @@ enum AppleCaptionBackgroundRule {
     }
 }
 
-/// S5-fix F2: the only MediaAccessibility caller. Synchronous, the user domain. Read by
+/// S5-fix F2: the Apple player's MediaAccessibility caller. Synchronous, the user domain. Read by
 /// `NativeSubtitleStyleSheet.make` before the sheet is built and by the sheet when the app becomes
-/// active again; never by mpv or Aether.
+/// active again; never by mpv or Aether. (Aether reads the whole caption style through
+/// `SystemCaptionStyle`, only while Settings › Player › "Use Apple TV caption style" is on.)
 enum AppleCaptionAppearanceReader {
     #if DEBUG
     /// `-debug.captionBackgroundUsesContent YES`: the read reports `useContentIfAvailable` (the `.app`

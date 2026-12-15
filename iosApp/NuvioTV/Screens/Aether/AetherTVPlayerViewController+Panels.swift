@@ -150,6 +150,7 @@ extension AetherTVPlayerViewController {
 
     func settingsChangedPanels(_ settings: PlayerSettingsUiState) {
         subtitleOverlay?.setStyle(settings.subtitleStyle)
+        refreshSystemCaptionStyle()
     }
 
     /// Spec S5 3.1: installs the sample-line subscription once the screen's panel model is attached
@@ -166,6 +167,7 @@ extension AetherTVPlayerViewController {
     /// (`AetherSampleLineRule.requested`), computed from the same inputs the Menu path reads.
     private func subscribeSampleLine(_ model: PlayerTopPanelModel) {
         guard panel.sampleLine == nil, !teardownDone, let overlay = subtitleOverlay else { return }
+        model.styleSetByAppleTV = overlay.styleInput.system != nil
         let transport = state.transport
         panel.sampleLine = Publishers.CombineLatest4(
             Publishers.CombineLatest(transport.$openPopover, transport.$openInfoPill),

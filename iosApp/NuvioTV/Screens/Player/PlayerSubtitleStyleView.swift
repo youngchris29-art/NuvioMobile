@@ -41,14 +41,26 @@ enum PlayerSubtitleStyleRules {
 
     /// Whether the control `focus` is enabled: its row's flag (`enabled(_:_:)`), Back always; and
     /// Background − / + never while the Apple TV's caption style decides the background
-    /// (`backgroundOutcome == .system`, S5-fix F2; nil on mpv and Aether). Every control in the view
-    /// takes its `.disabled` from here, so the tests below cover what is drawn.
+    /// (`backgroundOutcome == .system`, S5-fix F2; nil on mpv and Aether). On Aether with "Use Apple TV
+    /// caption style" on (`styleSetByAppleTV`) no row is enabled: the Apple TV's style draws the text, so
+    /// a press would change nothing on screen. Every control in the view takes its `.disabled` from here,
+    /// so the tests below cover what is drawn.
     static func controlEnabled(_ focus: Focus, _ capability: SubtitleStyleCapability,
-                               backgroundOutcome: AppleCaptionBackgroundRule.Outcome?) -> Bool {
+                               backgroundOutcome: AppleCaptionBackgroundRule.Outcome?,
+                               styleSetByAppleTV: Bool = false) -> Bool {
         guard let row = row(for: focus) else { return true }
+        if styleSetByAppleTV { return false }
         if row == .background, backgroundOutcome == .system { return false }
         return enabled(row, capability)
     }
+
+    /// The status line while "Use Apple TV caption style" is on (Aether): where the style comes from.
+    static var setByAppleTVStatus: String {
+        String(localized: "These subtitles use the Apple TV caption style. To style them here, turn it off in Settings › Player.")
+    }
+
+    /// The Subtitle Style row's summary while "Use Apple TV caption style" is on.
+    static var setByAppleTVSummary: String { String(localized: "Apple TV caption style") }
 
     /// S5-fix F2: the label in the Background value slot while the system caption style decides the
     /// background (one line, in the slot the percentage uses).
@@ -86,8 +98,11 @@ enum PlayerSubtitleStyleRules {
     }
 
     /// The header's status line for the capability. `codec` names the picture format in the picture
-    /// line (PGS, VobSub, DVB); a codec the badge table does not know is shown as given.
-    static func status(_ capability: SubtitleStyleCapability, codec: String) -> String {
+    /// line (PGS, VobSub, DVB); a codec the badge table does not know is shown as given. With
+    /// `styleSetByAppleTV` every line but the picture one says the Apple TV's style is in charge (a
+    /// picture subtitle is drawn as authored either way).
+    static func status(_ capability: SubtitleStyleCapability, codec: String, styleSetByAppleTV: Bool = false) -> String {
+        if styleSetByAppleTV, capability.status != .picture { return setByAppleTVStatus }
         switch capability.status {
         case .showsNow:
             return String(localized: "Changes show now and are saved to this profile.")
@@ -116,14 +131,16 @@ enum PlayerSubtitleStyleRules {
     }
 
     /// Where the focus opens: Size "+" when Size is enabled, else the header's Back target (a picture
-    /// track, where every control is disabled and cannot take focus).
-    static func defaultFocus(_ capability: SubtitleStyleCapability) -> Focus {
-        capability.sizeEnabled ? .sizePlus : .back
+    /// track or the Apple TV caption style, where every control is disabled and cannot take focus).
+    static func defaultFocus(_ capability: SubtitleStyleCapability, styleSetByAppleTV: Bool = false) -> Focus {
+        capability.sizeEnabled && !styleSetByAppleTV ? .sizePlus : .back
     }
 
     /// The Subtitle Style row's one-line summary: "100% · White · Background Off". The colour part is
-    /// left out for a stored colour none of the swatches is.
-    static func summary(_ style: SubtitleStyleState) -> String {
+    /// left out for a stored colour none of the swatches is. "Apple TV caption style" while that style
+    /// is in charge.
+    static func summary(_ style: SubtitleStyleState, styleSetByAppleTV: Bool = false) -> String {
+        if styleSetByAppleTV { return setByAppleTVSummary }
         let size = SubtitleStyleLabels.percent(Int(SubtitleSizeScale.shared.shownPercent(sp: style.fontSizeSp)))
         let background = String(localized: "Background \(SubtitleStyleLabels.background(argb: style.backgroundColor))")
         let parts = [size, SubtitleTextColorSwatch.matching(style.textColor)?.name, background].compactMap { $0 }
@@ -145,7 +162,8 @@ enum PlayerSubtitleStyleRules {
 struct PlayerSubtitleStyleView: View {
     @ObservedObject var model: PlayerTopPanelModel
     /// S5-fix F2: who decides the caption background, read by the Apple player's sheet before it was
-    /// built (its own state); nil from the mpv and Aether popover, which never read MediaAccessibility.
+    /// built (its own state); nil from the mpv and Aether popover. (Aether's whole-style switch is
+    /// `model.styleSetByAppleTV` instead.)
     let backgroundOutcome: AppleCaptionBackgroundRule.Outcome?
     @FocusState private var focus: PlayerSubtitleStyleRules.Focus?
     /// The delayed default focus (one step); ends on the user's first move or when the view closes.
@@ -194,12 +212,12 @@ struct PlayerSubtitleStyleView: View {
         #if DEBUG
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { probe?.styleView = $0 }
         #endif
-        .defaultFocus($focus, PlayerSubtitleStyleRules.defaultFocus(capability))
+        .defaultFocus($focus, PlayerSubtitleStyleRules.defaultFocus(capability, styleSetByAppleTV: model.styleSetByAppleTV))
         .onAppear {
             // The row that opened this view leaves the tree in the same pass; park the focus on the
             // default control once SwiftUI has drawn it (the Sync Line list's pattern), unless the
             // user has already moved inside the view.
-            let target = PlayerSubtitleStyleRules.defaultFocus(capability)
+            let target = PlayerSubtitleStyleRules.defaultFocus(capability, styleSetByAppleTV: model.styleSetByAppleTV)
             landing.start { session in
                 guard await session.wait(PlayerSubtitleStyleRules.delayedDefaultSec),
                       model.subtitlesSubview?.kind == .style, session.mayAct()
@@ -231,12 +249,13 @@ struct PlayerSubtitleStyleView: View {
                     Text(PlayerSubtitleStyleRules.backLabel(engine: model.styleEngine)).font(Theme.Font.meta).lineLimit(1).fixedSize()
                 }
                 .focused($focus, equals: .back)
-                .playerOverlayDefaultFocus(PlayerSubtitleStyleRules.defaultFocus(capability) == .back)
+                .playerOverlayDefaultFocus(PlayerSubtitleStyleRules.defaultFocus(capability, styleSetByAppleTV: model.styleSetByAppleTV) == .back)
                 .accessibilityIdentifier("player.panel.style.back")
                 PlayerPanelSectionCaption(text: String(localized: "Style"))
                     .padding(.bottom, 0)
             }
-            Text(PlayerSubtitleStyleRules.status(capability, codec: model.selectedSubtitleCodec))
+            Text(PlayerSubtitleStyleRules.status(capability, codec: model.selectedSubtitleCodec,
+                                                 styleSetByAppleTV: model.styleSetByAppleTV))
                 .font(Theme.Font.meta)
                 .foregroundStyle(Theme.Palette.textSecondary)
                 .lineLimit(2)
@@ -280,7 +299,8 @@ struct PlayerSubtitleStyleView: View {
                     }
                     .buttonStyle(.borderless)
                     .disabled(!PlayerSubtitleStyleRules.controlEnabled(.color(index), capability,
-                                                                       backgroundOutcome: backgroundOutcome))
+                                                                       backgroundOutcome: backgroundOutcome,
+                                                                       styleSetByAppleTV: model.styleSetByAppleTV))
                     .focused($focus, equals: .color(index))
                     .accessibilityLabel(Text(swatch.name))
                     .accessibilityAddTraits(selected ? .isSelected : [])
@@ -299,7 +319,9 @@ struct PlayerSubtitleStyleView: View {
                 }
                 Text(String(localized: "Outline"))
                     .font(Theme.Font.body)
-                    .foregroundStyle(PlayerSubtitleStyleRules.enabled(.outline, capability)
+                    .foregroundStyle(PlayerSubtitleStyleRules.controlEnabled(.outline, capability,
+                                                                             backgroundOutcome: backgroundOutcome,
+                                                                             styleSetByAppleTV: model.styleSetByAppleTV)
                                      ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
                     .lineLimit(1)
                     .accessibilityHidden(true)
@@ -317,7 +339,8 @@ struct PlayerSubtitleStyleView: View {
             Button { model.styleEdit(PlayerSubtitleStyleRules.resetEdit(backgroundOutcome: backgroundOutcome)) } label: {
                 Text(String(localized: "Reset to Default")).font(Theme.Font.meta).lineLimit(1).fixedSize()
             }
-            .disabled(!PlayerSubtitleStyleRules.controlEnabled(.reset, capability, backgroundOutcome: backgroundOutcome))
+            .disabled(!PlayerSubtitleStyleRules.controlEnabled(.reset, capability, backgroundOutcome: backgroundOutcome,
+                                                               styleSetByAppleTV: model.styleSetByAppleTV))
             .focused($focus, equals: .reset)
             .accessibilityIdentifier("player.panel.style.reset")
         }
@@ -346,8 +369,10 @@ struct PlayerSubtitleStyleView: View {
                          minus: PlayerSubtitleStyleRules.Focus, plus: PlayerSubtitleStyleRules.Focus, id: String,
                          fixedLabel: Bool = false,
                          onMinus: @escaping () -> Void, onPlus: @escaping () -> Void) -> some View {
-        let minusEnabled = PlayerSubtitleStyleRules.controlEnabled(minus, capability, backgroundOutcome: backgroundOutcome)
-        let plusEnabled = PlayerSubtitleStyleRules.controlEnabled(plus, capability, backgroundOutcome: backgroundOutcome)
+        let minusEnabled = PlayerSubtitleStyleRules.controlEnabled(minus, capability, backgroundOutcome: backgroundOutcome,
+                                                                   styleSetByAppleTV: model.styleSetByAppleTV)
+        let plusEnabled = PlayerSubtitleStyleRules.controlEnabled(plus, capability, backgroundOutcome: backgroundOutcome,
+                                                                  styleSetByAppleTV: model.styleSetByAppleTV)
         return HStack(spacing: Theme.Spacing.xs) {
             Button(action: onMinus) { Text(verbatim: "\u{2212}").font(Theme.Font.meta).lineLimit(1).frame(minWidth: 30) }
                 .disabled(!minusEnabled)
@@ -372,7 +397,7 @@ struct PlayerSubtitleStyleView: View {
             Button(action: onPlus) { Text(verbatim: "+").font(Theme.Font.meta).lineLimit(1).frame(minWidth: 30) }
                 .disabled(!plusEnabled)
                 .focused($focus, equals: plus)
-                .playerOverlayDefaultFocus(PlayerSubtitleStyleRules.defaultFocus(capability) == plus)
+                .playerOverlayDefaultFocus(PlayerSubtitleStyleRules.defaultFocus(capability, styleSetByAppleTV: model.styleSetByAppleTV) == plus)
                 .accessibilityLabel(Text(String(localized: "Increase \(title)")))
                 .accessibilityValue(Text(value))
                 .accessibilityIdentifier("player.panel.style.\(id).plus")
@@ -411,7 +436,8 @@ struct PlayerSubtitleStyleView: View {
         Button(action: action) {
             Text(PlayerSubtitleStyleRules.onOff(on)).font(Theme.Font.meta).lineLimit(1).frame(minWidth: 90)
         }
-        .disabled(!PlayerSubtitleStyleRules.controlEnabled(focusValue, capability, backgroundOutcome: backgroundOutcome))
+        .disabled(!PlayerSubtitleStyleRules.controlEnabled(focusValue, capability, backgroundOutcome: backgroundOutcome,
+                                                           styleSetByAppleTV: model.styleSetByAppleTV))
         .focused($focus, equals: focusValue)
         .accessibilityLabel(Text(title))
         .accessibilityValue(Text(PlayerSubtitleStyleRules.onOff(on)))

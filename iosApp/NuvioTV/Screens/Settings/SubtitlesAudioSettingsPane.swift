@@ -14,6 +14,14 @@ struct SubtitlesAudioSettingsPane: View {
     var body: some View {
         SettingsSection(String(localized: "Subtitles"),
                         footer: String(localized: "Changes apply right away, also while a video plays.")) {
+            if model.aetherEngine && model.aetherSystemCaptionStyle {
+                // Settings › Player › "Use Apple TV caption style": Aether's text subtitles ignore the rows
+                // below (`AetherSubtitleStyle.Input.system`); every other player still follows them.
+                Text("Use Apple TV caption style is on in Settings › Player, so Aether's text subtitles take their look from tvOS Settings › Accessibility › Subtitles and Captioning. The rows below still style the other players.")
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(Theme.Palette.textSecondary)
+                    .frame(maxWidth: 1100, alignment: .leading)
+            }
             if let style = model.subtitleStyle {
                 SubtitleAppearanceControls(
                     style: style,

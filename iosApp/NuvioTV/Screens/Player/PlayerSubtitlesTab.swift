@@ -170,7 +170,7 @@ struct PlayerSubtitlesTab: View {
                         .font(Theme.Font.body)
                         .lineLimit(1)
                     if let style = model.subtitleStyle {
-                        Text(PlayerSubtitleStyleRules.summary(style))
+                        Text(PlayerSubtitleStyleRules.summary(style, styleSetByAppleTV: model.styleSetByAppleTV))
                             .font(Theme.Font.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
