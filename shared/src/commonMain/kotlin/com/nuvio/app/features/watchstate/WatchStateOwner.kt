@@ -1,0 +1,506 @@
+package com.nuvio.app.features.watchstate
+
+import co.touchlab.kermit.Logger
+import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
+import com.nuvio.app.core.identity.CommitKind
+import com.nuvio.app.core.identity.CommitResult
+import com.nuvio.app.core.identity.IdentityBarrier
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.core.identity.IdentityPhase
+import com.nuvio.app.core.identity.IdentityRuntime
+import com.nuvio.app.core.identity.IdentityToken
+import com.nuvio.app.core.identity.RejectReason
+import com.nuvio.app.core.identity.SelectOrigin
+import com.nuvio.app.core.identity.SelectRequest
+import com.nuvio.app.features.profiles.DisplayedProfile
+import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.profiles.ProfileState
+import com.nuvio.app.features.watchprogress.WatchProgressUiState
+import com.nuvio.app.features.watchstate.rules.AdmissionChange
+import com.nuvio.app.features.watchstate.rules.AdmissionReason
+import com.nuvio.app.features.watchstate.rules.AdmissionVerdict
+import com.nuvio.app.features.watchstate.rules.AdmissionView
+import com.nuvio.app.features.watchstate.rules.ApplyContext
+import com.nuvio.app.features.watchstate.rules.FileFound
+import com.nuvio.app.features.watchstate.rules.InstallView
+import com.nuvio.app.features.watchstate.rules.ListChange
+import com.nuvio.app.features.watchstate.rules.ListChangeDecision
+import com.nuvio.app.features.watchstate.rules.LoadDecision
+import com.nuvio.app.features.watchstate.rules.LoadOutcome
+import com.nuvio.app.features.watchstate.rules.LoadReservation
+import com.nuvio.app.features.watchstate.rules.OwnerAdmission
+import com.nuvio.app.features.watchstate.rules.Reservation
+import com.nuvio.app.features.watchstate.rules.ReservationOutcome
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlin.concurrent.Volatile
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
+
+/*
+ * Ownership spec (docs/batch-open-reports-spec-ownership.md, revision 7), O1a: the one owner of the
+ * progress store. In barrier mode (tvOS) every change to the owned state happens in an owner
+ * section (commit lock, admitted by OwnerAdmission in the same section), or in the load or clear
+ * step's install section (2.1). Network work never runs inside a section; a pull applies in a
+ * second section bound to the load it was read for (2.6). composeApp never sets barrier mode: every
+ * entry runs its block at once, unlocked (OW16).
+ *
+ * Lock order (2.11): apply → commit → (outbox, O1c) → TPR.publishLock → persist-queue locks →
+ * store-internal locks. Nothing under the commit lock waits.
+ */
+
+/** The outcome of an owner section (2.4, 2.7). */
+sealed interface SectionResult<out T> {
+    data class Done<T>(val value: T) : SectionResult<T>
+
+    /** OwnerAdmission deferred it (a deferrable final; O1a has none). */
+    data class Deferred(val reason: AdmissionReason) : SectionResult<Nothing>
+
+    /** OwnerAdmission refused it (another profile, a stale load, nothing loaded). */
+    data class Refused(val reason: AdmissionReason) : SectionResult<Nothing>
+
+    /** CommitDecision refused it: a transition is applying, a window is open, recovery holds. */
+    data class PhaseRejected(val reason: RejectReason) : SectionResult<Nothing>
+}
+
+object WatchStateOwner {
+    private val log = Logger.withTag("WatchState")
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + uncaughtCoroutineLogger("WatchStateOwner"))
+
+    // ---- Owned state: read and written only under the commit lock in barrier mode (2.2).
+    private var load: LoadState = LoadState.Unloaded(0)
+    private var lastPulledSeq: Long = -1
+    private var sourceGeneration: Long = 0
+    private var reloadRequestedFor: Pair<Int, Incarnation?>? = null
+
+    private val _view = MutableStateFlow(WatchView.empty(seq = 0, baseMode = true))
+
+    /** The one publication of rows (2.15); screens read it only through [WatchView.progressRows]. */
+    val view: StateFlow<WatchView> = _view.asStateFlow()
+
+    private val _installedSeq = MutableStateFlow(0L)
+
+    /** The seq of the last installed load (0 before the first): the source coordinator's trigger (W-12, 2.6). */
+    val installedSeq: StateFlow<Long> = _installedSeq.asStateFlow()
+
+    // ---- Wiring (set by the tvOS installer; tests replace them).
+    internal var progressStore: OwnedProgressStore? = null
+    internal var profileState: () -> ProfileState = { ProfileRepository.state.value }
+    internal var launchReload: (SelectRequest) -> Unit = { request -> scope.launch { IdentityBarrier.selectProfile(request) } }
+
+    /** Run by the apply-start hook under the commit lock (TPR's request-id bump, 2.6.2); nonblocking. */
+    internal var applyStartTargets: List<() -> Unit> = emptyList()
+
+    @OptIn(ExperimentalTime::class)
+    internal var nowEpochMs: () -> Long = { Clock.System.now().toEpochMilliseconds() }
+
+    @Volatile
+    private var owedPullRunner: (suspend (Long) -> Unit)? = null
+    private val owedPullLock = SynchronizedObject()
+    private var owedPullJob: Pair<Long, Job>? = null
+    private var driverJob: Job? = null
+
+    /** Tests: runs inside the load step between the read and the install section (T16, T26). */
+    internal var beforeInstallForTest: () -> Unit = {}
+
+    /**
+     * tvOS, once, where the barrier router is installed: registers the apply-start hook and the
+     * list-publication hook, and starts the owed-pull driver (2.6). [owedPull] runs one pull bound
+     * to the given load seq.
+     */
+    internal fun install(store: OwnedProgressStore, owedPull: suspend (Long) -> Unit) {
+        progressStore = store
+        owedPullRunner = owedPull
+        IdentityRuntime.applyStartHooks = IdentityRuntime.applyStartHooks + ::onApplyStartLocked
+        IdentityLocks.withCommit { _view.value = WatchView.empty(load.seq, baseMode = false) }
+        driverJob?.cancel()
+        driverJob = scope.launch {
+            IdentityGate.state.collect { state -> if (state.phase is IdentityPhase.Open) runOwedPullIfNeeded() }
+        }
+    }
+
+    // ===================================================================================== sections
+
+    /**
+     * One owner section (2.4): CommitDecision, then OwnerAdmission on [binding], its state change,
+     * and [block] on Admit, all under one commit lock hold. Base mode: [block] at once, unlocked.
+     */
+    fun <T> section(
+        binding: Binding,
+        site: String,
+        deferrable: Boolean = false,
+        kind: CommitKind = CommitKind.LocalWrite,
+        block: (OwnerTxn) -> T,
+    ): SectionResult<T> {
+        if (!IdentityGate.barrierMode) return baseSection(block)
+        val result = IdentityGate.ownerSection(kind, site) { token -> admitLocked(binding, deferrable, token, site, block) }
+        return when (result) {
+            is CommitResult.Committed -> result.value
+            is CommitResult.Rejected -> SectionResult.PhaseRejected(result.reason)
+        }.also { if (it !is SectionResult.Done) log.i { "[WatchState] section $site: $it" } }
+    }
+
+    private fun <T> baseSection(block: (OwnerTxn) -> T): SectionResult<T> {
+        val txn = OwnerTxn(null, 0)
+        val value = IdentityLocks.inOwnerSection { block(txn) }
+        txn.runBaseQueue()
+        return SectionResult.Done(value)
+    }
+
+    private fun <T> admitLocked(
+        binding: Binding,
+        deferrable: Boolean,
+        token: IdentityToken,
+        site: String,
+        block: (OwnerTxn) -> T,
+    ): SectionResult<T> {
+        val active = profileState().activeProfile?.let { ListedRow.of(token.scope.account, it) }
+        val outcome = OwnerAdmission.decide(binding, deferrable, load, AdmissionView(token.scope, active))
+        when (outcome.change) {
+            AdmissionChange.None -> Unit
+            AdmissionChange.MarkReplaced -> markReplacedLocked("admission $site")
+            AdmissionChange.RequestReload -> requestReloadLocked(token.scope.slot, "settled elsewhere ($site)")
+        }
+        return when (val verdict = outcome.verdict) {
+            AdmissionVerdict.Admit -> {
+                val loaded = load as LoadState.Loaded
+                SectionResult.Done(block(OwnerTxn(loaded.ref, loaded.seq)))
+            }
+            is AdmissionVerdict.Defer -> SectionResult.Deferred(verdict.reason)
+            is AdmissionVerdict.Refuse -> SectionResult.Refused(verdict.reason)
+        }
+    }
+
+    /**
+     * 2.3: a read-only section; the loaded ref if its profile is current, else null. User actions
+     * and (O2) player sessions capture before their first suspension. Base mode: null.
+     */
+    fun capture(): ProfileRef? {
+        if (!IdentityGate.barrierMode) return null
+        val result = IdentityGate.ownerSection(CommitKind.LocalWrite, "capture") { token ->
+            val loaded = load as? LoadState.Loaded ?: return@ownerSection null
+            when (admitLocked(Binding.Profile(loaded.ref), deferrable = false, token, "capture") { it.ref }) {
+                is SectionResult.Done -> loaded.ref
+                else -> null
+            }
+        }
+        return (result as? CommitResult.Committed)?.value
+    }
+
+    /**
+     * A pull's ticket section (2.6 Pulls step 1): `Load(load.seq)` admitted, as `Start` (refused
+     * while draining, R7). Returns the seq, ref and source generation to bind the pull to.
+     */
+    fun pullTicket(site: String): LoadTicket? = when (
+        val result = section(Binding.Load(currentSeqForTicket()), site, kind = CommitKind.Start) { txn ->
+            LoadTicket(txn.seq, txn.ref, sourceGeneration)
+        }
+    ) {
+        is SectionResult.Done -> result.value
+        else -> null
+    }
+
+    /** The seq a ticket binds to: the loaded seq (read once; the ticket section re-decides on it). */
+    private fun currentSeqForTicket(): Long =
+        if (!IdentityGate.barrierMode) 0 else IdentityLocks.withCommit { load.seq }
+
+    // ======================================================= state the store's sections read/write
+
+    /** Inside a section: the source generation (2.2; bumped by every activation and install). */
+    fun sourceGenerationLocked(): Long = sourceGeneration
+
+    /** Inside a section: a source activation (W-12) bumps the generation, so earlier pull tickets drop. */
+    fun bumpSourceGenerationLocked(site: String) {
+        OwnerGuard.check(site)
+        sourceGeneration += 1
+    }
+
+    /** Inside a pull's apply section (2.6 step 3): the load this pull was bound to is pulled. */
+    fun markPulledLocked(txn: OwnerTxn) {
+        OwnerGuard.check("markPulled")
+        if (IdentityGate.barrierMode) lastPulledSeq = txn.seq
+    }
+
+    /** Whether the current load still owes its pull (tests and the driver). */
+    fun isPullOwed(): Boolean = IdentityLocks.withCommit { load is LoadState.Loaded && lastPulledSeq != load.seq }
+
+    /**
+     * Inside a section (or base mode, from the store's publish): the progress rows changed. Barrier
+     * mode: published under the section's ref and seq (2.15). Base mode: the view mirrors with a null ref.
+     */
+    fun publishProgress(txn: OwnerTxn?, progress: WatchProgressUiState) {
+        if (!IdentityGate.barrierMode) {
+            _view.value = WatchView(null, 0, progress, baseMode = true)
+            return
+        }
+        OwnerGuard.check("publishProgress")
+        val t = txn ?: (load as? LoadState.Loaded)?.let { OwnerTxn(it.ref, it.seq) }
+        if (t?.ref == null) return
+        _view.value = WatchView(t.ref, t.seq, progress, baseMode = false)
+    }
+
+    /**
+     * A display read through the accessor (2.15): [read] runs under the commit lock only when the
+     * published view names [displayed]; otherwise [empty]. Base mode: [read] at once.
+     */
+    fun <T> readFor(displayed: DisplayedProfile?, empty: T, read: () -> T): T {
+        if (!IdentityGate.barrierMode) return read()
+        return IdentityLocks.withCommit { if (_view.value.shows(displayed)) read() else empty }
+    }
+
+    /** The profile the active screens display: the active row of one value of the profile state. */
+    fun displayedActive(state: ProfileState = profileState()): DisplayedProfile? =
+        state.activeProfile?.let { state.displayedRow(it.profileIndex) }
+
+    // ====================================================================================== load step
+
+    /**
+     * 2.6 load step, from the fan-out's `watchProgress` step: under the apply lock, phase Applying
+     * (a profile apply) or Closed (an account window). Reserve, read, stage, install; an exception in
+     * the read or stage installs `Unloaded(seq + 1)` and is rethrown (the step is must-succeed).
+     */
+    fun load() {
+        val store = progressStore ?: error("[WatchState] load before install")
+        val reservation = IdentityLocks.withCommit { IdentityLocks.inOwnerSection { reserveLocked(store) } } ?: return
+        val ref = reservation.ref
+        var installed = false
+        try {
+            store.sweepQuarantine(nowEpochMs())
+            val read = store.readSlot(ref.slot)
+            val outcome = LoadDecision.decide(read.found, ref)
+            if (outcome == LoadOutcome.Quarantine) {
+                val stamp = (read.found as FileFound.Stamped).stamp
+                log.i { "[WatchState] quarantine slot=${ref.slot} stamp=${stamp.account.logName()}/${stamp.incarnation} for $ref" }
+                store.quarantine(ref.slot, stamp)
+            }
+            if (outcome == LoadOutcome.Adopt) log.i { "[WatchState] adopt unstamped file slot=${ref.slot} for $ref" }
+            val staged = store.stage(ref, read, outcome)
+            beforeInstallForTest()
+            IdentityLocks.withCommit { IdentityLocks.inOwnerSection { installLocked(store, reservation, staged) } }
+            installed = true
+        } finally {
+            if (!installed) {
+                IdentityLocks.withCommit {
+                    IdentityLocks.inOwnerSection { if (load.seq < reservation.seq) setNotLoadedLocked(store, LoadState.Unloaded(reservation.seq)) }
+                }
+            }
+        }
+    }
+
+    private fun reserveLocked(store: OwnedProgressStore): Reservation? {
+        val phase = IdentityRuntime.snapshot().phase
+        if (IdentityLocks.applyDepth == 0 || (phase !is IdentityPhase.Applying && phase !is IdentityPhase.Closed)) {
+            val message = "[WatchState] load outside an apply (phase=$phase applyDepth=${IdentityLocks.applyDepth})"
+            log.e { message }
+            if (IdentityLocks.strictLockOrder) error(message)
+            return null
+        }
+        val snapshot = IdentityRuntime.snapshot()
+        val context = ApplyContext(phase, snapshot.latestAccount, IdentityRuntime.authSerial(), IdentityRuntime.activeSlot())
+        val seq = load.seq + 1
+        val row = profileState().profiles.firstOrNull { it.profileIndex == context.slot }
+        if (row == null) {
+            log.i { "[WatchState] load: slot ${context.slot} not listed, nothing loaded" }
+            setNotLoadedLocked(store, LoadState.Unloaded(seq))
+            return null
+        }
+        val ref = ProfileRef.of(context.account, row)
+        if (ref == null) {
+            // 2.10, AM: a signed-in row with no server id never loads.
+            log.i { "[WatchState] load: slot ${context.slot} has no server id, held" }
+            setNotLoadedLocked(store, LoadState.Held(context.account, context.slot, seq))
+            return null
+        }
+        return Reservation(context, ref, seq)
+    }
+
+    private fun installLocked(store: OwnedProgressStore, reservation: Reservation, staged: StagedLoad) {
+        val snapshot = IdentityRuntime.snapshot()
+        val slot = reservation.context.slot
+        val row = profileState().profiles.firstOrNull { it.profileIndex == slot }
+        val now = InstallView(
+            phase = snapshot.phase,
+            account = snapshot.latestAccount,
+            authSerial = IdentityRuntime.authSerial(),
+            activeSlot = IdentityRuntime.activeSlot(),
+            rowListed = row != null,
+            rowIncarnation = row?.let { Incarnation.of(reservation.context.account, it) },
+        )
+        val ref = reservation.ref
+        when (val outcome = LoadReservation.decide(reservation, now)) {
+            ReservationOutcome.Install -> {
+                val txn = OwnerTxn(ref, reservation.seq)
+                load = LoadState.Loaded(ref, reservation.seq)
+                val progress = staged.installLocked(txn)
+                sourceGeneration += 1
+                reloadRequestedFor = null
+                store.persistControl.reopen(ref.account)
+                store.persistControl.open(slot, reservation.seq)
+                _view.value = WatchView(ref, reservation.seq, progress, baseMode = false)
+                _installedSeq.value = reservation.seq
+                log.i { "[WatchState] installed $ref seq=${reservation.seq}" }
+            }
+            is ReservationOutcome.Abandon -> {
+                log.i { "[WatchState] load abandoned (${outcome.reason}) for $ref" }
+                setNotLoadedLocked(store, LoadState.Unloaded(reservation.seq))
+            }
+            ReservationOutcome.Retry -> {
+                log.i { "[WatchState] load retry: the row at slot $slot changed" }
+                setNotLoadedLocked(store, LoadState.Held(ref.account, slot, reservation.seq))
+                requestReloadLocked(slot, "row changed during the load")
+            }
+        }
+    }
+
+    /** Nothing loaded or shown: memory emptied, an empty view under no ref. */
+    private fun setNotLoadedLocked(store: OwnedProgressStore, state: LoadState) {
+        load = state
+        store.clearLocked()
+        _view.value = WatchView.empty(state.seq, baseMode = false)
+    }
+
+    // ===================================================================================== clear step
+
+    /**
+     * 2.6 clear step (the account wipe, in its window body): (1) the outbox (O1c); (2) a commit
+     * section: `Unloaded(seq + 1)`, memory cleared, an empty view; (3) every account's queue closed
+     * outside the commit lock, waiting for a write in flight; (4) the file erase follows in the wipe.
+     */
+    fun clear() {
+        val store = progressStore ?: return
+        val accounts = IdentityLocks.withCommit {
+            IdentityLocks.inOwnerSection {
+                val accounts = store.persistControl.accountsWithWork().toMutableSet()
+                when (val current = load) {
+                    is LoadState.Loaded -> accounts += current.ref.account
+                    is LoadState.Held -> accounts += current.account
+                    is LoadState.Unloaded -> Unit
+                }
+                setNotLoadedLocked(store, LoadState.Unloaded(load.seq + 1))
+                lastPulledSeq = -1
+                reloadRequestedFor = null
+                accounts
+            }
+        }
+        accounts.forEach { account ->
+            if (!store.persistControl.close(account)) log.e { "[WatchState] clear: close of ${account.logName()} did not complete" }
+        }
+    }
+
+    // ============================================================================= list publication
+
+    /**
+     * 2.10: inside every commit section that publishes the profile list. Replaced or gone: `Held`
+     * at once, so no later section writes into the old profile's memory; a replacement requests a
+     * reload after the unlock. A held slot whose row gains an id requests its reload too.
+     */
+    internal fun onListPublishedLocked() {
+        if (!IdentityGate.barrierMode || progressStore == null) return
+        val state = profileState()
+        val current = load
+        val loadAccount = when (current) {
+            is LoadState.Loaded -> current.ref.account
+            is LoadState.Held -> current.account
+            is LoadState.Unloaded -> return
+        }
+        val listAccount = state.listToken?.account
+        if (listAccount != null && listAccount != loadAccount) return // another account's list: its window loads it
+        val rows = state.profiles.map { ListedRow.of(loadAccount, it) }
+        when (ListChangeDecision.decide(current, rows)) {
+            ListChange.Replaced -> markReplacedLocked("list published")
+            ListChange.SlotGone -> {
+                val loaded = current as LoadState.Loaded
+                log.i { "[WatchState] loaded slot ${loaded.ref.slot} removed from the list: held" }
+                load = LoadState.Held(loaded.ref.account, loaded.ref.slot, loaded.seq)
+            }
+            ListChange.None -> if (current is LoadState.Held) {
+                val row = rows.firstOrNull { it.slot == current.slot }
+                if (row?.incarnation != null) requestReloadLocked(current.slot, "held slot gained an id")
+            }
+        }
+    }
+
+    private fun markReplacedLocked(why: String) {
+        val loaded = load as? LoadState.Loaded ?: return
+        log.i { "[WatchState] profile replaced ($why): ${loaded.ref} held" }
+        load = LoadState.Held(loaded.ref.account, loaded.ref.slot, loaded.seq)
+        requestReloadLocked(loaded.ref.slot, why)
+    }
+
+    /** Y: a select of [slot]'s current row, origin IncarnationChanged, launched after the outermost unlock; once per row. */
+    private fun requestReloadLocked(slot: Int, why: String) {
+        val state = profileState()
+        val displayed = state.displayedRow(slot)
+        val key = slot to displayed?.toIdentity()?.incarnation
+        if (reloadRequestedFor == key) return
+        val request = displayed?.selectRequest(SelectOrigin.IncarnationChanged)
+        if (request == null) {
+            log.i { "[WatchState] reload of slot $slot not requested ($why): no stamped row" }
+            return
+        }
+        reloadRequestedFor = key
+        log.i { "[WatchState] reload requested slot=$slot ($why)" }
+        IdentityLocks.afterCommitUnlock { launchReload(request) }
+    }
+
+    // =========================================================================== apply-start hook
+
+    /** 2.6: in the reducing section that moves the phase to Applying or Closed. Field writes only. */
+    private fun onApplyStartLocked() {
+        applyStartTargets.forEach { it() }
+    }
+
+    // ================================================================================== owed pulls
+
+    /** 2.6 Pulls step 4: one pull per load, on each return to Open and after each install. */
+    fun runOwedPullIfNeeded() {
+        val runner = owedPullRunner ?: return
+        val seq = IdentityLocks.withCommit {
+            (load as? LoadState.Loaded)?.seq?.takeIf { it != lastPulledSeq && IdentityRuntime.snapshot().phase is IdentityPhase.Open }
+        } ?: return
+        synchronized(owedPullLock) {
+            val running = owedPullJob
+            if (running != null && running.first == seq && running.second.isActive) return
+            owedPullJob = seq to scope.launch { runner(seq) }
+        }
+    }
+
+    // ======================================================================================== tests
+
+    internal fun loadStateForTest(): LoadState = IdentityLocks.withCommit { load }
+
+    internal fun resetForTest() {
+        driverJob?.cancel()
+        driverJob = null
+        synchronized(owedPullLock) {
+            owedPullJob?.second?.cancel()
+            owedPullJob = null
+        }
+        IdentityLocks.withCommit {
+            load = LoadState.Unloaded(0)
+            lastPulledSeq = -1
+            sourceGeneration = 0
+            reloadRequestedFor = null
+            _view.value = WatchView.empty(0, baseMode = true)
+            _installedSeq.value = 0
+        }
+        progressStore = null
+        owedPullRunner = null
+        profileState = { ProfileRepository.state.value }
+        launchReload = { request -> scope.launch { IdentityBarrier.selectProfile(request) } }
+        applyStartTargets = emptyList()
+        beforeInstallForTest = {}
+    }
+}
+
+/** A pull's ticket (2.6): the load it is bound to and the source generation at the ticket. */
+data class LoadTicket(val seq: Long, val ref: ProfileRef?, val sourceGeneration: Long)
