@@ -38,6 +38,18 @@ class PayloadFileStoreTest {
     }
 
     @Test
+    fun aStagedWriteRenamesOverTheFileOnTheRealFileSystem() {
+        PayloadFileStore.save(subdirectory, key, "old")
+        val staged = PayloadFileStore.stage(subdirectory, key, "w1", "new")!!
+        assertEquals("old", PayloadFileStore.load(subdirectory, key))
+        kotlin.test.assertTrue(staged.rename(), "posix rename over an existing file")
+        assertEquals("new", PayloadFileStore.load(subdirectory, key))
+
+        PayloadFileStore.stage(subdirectory, key, "w2", "abandoned")!!.discard()
+        assertEquals("new", PayloadFileStore.load(subdirectory, key))
+    }
+
+        @Test
     fun loadDrainsLegacyDefaultsValueAndRemovesKey() {
         defaults.setObject("legacy-payload", forKey = key)
 

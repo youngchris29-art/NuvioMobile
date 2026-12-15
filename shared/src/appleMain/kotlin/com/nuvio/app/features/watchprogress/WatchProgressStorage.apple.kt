@@ -27,6 +27,9 @@ actual object WatchProgressStorage {
 
     actual fun saveKey(key: String, payload: String): Boolean = PayloadFileStore.save(subdirectory, key, payload)
 
+    internal actual fun stageKey(key: String, tag: String, payload: String): com.nuvio.app.core.storage.StagedPayload? =
+        PayloadFileStore.stage(subdirectory, key, tag, payload)
+
     actual fun removeKey(key: String) = PayloadFileStore.remove(subdirectory, key)
 
     /** Sign-out cleanup (called by TvOsAccountDataCleaner). */

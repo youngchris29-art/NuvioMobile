@@ -3,6 +3,9 @@ package com.nuvio.app.features.watchstate
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.core.storage.StagedPayload
+import com.nuvio.app.features.watchstate.rules.CloseBound
+import com.nuvio.app.features.watchstate.rules.CloseClock
 import com.nuvio.app.features.watchstate.rules.InFlightWrite
 import com.nuvio.app.features.watchstate.rules.PersistEvent
 import com.nuvio.app.features.watchstate.rules.PersistOutput
@@ -31,8 +34,10 @@ internal interface PersistQueueControl<K> {
     fun reopen(account: AccountKey)
 
     /**
-     * Q11: drop [account]'s pending requests and wait for its write in flight. The clear step
-     * only; fails closed (returns false, runs nothing) under the commit lock (2.11).
+     * Q11, Q13-Q14: drop [account]'s pending requests and settle its write in flight within a bound
+     * ([CloseBound]: [timeoutMs] for the data write, then the rename's own bound). True when the
+     * clear step may erase; the clear step only; fails closed (returns false, runs nothing) under
+     * the commit lock (2.11).
      */
     fun close(account: AccountKey, timeoutMs: Long = CLOSE_TIMEOUT_MS): Boolean
 
@@ -40,16 +45,52 @@ internal interface PersistQueueControl<K> {
     fun accountsWithWork(): Set<AccountKey>
 
     companion object {
-        const val CLOSE_TIMEOUT_MS = 5_000L
+        const val CLOSE_TIMEOUT_MS = CloseBound.BOUND_MS
+    }
+}
+
+/** Q13: one whole-file write, split at its rename. */
+internal fun interface PersistWriter<K, P> {
+    /**
+     * Encode and write to a temporary file named by [writeId] (an abandoned write may still be
+     * writing when the next one of its key starts); null on an IO error. Runs on the queue's scope.
+     */
+    suspend fun stage(request: PersistRequest<K, P>, writeId: Long): StagedWrite?
+}
+
+/** A written temporary file: exactly one of [rename] or [discard] is called. */
+internal interface StagedWrite {
+    /** False on an IO error (the old file stays). */
+    suspend fun rename(): Boolean
+    fun discard()
+
+    companion object {
+        fun of(payload: StagedPayload): StagedWrite = object : StagedWrite {
+            override suspend fun rename() = payload.rename()
+            override fun discard() = payload.discard()
+        }
     }
 }
 
 internal class OwnerPersistQueue<K, P>(
     private val name: String,
     private val scope: CoroutineScope,
-    /** Encode and write the whole file (temporary file, then rename); false on an IO error. Runs on [scope]. */
-    private val write: suspend (PersistRequest<K, P>) -> Boolean,
+    private val writer: PersistWriter<K, P>,
+    /** Tests: the rename's own bound (Q13-Q14). */
+    private val renameBoundMs: Long = CloseBound.RENAME_BOUND_MS,
 ) : PersistQueueControl<K> {
+    /**
+     * A writer with no separate rename (test fakes): the whole [write] runs as the rename step, so
+     * the clear step never abandons it and waits for it within the rename bound.
+     */
+    constructor(name: String, scope: CoroutineScope, write: suspend (PersistRequest<K, P>) -> Boolean) :
+        this(name, scope, PersistWriter { request, _ ->
+            object : StagedWrite {
+                override suspend fun rename() = write(request)
+                override fun discard() = Unit
+            }
+        })
+
     private val log = Logger.withTag("WatchState")
     private val lock = SynchronizedObject()
     private var state: PersistQueueState<K, P> = PersistQueue.initial()
@@ -84,28 +125,47 @@ internal class OwnerPersistQueue<K, P>(
 
     override fun close(account: AccountKey, timeoutMs: Long): Boolean {
         if (IdentityLocks.refuseBlockingUnderCommit("$name.close")) return false
-        var waitFor: WatchStateLatch? = null
+        var waitFor: Pair<Long, WatchStateLatch>? = null
         synchronized(lock) {
             val step = PersistQueue.reduce(state, PersistEvent.Close(account))
             state = step.state
             step.outputs.forEach { output ->
                 report(output)
-                if (output is PersistOutput.WaitFor) waitFor = waiters.getOrPut(output.writeId) { WatchStateLatch() }
+                if (output is PersistOutput.WaitFor) waitFor = output.writeId to waiters.getOrPut(output.writeId) { WatchStateLatch() }
             }
         }
-        val latch = waitFor ?: return true
-        val released = latch.await(timeoutMs)
-        if (!released) log.e { "[WatchState] $name close: a write of the closed account did not end in $timeoutMs ms" }
-        return released
+        val (writeId, latch) = waitFor ?: return true
+        // Clear step 3: bounded. At the first bound a write before its rename is abandoned (Q14: it
+        // deletes its temporary file, Q13); one in its rename gets the rename bound, then is left to
+        // the stamp backstop (logged, best-effort).
+        if (latch.await(timeoutMs)) return true
+        if (!timeout(account, writeId, CloseClock.BoundReached)) return true
+        if (latch.await(renameBoundMs)) return true
+        timeout(account, writeId, CloseClock.RenameBoundReached)
+        return true
+    }
+
+    /** Q14 under [lock]; true while close must keep waiting (`WaitFor`). */
+    private fun timeout(account: AccountKey, writeId: Long, clock: CloseClock): Boolean {
+        var waitAgain = false
+        val writes = synchronized(lock) {
+            stepLocked(PersistEvent.CloseTimeout(account, writeId, clock)) { if (it is PersistOutput.WaitFor) waitAgain = true }
+        }
+        writes.forEach(::launchWrite)
+        return waitAgain
     }
 
     /** Applies [event] under [lock]; returns the writes to start after the lock. */
-    private fun stepLocked(event: PersistEvent<K, P>): List<InFlightWrite<K, P>> {
+    private fun stepLocked(
+        event: PersistEvent<K, P>,
+        each: (PersistOutput<K, P>) -> Unit = {},
+    ): List<InFlightWrite<K, P>> {
         val step = PersistQueue.reduce(state, event)
         state = step.state
         val writes = mutableListOf<InFlightWrite<K, P>>()
         step.outputs.forEach { output ->
             report(output)
+            each(output)
             when (output) {
                 is PersistOutput.Write -> writes += output.write
                 is PersistOutput.Released -> waiters.remove(output.writeId)?.open()
@@ -123,6 +183,9 @@ internal class OwnerPersistQueue<K, P>(
                     "key=${output.request.key} seq=${output.request.seq}"
             }
             is PersistOutput.WriteFinished -> if (!output.ok) log.e { "[WatchState] $name write ${output.writeId} failed (not retried)" }
+            is PersistOutput.Abandoned -> log.w { "[WatchState] wipe past write id=${output.writeId} abandoned queue=$name" }
+            is PersistOutput.RenamePastBound -> log.e { "[WatchState] wipe past rename id=${output.writeId} queue=$name" }
+            is PersistOutput.Discard -> log.i { "[WatchState] abandoned write discarded id=${output.writeId} queue=$name" }
             is PersistOutput.InvalidEvent -> {
                 log.e { "[WatchState] $name invalid event: ${output.description}" }
                 if (IdentityLocks.strictLockOrder) error("[WatchState] $name invalid event: ${output.description}")
@@ -134,15 +197,32 @@ internal class OwnerPersistQueue<K, P>(
     private fun launchWrite(write: InFlightWrite<K, P>) {
         scope.launch {
             var ok = false
+            var ends = true
             try {
-                ok = write(write.request)
+                val staged = writer.stage(write.request, write.writeId)
+                if (staged != null) {
+                    // Q13: under the lock, the write starts its rename or learns it was abandoned.
+                    var renaming = false
+                    synchronized(lock) {
+                        stepLocked(PersistEvent.RenameStart(write.writeId)) { if (it is PersistOutput.Rename) renaming = true }
+                    }
+                    if (renaming) {
+                        ok = staged.rename()
+                    } else {
+                        // Discard: no rename and no WriteEnd.
+                        ends = false
+                        staged.discard()
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 log.e(t) { "[WatchState] $name write ${write.writeId} threw" }
             } finally {
-                val next = synchronized(lock) { stepLocked(PersistEvent.WriteEnd(write.writeId, ok)) }
-                next.forEach(::launchWrite)
+                if (ends) {
+                    val next = synchronized(lock) { stepLocked(PersistEvent.WriteEnd(write.writeId, ok)) }
+                    next.forEach(::launchWrite)
+                }
             }
         }
     }

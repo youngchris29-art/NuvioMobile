@@ -52,6 +52,9 @@ internal object PayloadFileStore {
     /** Returns false when the write did not durably land (no resolvable root, or the directory / file write failed). */
     fun save(subdirectory: String, key: String, payload: String): Boolean = files.save(subdirectory, key, payload)
 
+    internal fun stage(subdirectory: String, key: String, tag: String, payload: String): StagedPayload? =
+        files.stage(subdirectory, key, tag, payload)
+
     fun remove(subdirectory: String, key: String) = files.remove(subdirectory, key)
 
     /** Sign-out cleanup — drops the store's whole directory (called by TvOsAccountDataCleaner). */
@@ -75,6 +78,9 @@ internal interface PayloadFileSystem {
     fun write(path: String, payload: String): String?
 
     fun remove(path: String)
+
+    /** Atomic rename of [from] over [to] (2.6.1 Q13). Null on success, else a description of the failure. */
+    fun move(from: String, to: String): String? = "rename unsupported"
 }
 
 /** The NSUserDefaults values pre-migration builds wrote; a seam so tests never touch the real defaults. */
@@ -109,6 +115,31 @@ internal class PayloadFiles(
         // Keep shrinking the defaults plist even for keys that are never read back.
         legacy.remove(key)
         return true
+    }
+
+    /**
+     * 2.6.1 Q13: [save] split at its rename. The data goes to a sibling file named by [tag] (one per
+     * write, so an abandoned write never touches the next write's file) that the loads never read;
+     * the rename (a metadata operation) makes it the store's file.
+     */
+    fun stage(subdirectory: String, key: String, tag: String, payload: String): StagedPayload? {
+        val path = path(subdirectory, key) ?: return null
+        val staged = "$path.$tag.staged"
+        if (!write(subdirectory, staged, payload)) return null
+        return StagedPayload(
+            rename = {
+                val error = fileSystem.move(staged, path)
+                if (error != null) {
+                    reportOnce(subdirectory, "cannot rename $staged: $error")
+                    fileSystem.remove(staged)
+                    false
+                } else {
+                    legacy.remove(key)
+                    true
+                }
+            },
+            discard = { fileSystem.remove(staged) },
+        )
     }
 
     fun remove(subdirectory: String, key: String) {
@@ -208,6 +239,9 @@ internal object ApplePayloadFileSystem : PayloadFileSystem {
     override fun remove(path: String) {
         NSFileManager.defaultManager.removeItemAtPath(path, error = null)
     }
+
+    override fun move(from: String, to: String): String? =
+        if (platform.posix.rename(from, to) == 0) null else "errno ${platform.posix.errno}"
 
     private fun describe(error: NSError?): String =
         error?.let { "${it.domain} ${it.code} ${it.localizedDescription}" } ?: "unknown error"

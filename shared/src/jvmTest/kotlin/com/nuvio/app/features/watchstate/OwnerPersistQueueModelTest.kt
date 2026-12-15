@@ -114,6 +114,9 @@ class OwnerPersistQueueModelTest {
             val step = PersistQueue.reduce(model, event)
             model = step.state
             expected += step.outputs
+            // Q13: on the Unconfined scope a started write stages at once (the lambda writer stages
+            // nothing) and begins its rename before it suspends on its gate.
+            step.outputs.filterIsInstance<PersistOutput.Write<Int, String>>().forEach { step(PersistEvent.RenameStart(it.write.writeId)) }
         }
 
         /** The properties of 2.6.1 on every write the model starts, at the moment it starts. */

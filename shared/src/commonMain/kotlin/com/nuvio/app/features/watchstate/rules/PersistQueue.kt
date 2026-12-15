@@ -3,7 +3,7 @@ package com.nuvio.app.features.watchstate.rules
 import com.nuvio.app.core.identity.AccountKey
 
 /*
- * Ownership spec rev 7, section 2.6.1: the persist queue's reducer (rows Q1-Q12). Pure and total:
+ * Ownership spec rev 7, section 2.6.1: the persist queue's reducer (rows Q1-Q14). Pure and total:
  * an event in a state the table does not list yields InvalidEvent, which tests assert never occurs
  * in a valid schedule. One writer per queue; one pending request per key (each request is a whole
  * file snapshot, so only the newest matters).
@@ -12,7 +12,14 @@ import com.nuvio.app.core.identity.AccountKey
 /** One whole-file write. [key] is the slot for the store queues and the account for the outbox. */
 data class PersistRequest<K, P>(val key: K, val account: AccountKey, val seq: Long, val payload: P)
 
-data class InFlightWrite<K, P>(val writeId: Long, val request: PersistRequest<K, P>)
+/** Q13: a write is [WritePhase.Writing] until its rename starts (`renaming` in the spec). */
+enum class WritePhase { Writing, Renaming }
+
+data class InFlightWrite<K, P>(
+    val writeId: Long,
+    val request: PersistRequest<K, P>,
+    val phase: WritePhase = WritePhase.Writing,
+)
 
 /** Immutable queue state. [pending] keeps keys in first-enqueue order (a replaced request keeps its key's place). */
 data class PersistQueueState<K, P>(
@@ -21,6 +28,10 @@ data class PersistQueueState<K, P>(
     val latestSeq: Map<K, Long> = emptyMap(),
     val closed: Set<AccountKey> = emptySet(),
     val nextWriteId: Long = 1L,
+    /** Q14: writes abandoned at the clear step's bound; each deletes its temporary file (Q13). */
+    val abandoned: Set<Long> = emptySet(),
+    /** Q14: writes whose rename outlasted the second bound; their later `WriteEnd` is ignored. */
+    val lateRename: Set<Long> = emptySet(),
 )
 
 sealed interface PersistEvent<out K, out P> {
@@ -30,6 +41,12 @@ sealed interface PersistEvent<out K, out P> {
     data class Open<K>(val key: K, val seq: Long) : PersistEvent<K, Nothing>
     data class Close(val account: AccountKey) : PersistEvent<Nothing, Nothing>
     data class Reopen(val account: AccountKey) : PersistEvent<Nothing, Nothing>
+
+    /** Q13: the writer's temporary file is complete; before its rename. */
+    data class RenameStart(val writeId: Long) : PersistEvent<Nothing, Nothing>
+
+    /** Q14: a bound of a `WaitFor` passed ([clock]: the first bound or the rename bound). */
+    data class CloseTimeout(val account: AccountKey, val writeId: Long, val clock: CloseClock) : PersistEvent<Nothing, Nothing>
 }
 
 enum class PersistDropReason { Closed, Stale }
@@ -58,6 +75,21 @@ sealed interface PersistOutput<out K, out P> {
     /** Q11: `close` waits for this write's Q8. */
     data class WaitFor(val writeId: Long) : PersistOutput<Nothing, Nothing>
 
+    /** Q13: rename the temporary file now (outside the lock), then `WriteEnd`. */
+    data class Rename(val writeId: Long) : PersistOutput<Nothing, Nothing>
+
+    /** Q13: the write was abandoned: delete its temporary file; no rename, no `WriteEnd`. */
+    data class Discard(val writeId: Long) : PersistOutput<Nothing, Nothing>
+
+    /** Q14: abandoned at the first bound; the queue goes on. */
+    data class Abandoned(val writeId: Long) : PersistOutput<Nothing, Nothing>
+
+    /** Q14: the rename outlasted the second bound (the clear step's best-effort case); the queue goes on. */
+    data class RenamePastBound(val writeId: Long) : PersistOutput<Nothing, Nothing>
+
+    /** A `WriteEnd` of an abandoned or late write: ignored (checked before Q9). */
+    data class LateWriteEnd(val writeId: Long) : PersistOutput<Nothing, Nothing>
+
     /** Q9: an event the table does not list for this state. */
     data class InvalidEvent(val description: String) : PersistOutput<Nothing, Nothing>
 }
@@ -80,6 +112,41 @@ object PersistQueue {
         is PersistEvent.Close -> close(state, event.account)
         // Q12
         is PersistEvent.Reopen -> PersistStep(state.copy(closed = state.closed - event.account), emptyList())
+        is PersistEvent.RenameStart -> renameStart(state, event.writeId)
+        is PersistEvent.CloseTimeout -> closeTimeout(state, event)
+    }
+
+    private fun <K, P> renameStart(state: PersistQueueState<K, P>, writeId: Long): PersistStep<K, P> {
+        // Q13 row 1: abandoned at the bound: the writer deletes its temporary file and ends.
+        if (writeId in state.abandoned) {
+            return PersistStep(state.copy(abandoned = state.abandoned - writeId), listOf(PersistOutput.Discard(writeId)))
+        }
+        val inFlight = state.inFlight
+        // Q13 row 2.
+        if (inFlight != null && inFlight.writeId == writeId && inFlight.phase == WritePhase.Writing) {
+            return PersistStep(state.copy(inFlight = inFlight.copy(phase = WritePhase.Renaming)), listOf(PersistOutput.Rename(writeId)))
+        }
+        return PersistStep(state, listOf(PersistOutput.InvalidEvent("RenameStart($writeId) with in flight ${inFlight?.writeId} ${inFlight?.phase}")))
+    }
+
+    private fun <K, P> closeTimeout(state: PersistQueueState<K, P>, event: PersistEvent.CloseTimeout): PersistStep<K, P> {
+        val inFlight = state.inFlight
+        // Q14 row 4: it ended in time (Q8 already released the wait).
+        if (inFlight == null || inFlight.writeId != event.writeId) return PersistStep(state, listOf(PersistOutput.CloseDone))
+        val id = event.writeId
+        return when (CloseBound.decide(inFlight.phase, event.clock)) {
+            CloseStep.Done, CloseStep.Wait -> PersistStep(state, listOf(PersistOutput.WaitFor(id)))
+            // Q14 row 1.
+            CloseStep.Abandon -> pick(
+                state.copy(inFlight = null, abandoned = state.abandoned + id),
+                mutableListOf(PersistOutput.Abandoned(id), PersistOutput.Released(id), PersistOutput.CloseDone),
+            )
+            // Q14 row 3.
+            CloseStep.GiveUp -> pick(
+                state.copy(inFlight = null, lateRename = state.lateRename + id),
+                mutableListOf(PersistOutput.RenamePastBound(id), PersistOutput.Released(id), PersistOutput.CloseDone),
+            )
+        }
     }
 
     private fun <K, P> enqueue(state: PersistQueueState<K, P>, request: PersistRequest<K, P>): PersistStep<K, P> {
@@ -119,6 +186,14 @@ object PersistQueue {
     }
 
     private fun <K, P> writeEnd(state: PersistQueueState<K, P>, event: PersistEvent.WriteEnd): PersistStep<K, P> {
+        // Q14: a late rename's end is ignored (checked before Q9). An abandoned write whose data write
+        // failed never reaches Q13 and ends here; it is ignored the same way (not in the spec's table).
+        if (event.writeId in state.lateRename) {
+            return PersistStep(state.copy(lateRename = state.lateRename - event.writeId), listOf(PersistOutput.LateWriteEnd(event.writeId)))
+        }
+        if (event.writeId in state.abandoned) {
+            return PersistStep(state.copy(abandoned = state.abandoned - event.writeId), listOf(PersistOutput.LateWriteEnd(event.writeId)))
+        }
         val inFlight = state.inFlight
         // Q9
         if (inFlight == null || inFlight.writeId != event.writeId) {

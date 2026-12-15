@@ -38,6 +38,15 @@ class PayloadFilesTest {
             return null
         }
 
+        var moveError: String? = null
+
+        override fun move(from: String, to: String): String? {
+            moveError?.let { return it }
+            val payload = files.remove(from) ?: return "no such file"
+            files[to] = payload
+            return null
+        }
+
         override fun remove(path: String) {
             files.remove(path)
             directories.remove(path)
@@ -57,6 +66,43 @@ class PayloadFilesTest {
 
     private fun files(fileSystem: FakeFileSystem, legacy: FakeLegacyDefaults = FakeLegacyDefaults()) =
         PayloadFiles(fileSystem, legacy, reports::add)
+
+    @Test
+    fun aStagedWriteIsInvisibleUntilItsRenameAndADiscardLeavesTheOldFile() {
+        val fs = FakeFileSystem()
+        val store = files(fs)
+        assertTrue(store.save("WatchProgress", "watch_progress_payload_3", "old"))
+
+        val staged = store.stage("WatchProgress", "watch_progress_payload_3", "w1", "new")!!
+        assertEquals("old", store.load("WatchProgress", "watch_progress_payload_3"), "staged data is not the file yet")
+        assertTrue(staged.rename())
+        assertEquals("new", store.load("WatchProgress", "watch_progress_payload_3"))
+        assertTrue(fs.files.keys.none { it.endsWith(".staged") })
+
+        val abandoned = store.stage("WatchProgress", "watch_progress_payload_3", "w2", "abandoned")!!
+        abandoned.discard()
+        assertEquals("new", store.load("WatchProgress", "watch_progress_payload_3"), "a discarded write never lands")
+        assertTrue(fs.files.keys.none { it.endsWith(".staged") }, "the temporary file is deleted")
+    }
+
+    @Test
+    fun aFailedRenameReportsDeletesTheTemporaryFileAndKeepsTheOldFile() {
+        val fs = FakeFileSystem()
+        val store = files(fs)
+        assertTrue(store.save("WatchProgress", "k", "old"))
+        val staged = store.stage("WatchProgress", "k", "w1", "new")!!
+        fs.moveError = "EACCES"
+        assertFalse(staged.rename())
+        assertEquals("old", store.load("WatchProgress", "k"))
+        assertTrue(fs.files.keys.none { it.endsWith(".staged") })
+        assertTrue(reports.single().contains("cannot rename"))
+    }
+
+    @Test
+    fun stageReturnsNullWhenTheDataWriteFails() {
+        val fs = FakeFileSystem(writeError = "ENOSPC")
+        assertNull(files(fs).stage("WatchProgress", "k", "w1", "new"))
+    }
 
     @Test
     fun saveCreatesTheStoreDirectoryUnderTheRootAndWritesTheKeyFile() {

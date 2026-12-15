@@ -257,6 +257,83 @@ class PersistQueueTest {
         assertEquals(step.state, reduce(step.state, PersistEvent.Reopen(a)).state)
     }
 
+    @Test
+    fun q13_renameStartMovesTheWriteToRenaming() {
+        val w = InFlightWrite(4L, req(1))
+        val step = reduce(state(inFlight = w, nextWriteId = 5L), PersistEvent.RenameStart(4L))
+        assertEquals(listOf<PersistOutput<Int, Int>>(PersistOutput.Rename(4L)), step.outputs)
+        assertEquals(WritePhase.Renaming, step.state.inFlight?.phase)
+    }
+
+    @Test
+    fun q13_anAbandonedWriteDiscardsAndLeavesTheQueueAlone() {
+        val other = InFlightWrite(5L, req(2, account = b))
+        val s = state(inFlight = other, closed = setOf(a), nextWriteId = 6L).copy(abandoned = setOf(4L))
+        val step = reduce(s, PersistEvent.RenameStart(4L))
+        assertEquals(listOf<PersistOutput<Int, Int>>(PersistOutput.Discard(4L)), step.outputs)
+        assertEquals(s.copy(abandoned = emptySet()), step.state)
+    }
+
+    @Test
+    fun q13_renameStartOfAnUnknownOrRenamingWriteIsInvalid() {
+        val w = InFlightWrite(4L, req(1))
+        assertTrue(reduce(state(inFlight = w), PersistEvent.RenameStart(5L)).outputs.single() is PersistOutput.InvalidEvent)
+        assertTrue(reduce(state(), PersistEvent.RenameStart(4L)).outputs.single() is PersistOutput.InvalidEvent)
+        val renaming = w.copy(phase = WritePhase.Renaming)
+        assertTrue(reduce(state(inFlight = renaming), PersistEvent.RenameStart(4L)).outputs.single() is PersistOutput.InvalidEvent)
+    }
+
+    @Test
+    fun q14_atTheBoundAWriteBeforeItsRenameIsAbandonedAndTheQueueGoesOn() {
+        val w = InFlightWrite(4L, req(1))
+        val next = req(2, account = b)
+        val s = state(pending = listOf(next), inFlight = w, closed = setOf(a), nextWriteId = 5L)
+        val step = reduce(s, PersistEvent.CloseTimeout(a, 4L, CloseClock.BoundReached))
+        assertEquals(
+            listOf(
+                PersistOutput.Abandoned(4L), PersistOutput.Released(4L), PersistOutput.CloseDone,
+                PersistOutput.Write(InFlightWrite(5L, next)),
+            ),
+            step.outputs,
+        )
+        assertEquals(setOf(4L), step.state.abandoned)
+        assertEquals(5L, step.state.inFlight?.writeId, "the other account's write is picked")
+    }
+
+    @Test
+    fun q14_aRenamingWriteGetsTheRenameBoundThenIsLeftLate() {
+        val w = InFlightWrite(4L, req(1), WritePhase.Renaming)
+        val s = state(inFlight = w, closed = setOf(a), nextWriteId = 5L)
+        val first = reduce(s, PersistEvent.CloseTimeout(a, 4L, CloseClock.BoundReached))
+        assertEquals(listOf<PersistOutput<Int, Int>>(PersistOutput.WaitFor(4L)), first.outputs)
+        assertEquals(s, first.state)
+        val second = reduce(s, PersistEvent.CloseTimeout(a, 4L, CloseClock.RenameBoundReached))
+        assertEquals(
+            listOf<PersistOutput<Int, Int>>(PersistOutput.RenamePastBound(4L), PersistOutput.Released(4L), PersistOutput.CloseDone, PersistOutput.Idle),
+            second.outputs,
+        )
+        assertEquals(setOf(4L), second.state.lateRename)
+        assertEquals(null, second.state.inFlight)
+        // Its later WriteEnd is ignored (before Q9).
+        val end = reduce(second.state, PersistEvent.WriteEnd(4L, true))
+        assertEquals(listOf<PersistOutput<Int, Int>>(PersistOutput.LateWriteEnd(4L)), end.outputs)
+        assertEquals(emptySet(), end.state.lateRename)
+    }
+
+    @Test
+    fun q14_aTimeoutAfterTheWriteEndedIsDone() {
+        val step = reduce(state(closed = setOf(a)), PersistEvent.CloseTimeout(a, 4L, CloseClock.BoundReached))
+        assertEquals(listOf<PersistOutput<Int, Int>>(PersistOutput.CloseDone), step.outputs)
+    }
+
+    @Test
+    fun anAbandonedWriteWhoseDataWriteFailedEndsIgnored() {
+        val s = state(closed = setOf(a)).copy(abandoned = setOf(4L))
+        val end = reduce(s, PersistEvent.WriteEnd(4L, false))
+        assertEquals(listOf<PersistOutput<Int, Int>>(PersistOutput.LateWriteEnd(4L)), end.outputs)
+        assertEquals(emptySet(), end.state.abandoned)
+    }
+
     // ---- bounded exhaustive walk ----
 
     private data class Path(
@@ -284,6 +361,13 @@ class PersistQueueTest {
             add(PersistEvent.WriteEnd(it.writeId, false))
         }
         add(PersistEvent.WriteEnd(999, true))
+        p.state.inFlight?.let {
+            add(PersistEvent.RenameStart(it.writeId))
+            add(PersistEvent.CloseTimeout(it.request.account, it.writeId, CloseClock.BoundReached))
+            add(PersistEvent.CloseTimeout(it.request.account, it.writeId, CloseClock.RenameBoundReached))
+        }
+        p.state.abandoned.forEach { add(PersistEvent.RenameStart(it)); add(PersistEvent.WriteEnd(it, false)) }
+        p.state.lateRename.forEach { add(PersistEvent.WriteEnd(it, true)) }
         add(PersistEvent.Open(1, 2))
         add(PersistEvent.Open(2, 2))
         add(PersistEvent.Close(a))
@@ -310,22 +394,43 @@ class PersistQueueTest {
             else -> p.modelClosed
         }
 
-        // WriteEnd: the right id never invalid, a wrong id (or none in flight) always invalid and a no-op.
-        if (event is PersistEvent.WriteEnd) {
-            val right = before.inFlight?.writeId == event.writeId
-            need(invalid == !right, next) { "InvalidEvent=$invalid but right id=$right" }
-            if (!right) {
-                need(after == before && out.size == 1, next) { "an invalid WriteEnd changed state or output" }
-            }
-        } else {
-            need(!invalid, next) { "InvalidEvent for a non-WriteEnd event" }
+        // WriteEnd, RenameStart (Q13), CloseTimeout (Q14): valid exactly when stated; an invalid one is a no-op.
+        val inFlightBefore = before.inFlight
+        val valid = when (event) {
+            is PersistEvent.WriteEnd -> inFlightBefore?.writeId == event.writeId || event.writeId in before.abandoned || event.writeId in before.lateRename
+            is PersistEvent.RenameStart -> event.writeId in before.abandoned ||
+                (inFlightBefore?.writeId == event.writeId && inFlightBefore.phase == WritePhase.Writing)
+            else -> true
+        }
+        need(invalid == !valid, next) { "InvalidEvent=$invalid but valid=$valid for $event" }
+        if (!valid) need(after == before && out.size == 1, next) { "an invalid event changed state or output" }
+
+        // Q13: an abandoned write never renames.
+        if (event is PersistEvent.RenameStart && valid) {
+            val want = if (event.writeId in before.abandoned) PersistOutput.Discard(event.writeId) else PersistOutput.Rename(event.writeId)
+            need(out == listOf(want), next) { "RenameStart output $out != $want" }
+        }
+        // Q14: a write before its rename is never waited on past the first bound; a renaming one is never abandoned.
+        if (event is PersistEvent.CloseTimeout && inFlightBefore?.writeId == event.writeId) {
+            val abandoned = PersistOutput.Abandoned(event.writeId) in out
+            need(abandoned == (inFlightBefore.phase == WritePhase.Writing), next) { "abandon decision wrong: $out" }
+            need(after.inFlight?.writeId != event.writeId || PersistOutput.WaitFor(event.writeId) in out, next) { "kept the write without a WaitFor" }
+        }
+        // A write id is in at most one of in flight, abandoned and late.
+        val ids = listOfNotNull(after.inFlight?.writeId) + after.abandoned + after.lateRename
+        need(ids.size == ids.toSet().size, next) { "a write id in two places: $ids" }
+        // The phase only moves forward while the same write is in flight.
+        if (inFlightBefore != null && after.inFlight?.writeId == inFlightBefore.writeId) {
+            need(after.inFlight.phase >= inFlightBefore.phase, next) { "phase went backwards" }
+            need(after.inFlight.request == inFlightBefore.request, next) { "the write's request changed" }
         }
 
         // Never two writes in flight.
         need(writes.size <= 1, next) { "two Write outputs in one step" }
         if (writes.size == 1) {
             val w = writes.single()
-            val freed = before.inFlight == null || (event is PersistEvent.WriteEnd && event.writeId == before.inFlight.writeId)
+            val freed = before.inFlight == null || (event is PersistEvent.WriteEnd && event.writeId == before.inFlight.writeId) ||
+                (event is PersistEvent.CloseTimeout && after.inFlight == w)
             need(freed, next) { "a Write started while another was in flight" }
             need(after.inFlight == w, next) { "state.inFlight is not the Write output" }
             need(w.writeId == before.nextWriteId && after.nextWriteId == before.nextWriteId + 1, next) { "write id sequence broken" }
@@ -337,8 +442,15 @@ class PersistQueueTest {
             // Per key, writes never go backwards.
             need(r.seq >= (p.lastWriteSeq[r.key] ?: 0L), next) { "write seq went backwards for key ${r.key}: $r" }
         } else {
-            val expected = if (event is PersistEvent.WriteEnd && !invalid) null else before.inFlight
-            need(after.inFlight == expected, next) { "inFlight changed without a Write or a matching WriteEnd" }
+            when {
+                event is PersistEvent.WriteEnd && valid && before.inFlight?.writeId == event.writeId ->
+                    need(after.inFlight == null, next) { "a matching WriteEnd left a write in flight" }
+                event is PersistEvent.RenameStart && valid && before.inFlight?.writeId == event.writeId ->
+                    need(after.inFlight?.writeId == event.writeId, next) { "Q13 replaced the write in flight" }
+                event is PersistEvent.CloseTimeout && before.inFlight?.writeId == event.writeId ->
+                    need(after.inFlight == null || after.inFlight == before.inFlight, next) { "Q14 changed the write in flight" }
+                else -> need(after.inFlight == before.inFlight, next) { "inFlight changed without a Write or a matching WriteEnd" }
+            }
             need(after.nextWriteId == before.nextWriteId, next) { "nextWriteId moved without a Write" }
         }
 

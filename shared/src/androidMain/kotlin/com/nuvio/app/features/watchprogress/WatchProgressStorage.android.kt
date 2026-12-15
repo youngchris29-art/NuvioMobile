@@ -31,6 +31,10 @@ actual object WatchProgressStorage {
         return true
     }
 
+    // Preferences have no separate rename: the payload is held until the rename step stores it.
+    internal actual fun stageKey(key: String, tag: String, payload: String): com.nuvio.app.core.storage.StagedPayload? =
+        com.nuvio.app.core.storage.StagedPayload(rename = { saveKey(key, payload) }, discard = {})
+
     actual fun removeKey(key: String) {
         preferences?.edit()?.remove(key)?.apply()
     }
