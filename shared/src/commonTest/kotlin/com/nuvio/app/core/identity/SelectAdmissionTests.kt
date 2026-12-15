@@ -23,13 +23,13 @@ class SelectAdmissionTest {
 
     /**
      * gated {yes, no} × current {null, same, other account, same account other serial} × slotListed
-     * {yes, no} × rowSame {yes, no} × origin {PickerTap, AutoEnter, Restore, DeleteFallback} ×
-     * deletingIsActive {yes, no} = 256 combinations. Classified impossible (asserted to get the
+     * {yes, no} × rowSame {yes, no} × origin {PickerTap, AutoEnter, Restore, DeleteFallback, IncarnationChanged}
+     * × deletingIsActive {yes, no} = 320 combinations. Classified impossible (asserted to get the
      * verdict of their reachable twin): a non-delete origin with deletingIsActive = yes (`deleting`
      * is null for them); a row that "changed" while the slot is not listed (no row to compare);
-     * DeleteFallback with rowSame = no (it carries no row). Reachable: 3 non-delete origins × 2 × 4
-     * × 3 (listed+same, listed+changed, unlisted) = 72, plus DeleteFallback 2 × 4 × 2 × 2 = 32: 104;
-     * impossible 152.
+     * DeleteFallback with rowSame = no (it carries no row). Reachable: 4 non-delete origins × 2 × 4
+     * × 3 (listed+same, listed+changed, unlisted) = 96, plus DeleteFallback 2 × 4 × 2 × 2 = 32: 128;
+     * impossible 192.
      */
     @Test
     fun everyCombination() {
@@ -72,9 +72,9 @@ class SelectAdmissionTest {
                 }
                 assertEquals(expected, verdict, "gated=$gated current=$current listed=$slotListed same=$rowSame origin=$origin active=$deletingIsActive")
             }
-        assertEquals(256, total)
-        assertEquals(104, reachable)
-        assertEquals(152, impossible)
+        assertEquals(320, total)
+        assertEquals(128, reachable)
+        assertEquals(192, impossible)
     }
 
     @Test

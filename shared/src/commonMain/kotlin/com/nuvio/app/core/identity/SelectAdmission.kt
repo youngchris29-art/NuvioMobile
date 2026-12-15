@@ -6,7 +6,7 @@ package com.nuvio.app.core.identity
  * inside ONE commit section of the apply that reads the current token and the published profile
  * list and writes the slot, so neither can change between the decision and the write.
  */
-enum class SelectOrigin { PickerTap, AutoEnter, Restore, DeleteFallback }
+enum class SelectOrigin { PickerTap, AutoEnter, Restore, DeleteFallback, IncarnationChanged }
 
 /**
  * The row as it was displayed: [displayedUnder] is the account token of the list it came from

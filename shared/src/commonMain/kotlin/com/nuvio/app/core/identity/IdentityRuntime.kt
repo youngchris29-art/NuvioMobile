@@ -45,6 +45,9 @@ internal expect object IdentityThreadDepth {
      */
     fun afterUnlock(): MutableList<() -> Unit>?
     fun setAfterUnlock(value: MutableList<() -> Unit>?)
+    /** Ownership spec 2.12: inside a watch-state owner section (or its install section) on this thread. */
+    fun ownerSection(): Int
+    fun setOwnerSection(value: Int)
 }
 
 internal object IdentityLocks {
@@ -114,6 +117,41 @@ internal object IdentityLocks {
         check(IdentityThreadDepth.commit() > 1) { "[Identity] after-unlock queue used outside a nested commit section" }
         val queue = IdentityThreadDepth.afterUnlock() ?: mutableListOf<() -> Unit>().also { IdentityThreadDepth.setAfterUnlock(it) }
         queue.add(start)
+    }
+
+    /**
+     * Ownership spec 2.4: [start] runs after the OUTERMOST commit section on this thread releases,
+     * at any depth (1 included: `withCommit`'s outermost `finally` drains the same queue). Used by
+     * watch-state owner sections for the work they admit (a launch, a reload request).
+     */
+    fun afterCommitUnlock(start: () -> Unit) {
+        check(IdentityThreadDepth.commit() > 0) { "[Identity] afterCommitUnlock used outside a commit section" }
+        val queue = IdentityThreadDepth.afterUnlock() ?: mutableListOf<() -> Unit>().also { IdentityThreadDepth.setAfterUnlock(it) }
+        queue.add(start)
+    }
+
+    /** Ownership spec 2.12: marks this thread as inside a watch-state owner section for [block]. */
+    fun <T> inOwnerSection(block: () -> T): T {
+        IdentityThreadDepth.setOwnerSection(IdentityThreadDepth.ownerSection() + 1)
+        try {
+            return block()
+        } finally {
+            IdentityThreadDepth.setOwnerSection(IdentityThreadDepth.ownerSection() - 1)
+        }
+    }
+
+    /** Whether this thread is inside a watch-state owner section. */
+    val ownerSectionDepth: Int get() = IdentityThreadDepth.ownerSection()
+
+    /**
+     * Ownership spec 2.11 (OW24): a call that waits (for main, the auth lane, a file write) must
+     * never run under the commit lock. True means refuse: the caller logs and returns without
+     * running, in every build, so a missed path cannot deadlock.
+     */
+    fun refuseBlockingUnderCommit(name: String): Boolean {
+        if (IdentityThreadDepth.commit() == 0) return false
+        log.e { "[WatchState] blocking call refused under the commit lock: $name" }
+        return true
     }
 
     /** Whether this thread is inside a nested commit section (an admission here starts after the outermost unlock). */
@@ -218,6 +256,14 @@ internal object IdentityRuntime {
     @Volatile
     var activeSlot: () -> Int = { ActiveProfileProvider.activeProfileId }
 
+    /**
+     * Ownership spec 2.6: run under the commit lock in the reducing section that moves the phase
+     * into Applying or Closed. Registered once at install (tvOS); each must be a nonblocking field
+     * write (it may take a later plain lock, never the apply lock, main or the auth lane).
+     */
+    @Volatile
+    var applyStartHooks: List<() -> Unit> = emptyList()
+
     /** The account of the last Open period; a settle to Open with another account fires afterAccountOpen (4.5, revision 8). */
     private var lastOpenAccount: AccountKey = model.scope.account
 
@@ -242,7 +288,14 @@ internal object IdentityRuntime {
         var filled = event.withSlot(activeSlot())
         if (filled is BarrierEvent.ApplyGate) filled = filled.copy(effectsBusy = IdentityWork.effectsInFlightLocked() > 0)
         val step = BarrierModel.reduce(model, filled, authSerial())
+        val before = model.phase
         model = step.state
+        val after = model.phase
+        // Ownership spec 2.6: the apply-start hook, in the reducing section that moves the phase to
+        // Applying or Closed. Hooks are field writes under later plain locks (2.11): nonblocking.
+        if (after != before && (after is IdentityPhase.Applying || after is IdentityPhase.Closed)) {
+            applyStartHooks.forEach { it() }
+        }
         step.published?.let { _state.value = it }
         val toCancel = step.effects.filterIsInstance<BarrierEffect.CancelJobs>()
             .flatMap { IdentityWork.cancelSnapshotLocked(it.kind, it.logNames) }
@@ -286,6 +339,7 @@ internal object IdentityRuntime {
         }
         authSerial = { serial }
         this.activeSlot = activeSlot ?: { slot }
+        applyStartHooks = emptyList()
     }
 
     /** Tests only: replace the model (a concrete state for the gate tests). */

@@ -12,6 +12,7 @@ internal actual object IdentityThreadDepth {
     private var windowBodyDepth = 0
     private var addonOwnerDepth = 0
     private var afterUnlockQueue: MutableList<() -> Unit>? = null
+    private var ownerSectionDepth = 0
 
     actual fun commit(): Int = commitDepth
     actual fun setCommit(value: Int) { commitDepth = value }
@@ -27,4 +28,6 @@ internal actual object IdentityThreadDepth {
     actual fun setAddonOwner(value: Int) { addonOwnerDepth = value }
     actual fun afterUnlock(): MutableList<() -> Unit>? = afterUnlockQueue
     actual fun setAfterUnlock(value: MutableList<() -> Unit>?) { afterUnlockQueue = value }
+    actual fun ownerSection(): Int = ownerSectionDepth
+    actual fun setOwnerSection(value: Int) { ownerSectionDepth = value }
 }

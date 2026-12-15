@@ -165,6 +165,36 @@ object IdentityGate {
         followUp.onCompletion?.let { handler -> job.invokeOnCompletion { cause -> handler(cause) } }
     }
 
+    /**
+     * Ownership spec (docs/batch-open-reports-spec-ownership.md) 2.4: one watch-state owner
+     * section. Barrier mode: under the commit lock, the current token is built from the internal
+     * snapshot (scope, epoch, auth serial; also while Draining, unlike [tokenLocked]) and decided
+     * with CommitDecision as [kind]: R3 refuses Closed, Applying and Recovery, R7 refuses Start
+     * while draining. On Commit, [block] runs in the same section, marked as an owner section for
+     * OwnerGuard (2.12), and receives that token; the owner decides its own admission inside it.
+     * Nested calls join the outer section (the lock is reentrant). Base mode (composeApp): [block]
+     * runs at once with no lock and no check, on the published token. [block] is synchronous.
+     */
+    fun <T> ownerSection(kind: CommitKind, site: String, block: (IdentityToken) -> T): CommitResult<T> {
+        if (!barrierMode) return CommitResult.Committed(IdentityLocks.inOwnerSection { block(baseStamp().token) })
+        var verdict: Verdict = Verdict.Commit
+        val result = IdentityLocks.withCommit {
+            val model = IdentityRuntime.snapshot()
+            val serial = IdentityRuntime.authSerial()
+            val token = IdentityToken(model.scope, model.epoch, serial)
+            verdict = CommitDecision.decide(token, model.phase, model.scope, model.epoch, serial, kind)
+            when (val v = verdict) {
+                Verdict.Commit -> CommitResult.Committed(IdentityLocks.inOwnerSection { block(token) })
+                is Verdict.Reject -> CommitResult.Rejected(v.reason)
+            }
+        }
+        logVerdict(verdict, site)
+        return result
+    }
+
+    /** Ownership spec 2.6: the phase as the commit lock sees it (the load and clear steps check it). Barrier mode only. */
+    internal fun phaseLocked(): IdentityPhase = IdentityRuntime.snapshot().phase
+
     /** Null while an account hold is closed (a window, Recovery, or an account kind past its drain; 3.5). */
     fun currentAccountToken(): AccountToken? = IdentityLocks.withCommit {
         val model = IdentityRuntime.snapshot()
