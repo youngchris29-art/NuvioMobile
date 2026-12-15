@@ -137,6 +137,8 @@ final class LibraryViewModel: ObservableObject {
     /// flows emit, not on every library, progress or filter change.
     private var watchedByEntryID: [String: Bool] = [:]
     private var watchers: [FlowWatcher] = []
+    /// Progress rows and the displayed profile, paired (ownership 2.15).
+    private var profileContext: CurrentProfileContext?
     private var republishScheduled = false
 
     /// Which provider order `providerOrderWatcher` is collecting: one list of one source under
@@ -203,11 +205,13 @@ final class LibraryViewModel: ObservableObject {
             self?.watchedByEntryID.removeAll()
             self?.scheduleRepublish()
         })
-        watchers.append(FlowWatcherKt.watch(WatchProgressRepository.shared.uiState) { [weak self] emitted in
-            guard let self, let state = emitted as? WatchProgressUiState else { return }
-            self.progressByContentId = Self.newestProgress(state)
+        let progressContext = CurrentProfileContext { [weak self] frame in
+            guard let self else { return }
+            self.progressByContentId = Self.newestProgress(frame.progress)
             self.scheduleRepublish()
-        })
+        }
+        progressContext.start()
+        profileContext = progressContext
     }
 
     func stop() {
@@ -229,6 +233,8 @@ final class LibraryViewModel: ObservableObject {
         }
         watchers.forEach { $0.cancel() }
         watchers.removeAll()
+        profileContext?.stop()
+        profileContext = nil
         providerOrderWatcher?.cancel()
         providerOrderWatcher = nil
         providerOrderKey = nil

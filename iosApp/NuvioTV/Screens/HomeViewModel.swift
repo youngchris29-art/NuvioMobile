@@ -267,7 +267,7 @@ final class HomeViewModel: ObservableObject {
     /// bootstrap (a sync pull enabling an add-on), so a wait installed for the add-on-less shape can
     /// never open the rows over Kotlin's own hold or the hero art prewarm. Both completions check it.
     private var noSourcesWaitGeneration = 0
-    private var progressWatcher: FlowWatcher?
+    private var progressWatcher: CurrentProfileContext?
     private var progressSourceWatcher: FlowWatcher?
     private var episodeShuffleWatcher: FlowWatcher?
     private var posterPatternWatcher: FlowWatcher?
@@ -897,10 +897,14 @@ final class HomeViewModel: ObservableObject {
         }
 
         // Watch progress → Continue Watching row.
-        progressWatcher = FlowWatcherKt.watch(WatchProgressRepository.shared.uiState) { [weak self] _ in
+        // Ownership 2.15: re-renders on the profile state OR the owner's view, and the rows are
+        // the view's only when it belongs to the profile the state displays (CurrentProfileContext).
+        let progressContext = CurrentProfileContext { [weak self] _ in
             guard let self, self.pipelineGeneration == gen else { return }
             self.refreshContinueWatching()
         }
+        progressContext.start()
+        progressWatcher = progressContext
 
         // Episode Shuffle: the master switch or a show's toggle changes the badge without touching
         // any progress entry.
@@ -1098,9 +1102,9 @@ final class HomeViewModel: ObservableObject {
         // Kotlin data classes bridge `equals` as `isEqual`, so `!=` is a structural compare. The
         // progress flow emits on every playback save while Home sits under the player; an
         // unchanged row must not republish.
-        inProgressContinueWatching = WatchProgressRepository.shared.continueWatchingRow(
+        inProgressContinueWatching = CurrentProfileContext.current()?.continueWatchingRow(
             limit: ContinueWatchingRowKt.ContinueWatchingRowScanLimit
-        )
+        ) ?? []
         publishContinueWatching()
         scheduleNextUpRefresh()
     }
@@ -1181,7 +1185,7 @@ final class HomeViewModel: ObservableObject {
         seedGateWatcher?.cancel()
         homeWatcher?.cancel()
         noSourcesSyncWatcher?.cancel()
-        progressWatcher?.cancel()
+        progressWatcher?.stop()
         progressSourceWatcher?.cancel()
         episodeShuffleWatcher?.cancel()
         posterPatternWatcher?.cancel()

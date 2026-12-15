@@ -103,7 +103,7 @@ final class DetailViewModel: ObservableObject {
     private var detailWatcher: FlowWatcher?
     private var watchedWatcher: FlowWatcher?
     private var libraryWatcher: FlowWatcher?
-    private var progressWatcher: FlowWatcher?
+    private var progressWatcher: CurrentProfileContext?
     private var cwPrefsWatcher: FlowWatcher?
     /// C (upstream `972109f9`): re-evaluates `isPlayEnabled` when the installed-addon set changes,
     /// so enabling an addon (or a plugin scraper elsewhere) re-enables Play without the user
@@ -242,11 +242,13 @@ final class DetailViewModel: ObservableObject {
             guard let self else { return }
             self.refreshFlags(episodes: false)
         }
-        progressWatcher = FlowWatcherKt.watch(WatchProgressRepository.shared.uiState) { [weak self] emitted in
+        let progressContext = CurrentProfileContext { [weak self] frame in
             guard let self else { return }
-            if let state = emitted as? WatchProgressUiState { self.latestProgressEntries = state.entries }
+            self.latestProgressEntries = frame.entries
             self.refreshFlags()
         }
+        progressContext.start()
+        progressWatcher = progressContext
         cwPrefsWatcher = FlowWatcherKt.watch(ContinueWatchingPreferencesRepository.shared.uiState) { [weak self] emitted in
             guard let self else { return }
             if let state = emitted as? ContinueWatchingPreferencesUiState { self.latestCwPrefs = state }
@@ -294,7 +296,7 @@ final class DetailViewModel: ObservableObject {
         detailWatcher?.cancel(); detailWatcher = nil
         watchedWatcher?.cancel(); watchedWatcher = nil
         libraryWatcher?.cancel(); libraryWatcher = nil
-        progressWatcher?.cancel(); progressWatcher = nil
+        progressWatcher?.stop(); progressWatcher = nil
         cwPrefsWatcher?.cancel(); cwPrefsWatcher = nil
         addonWatcher?.cancel(); addonWatcher = nil
         shuffleWatcher?.cancel(); shuffleWatcher = nil
@@ -624,7 +626,7 @@ final class DetailViewModel: ObservableObject {
             // read the primary action's own episode entry too. Skipped when the position decides.
             var episodeEntry: WatchProgressEntry?
             if (resumeMs ?? 0) <= 0, let action = seriesAction {
-                episodeEntry = WatchProgressRepository.shared.progressForVideo(
+                episodeEntry = CurrentProfileContext.progressForVideo(
                     videoId: action.videoId, parentMetaId: id,
                     seasonNumber: action.seasonNumber, episodeNumber: action.episodeNumber
                 )
@@ -637,7 +639,7 @@ final class DetailViewModel: ObservableObject {
         }
         if meta == nil, preview.type == "series" { return false }
         let videoId = meta?.id ?? id
-        let entry = WatchProgressRepository.shared.progressForVideo(
+        let entry = CurrentProfileContext.progressForVideo(
             videoId: videoId, parentMetaId: videoId, seasonNumber: nil, episodeNumber: nil
         )
         return DetailStartOver.isAvailable(isSeries: false, seriesResumePositionMs: nil,
@@ -871,7 +873,7 @@ final class DetailViewModel: ObservableObject {
             } else {
                 videoId = episode.id.isEmpty ? id : episode.id
             }
-            let completed = WatchProgressRepository.shared.progressForVideo(
+            let completed = CurrentProfileContext.progressForVideo(
                 videoId: videoId,
                 parentMetaId: id,
                 seasonNumber: season,
@@ -886,7 +888,7 @@ final class DetailViewModel: ObservableObject {
         detailWatcher?.cancel()
         watchedWatcher?.cancel()
         libraryWatcher?.cancel()
-        progressWatcher?.cancel()
+        progressWatcher?.stop()
         cwPrefsWatcher?.cancel()
         addonWatcher?.cancel()
         shuffleWatcher?.cancel()

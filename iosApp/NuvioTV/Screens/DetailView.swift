@@ -1465,7 +1465,7 @@ struct DetailView: View {
             // P3.3: the movie's saved entry, looked up the way `DetailViewModel` does for movies.
             // Review r1: a finished entry offers nothing (the players start a completed title from
             // 0, see `MPVPlayerView` / `PlaybackProgressRecorder.resumePositionSec`).
-            let entry = WatchProgressRepository.shared.progressForVideo(
+            let entry = CurrentProfileContext.progressForVideo(
                 videoId: streamVideoId, parentMetaId: streamVideoId, seasonNumber: nil, episodeNumber: nil)
                 .flatMap { $0.isCompleted ? nil : $0 }
             StreamPickerView(type: preview.type, videoId: streamVideoId, title: title,

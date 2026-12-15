@@ -333,7 +333,7 @@ struct EpisodesSection: View {
         }) { route in
             // P3.3: the episode's saved entry for the resume pill. Review r1: a finished entry
             // offers nothing (the players start a completed episode from 0).
-            let entry = WatchProgressRepository.shared.progressForVideo(
+            let entry = CurrentProfileContext.progressForVideo(
                 videoId: Self.episodeVideoId(metaId: route.meta.id, episode: route.episode),
                 parentMetaId: route.meta.id,
                 seasonNumber: route.episode.season, episodeNumber: route.episode.episode)

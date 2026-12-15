@@ -1760,7 +1760,7 @@ struct StreamPickerView: View {
     private func openExternallyNow(urlString: String, stream: StreamItem, listed: StreamItem, playerId: String,
                                    addonSubtitles: [AddonSubtitle], fallbackToInternal: Bool, autoAttempt: Int?,
                                    requestStamp: StreamRequestStamp<IdentityToken?>?, provenance: HandoffProvenance) {
-        let progress = WatchProgressRepository.shared.progressForVideo(
+        let progress = CurrentProfileContext.progressForVideo(
             videoId: videoId,
             parentMetaId: parentMetaId,
             seasonNumber: season.map { KotlinInt(int: Int32($0)) },
