@@ -60,7 +60,11 @@ sealed interface LoadState {
 
     data class Unloaded(override val seq: Long) : LoadState
 
-    /** A signed-in slot whose row has no server id, or a profile replaced while loaded: nothing loaded or shown (2.10). */
+    /**
+     * Writes refused (A1), for one of two reasons (2.10). A signed-in row with no server id (the load
+     * step): nothing loaded or shown. A profile replaced while loaded (the list hook): the old memory
+     * and view stay under the old ref until the reload, and screens hide them (2.15, I2).
+     */
     data class Held(val account: AccountKey, val slot: Int, override val seq: Long) : LoadState
 
     data class Loaded(val ref: ProfileRef, override val seq: Long) : LoadState
