@@ -1,6 +1,8 @@
 package com.nuvio.app.features.trakt
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.features.tracking.ProviderLabel
 import com.nuvio.app.features.tracking.TrackingProgressProvider
 import com.nuvio.app.features.tracking.TrackingProgressSnapshot
 import com.nuvio.app.features.tracking.TrackingProviderId
@@ -114,13 +116,22 @@ object TraktTrackingProgressProvider : TrackingProgressProvider {
         )
     }
 
-    override fun captureRequestLabel(): Long? = TraktProgressRepository.currentRequestId()
+    override fun captureLabel(slot: Int): ProviderLabel = ProviderLabel.TraktRequest(TraktProgressRepository.currentRequestId())
 
     override suspend fun removeProgress(entries: Collection<WatchProgressEntry>) {
-        removeProgress(entries, captured = null)
+        removeEntries(entries, captured = null)
     }
 
-    override suspend fun removeProgress(entries: Collection<WatchProgressEntry>, captured: Long?) {
+    override suspend fun removeProgress(entries: Collection<WatchProgressEntry>, captured: ProviderLabel?) {
+        val id = (captured as? ProviderLabel.TraktRequest)?.id
+        if (id == null && IdentityGate.barrierMode) {
+            log.i { "[WatchState] Trakt removal dropped: no label captured" }
+            return
+        }
+        removeEntries(entries, id)
+    }
+
+    private suspend fun removeEntries(entries: Collection<WatchProgressEntry>, captured: Long?) {
         var sentAny = false
         entries
             .filter { entry -> isTraktCompatibleId(entry.parentMetaId) }

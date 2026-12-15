@@ -1,5 +1,9 @@
 package com.nuvio.app.features.watchprogress
 
+import com.nuvio.app.features.watchstate.PersistWriter
+import com.nuvio.app.features.watchstate.StagedWrite
+import com.nuvio.app.features.tracking.TrackingProgressSnapshot
+import com.nuvio.app.features.tracking.ProviderLabel
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
@@ -510,11 +514,33 @@ object WatchProgressRepository {
     private val _followedShows = MutableStateFlow<List<WatchProgressEntry>>(emptyList())
     val followedShows: StateFlow<List<WatchProgressEntry>> = _followedShows.asStateFlow()
 
+    // Store state of the loaded profile (2.6, inventory in o1a/inventory.md): in barrier mode each is
+    // written only inside an owner section; a write after a section ends fails in strict mode.
     private var hasLoaded = false
+        set(value) {
+            OwnerGuard.check("hasLoaded")
+            field = value
+        }
     private var hasLoadedNuvioRemoteProgress = false
+        set(value) {
+            OwnerGuard.check("hasLoadedNuvioRemoteProgress")
+            field = value
+        }
     private var currentProfileId: Int = 1
+        set(value) {
+            OwnerGuard.check("currentProfileId")
+            field = value
+        }
     private var profileGeneration: Long = 0L
+        set(value) {
+            OwnerGuard.check("profileGeneration")
+            field = value
+        }
     private var activeSource: WatchProgressSource = WatchProgressSource.NUVIO_SYNC
+        set(value) {
+            OwnerGuard.check("activeSource")
+            field = value
+        }
     private val _activeSourceState = MutableStateFlow(activeSource)
     // Fork: public (upstream: internal) — composeApp HomeScreen consumes this cross-module.
     val activeSourceState: StateFlow<WatchProgressSource> = _activeSourceState.asStateFlow()
@@ -550,8 +576,22 @@ object WatchProgressRepository {
     private val providerMetadataOverlay = ProviderProgressMetadataOverlay()
     private val nuvioPullMutex = Mutex()
     private var lastSuccessfulPushEpochMs = 0L
+        set(value) {
+            OwnerGuard.check("lastSuccessfulPushEpochMs")
+            field = value
+        }
+    // The stored delta cursor is store state like the entries (2.6): in barrier mode it is written
+    // only inside an owner section, so a write after a section ends fails in strict mode (round 1 #3).
     private var deltaCursorEventId = 0L
+        set(value) {
+            OwnerGuard.check("deltaCursorEventId")
+            field = value
+        }
     private var deltaInitialized = false
+        set(value) {
+            OwnerGuard.check("deltaInitialized")
+            field = value
+        }
     private val remoteWriteDeduplicator = RemoteProgressWriteDeduplicator()
     internal var syncAdapter: ProgressSyncAdapter = SupabaseProgressSyncAdapter
 
@@ -559,10 +599,17 @@ object WatchProgressRepository {
     // load and clear steps drive, and the pull tickets. composeApp never reaches any of it (OW16).
 
     /** 2.6.1: one writer; every request carries the section's slot, account, seq and stamp. */
-    internal val ownedPersistQueue = OwnerPersistQueue<Int, StoredWatchProgressPayload>(name = "progress", scope = syncScope) { request ->
-        val payload = request.payload
-        WatchProgressStorage.saveKey(
-            watchProgressPayloadKey(request.key),
+    internal val ownedPersistQueue = OwnerPersistQueue<Int, StoredWatchProgressPayload>(
+        name = "progress",
+        scope = syncScope,
+        writer = PersistWriter { request, writeId -> progressStagedWrite(request.key, request.payload, writeId) },
+    )
+
+    /** Q13: the data write to a temporary file; the queue renames it (or discards it, abandoned). */
+    private fun progressStagedWrite(slot: Int, payload: StoredWatchProgressPayload, writeId: Long): StagedWrite? =
+        WatchProgressStorage.stageKey(
+            watchProgressPayloadKey(slot),
+            "w$writeId",
             WatchProgressCodec.encodePayload(
                 entries = payload.entries,
                 lastSuccessfulPushEpochMs = payload.lastSuccessfulPushEpochMs,
@@ -571,8 +618,7 @@ object WatchProgressRepository {
                 dirtyProgressKeys = payload.dirtyProgressKeys,
                 owner = payload.owner,
             ),
-        )
-    }
+        )?.let(StagedWrite::of)
 
     /** 2.6: what the owner's load and clear steps call (installed on tvOS by the barrier router). */
     internal val ownedProgressStore: OwnedProgressStore = object : OwnedProgressStore {
@@ -899,6 +945,18 @@ object WatchProgressRepository {
             return false
         }
 
+        if (IdentityGate.barrierMode) {
+            // 2.6.2 cache-first: a load installs while the phase is Applying, when Simkl and MDBList
+            // give no label, so it publishes none of their rows (2.15's empty state). The first
+            // refresh after settle shows the cached rows before the network: (1) in this pull's
+            // apply section, under the label current then; (2) the cache is the profile's own
+            // (Simkl snapshotIfLive's stamp, MDBList's projection scope); (3) only through the
+            // owner's labelled read into WatchView (publish); (4) a later switch ends this pull's
+            // ticket, so the apply is refused and nothing is published.
+            applyPull(profileId, operationGeneration, "providerCached") {
+                if (activeSource.providerId == provider.providerId) publish()
+            }
+        }
         return try {
             provider.refresh(force = force, sourceChanged = sourceChanged)
             if (IdentityGate.barrierMode) {
@@ -941,10 +999,10 @@ object WatchProgressRepository {
         provider: TrackingProgressProvider,
         entries: Collection<WatchProgressEntry>,
         reason: String,
-        captured: Long? = null,
+        captured: ProviderLabel? = null,
     ) {
         try {
-            if (captured != null) provider.removeProgress(entries, captured) else provider.removeProgress(entries)
+            if (IdentityGate.barrierMode) provider.removeProgress(entries, captured) else provider.removeProgress(entries)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
@@ -1131,8 +1189,8 @@ object WatchProgressRepository {
             val previousCursor = cursor
             cursor = maxOf(cursor, events.maxOf { it.eventId })
             cursorAdvanced = cursorAdvanced || cursor > previousCursor
-            deltaCursorEventId = cursor
-            deltaInitialized = true
+            // The stored cursor was written inside the page's section (2.6): a write here, after the
+            // unlock, could land on another load's cursor.
             log.d {
                 "Watch progress delta page $page applied for profile $profileId: " +
                     "appliedUpserts=${pageResult.appliedUpserts} appliedDeletes=${pageResult.appliedDeletes} " +
@@ -2104,7 +2162,7 @@ object WatchProgressRepository {
     private fun publish() {
         val entries = currentEntries()
         val sortedEntries = entries.sortedByDescending { it.lastUpdatedEpochMs }
-        val providerSnapshot = activeProgressProvider()?.snapshot()
+        val providerSnapshot = activeProgressProvider()?.let(::providerSnapshot)
         publishFollowedShows()
         _uiState.value = projectWatchProgressUiState(
             source = activeSource,
@@ -2231,7 +2289,7 @@ object WatchProgressRepository {
             syncScope.launch { removeProviderProgress(provider, entries, reason) }
             return
         }
-        val captured = provider.captureRequestLabel()
+        val captured = provider.captureLabel(currentProfileId)
         afterOwnedUnlock { syncScope.launch { removeProviderProgress(provider, entries, reason, captured) } }
     }
 
@@ -2446,6 +2504,8 @@ object WatchProgressRepository {
         providerMetadataOverlay.clear()
         clearLocalEntries()
         metadataEnrichmentBackoff.clear()
+        // Keyed by slot, not account: the next account's slot must not inherit this one's recent sends.
+        remoteWriteDeduplicator.clear()
         synchronized(barrierPullsLock) { barrierPulls.clear() }
         lastSuccessfulPushEpochMs = 0L
         deltaCursorEventId = 0L
@@ -2502,7 +2562,7 @@ object WatchProgressRepository {
         val projectedEntries = projectWatchProgressSourceEntries(
             source = activeSource,
             nuvioEntries = localEntriesSnapshot(),
-            providerEntries = provider?.snapshot()?.entries.orEmpty(),
+            providerEntries = provider?.let(::providerSnapshot)?.entries.orEmpty(),
             canProviderRepresent = { contentId ->
                 provider?.canRepresentContentId(contentId) ?: true
             },
@@ -2542,9 +2602,17 @@ object WatchProgressRepository {
             // the Upcoming row for the rest of the session.
             providerEntries = TrackingProviderRegistry.progressProviders()
                 .filter { provider -> TrackingProviderRegistry.isAuthenticated(provider.providerId) }
-                .flatMap { provider -> provider.snapshot().entries },
+                .flatMap { provider -> providerSnapshot(provider).entries },
         )
     }
+
+    /**
+     * 2.6.2 Reads: barrier mode takes a provider's rows only under the label of the loaded profile,
+     * captured here (inside the publishing section), so a provider cache that still holds another
+     * profile's rows publishes none. Base mode: the provider's snapshot as today.
+     */
+    private fun providerSnapshot(provider: TrackingProgressProvider): TrackingProgressSnapshot =
+        if (IdentityGate.barrierMode) provider.snapshotFor(provider.captureLabel(currentProfileId)) else provider.snapshot()
 
     private fun localEntriesSnapshot(): List<WatchProgressEntry> =
         synchronized(entriesLock) {

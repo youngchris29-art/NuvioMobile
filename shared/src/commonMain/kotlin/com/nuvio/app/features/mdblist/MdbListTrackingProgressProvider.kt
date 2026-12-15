@@ -1,5 +1,8 @@
 package com.nuvio.app.features.mdblist
 
+import co.touchlab.kermit.Logger
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.features.tracking.ProviderLabel
 import com.nuvio.app.features.tracking.TrackingProgressProvider
 import com.nuvio.app.features.tracking.TrackingProgressSnapshot
 import com.nuvio.app.features.tracking.TrackingProviderId
@@ -46,8 +49,37 @@ class MdbListTrackingProgressProvider internal constructor(
         )
     }
 
-    override suspend fun removeProgress(entries: Collection<WatchProgressEntry>) {
-        val scope = sync.currentScope()
+    override suspend fun removeProgress(entries: Collection<WatchProgressEntry>) =
+        removeWithScope(entries, sync.currentScope())
+
+    // Ownership spec 2.6.2: MDBList's scope names the profile and the account generation. The owner
+    // reads rows only while the scope captured for the loaded slot is still current (a scope changes
+    // only in the profile fan-out, which cannot run while the section holds the commit lock), and a
+    // removal writes on the scope captured in its requesting section (`sync.write` checks it).
+    override fun captureLabel(slot: Int): ProviderLabel? =
+        runCatching { sync.currentScope() }.getOrNull()?.takeIf { it.profileId == slot }?.let(ProviderLabel::MdbListScope)
+
+    override fun snapshotFor(label: ProviderLabel?): TrackingProgressSnapshot {
+        if (!IdentityGate.barrierMode) return snapshot()
+        val scoped = label as? ProviderLabel.MdbListScope ?: return TrackingProgressSnapshot()
+        if (runCatching { sync.currentScope() }.getOrNull() != scoped.scope) return TrackingProgressSnapshot()
+        // The cached projection is this profile's own: it carries the scope it was loaded under
+        // (loadCurrent checks the account's user id), and only that scope's rows are read.
+        if (sync.progressState.value.scope != scoped.scope) return TrackingProgressSnapshot()
+        return snapshot()
+    }
+
+    override suspend fun removeProgress(entries: Collection<WatchProgressEntry>, captured: ProviderLabel?) {
+        if (!IdentityGate.barrierMode) return removeProgress(entries)
+        val scoped = captured as? ProviderLabel.MdbListScope
+        if (scoped == null) {
+            Logger.withTag("WatchState").i { "[WatchState] MDBList removal dropped: no label captured" }
+            return
+        }
+        removeWithScope(entries, scoped.scope)
+    }
+
+    private suspend fun removeWithScope(entries: Collection<WatchProgressEntry>, scope: MdbListAuthScope) {
         entries.distinctBy { Triple(it.parentMetaId, it.seasonNumber, it.episodeNumber) }.forEach { entry ->
             // MDBList holds TMDB's numbering: the row's tracking key names the episode whichever
             // numbering the row shows; a row without one (built elsewhere) is taken for the add-on's.

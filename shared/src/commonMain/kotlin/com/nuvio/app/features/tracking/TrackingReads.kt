@@ -171,14 +171,25 @@ interface TrackingProgressProvider {
     suspend fun removeProgress(entries: Collection<WatchProgressEntry>)
 
     /**
-     * Ownership spec 2.6.2: the provider cache's request label, read by the owner inside the
-     * section that requests a removal. Null for providers without one.
+     * Ownership spec 2.6.2: the identity this provider's cache and sends are bound to, read by the
+     * owner inside a section of the profile loaded at [slot]. Null when the provider's state is not
+     * that profile's (a switch not yet seen by the provider, a phase that is not Open).
      */
-    fun captureRequestLabel(): Long? = null
+    fun captureLabel(slot: Int): ProviderLabel? = null
 
-    /** Removal with the label captured in the requesting section; providers without labels ignore it. */
+    /**
+     * The provider's rows only while they still belong to [label] (2.6.2 Reads); barrier mode passes
+     * the label captured in the publishing section. A provider without its own label returns
+     * [snapshot] (Trakt: its cache is reset at every apply start and its writes go through publishIf).
+     */
+    fun snapshotFor(label: ProviderLabel?): TrackingProgressSnapshot = snapshot()
+
+    /**
+     * Removal bound to the label captured in the requesting section (2.14: identity-safe, a single
+     * attempt as today). A null or stale label sends nothing.
+     */
     @Suppress("UNUSED_PARAMETER")
-    suspend fun removeProgress(entries: Collection<WatchProgressEntry>, captured: Long?) {
+    suspend fun removeProgress(entries: Collection<WatchProgressEntry>, captured: ProviderLabel?) {
         removeProgress(entries)
     }
     fun applyOptimisticRemoval(entries: Collection<WatchProgressEntry>) = Unit
@@ -193,4 +204,16 @@ interface TrackingProgressProvider {
     fun normalizeParentContentId(parentContentId: String, videoId: String?): String = parentContentId
     suspend fun refreshEpisodeProgress(contentId: String, forceRefresh: Boolean) = Unit
     fun isHiddenFromProgress(contentId: String): Boolean = false
+}
+
+/**
+ * Ownership spec 2.6.2: the label of a provider's per-profile state, captured inside an owner section
+ * and checked by the provider before it publishes rows or sends. Trakt: its request id. Simkl: the
+ * identity stamp of the loaded slot (wave 4, `snapshotIfLive`, `beginCapture`). MDBList: its scope,
+ * which names the profile and the account generation (`MdbListAuthScope`).
+ */
+sealed interface ProviderLabel {
+    data class TraktRequest(val id: Long) : ProviderLabel
+    data class SimklStamp(val stamp: com.nuvio.app.core.identity.WorkStamp, val slot: Int) : ProviderLabel
+    data class MdbListScope(val scope: com.nuvio.app.features.mdblist.MdbListAuthScope) : ProviderLabel
 }

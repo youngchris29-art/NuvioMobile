@@ -1,5 +1,6 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.features.tracking.ProviderLabel
 import com.nuvio.app.core.identity.BarrierEvent
 import com.nuvio.app.core.identity.DrainEnd
 import com.nuvio.app.core.identity.IdentityGate
@@ -291,8 +292,8 @@ class TraktProgressOwnershipTest {
     fun providerCapturesTheLabelAndForwardsIt() = blocking {
         installFakes()
         val provider = TraktTrackingProgressProvider
-        assertEquals(repo.currentRequestId(), provider.captureRequestLabel())
-        val stale = provider.captureRequestLabel()
+        assertEquals(ProviderLabel.TraktRequest(repo.currentRequestId()), provider.captureLabel(1))
+        val stale = provider.captureLabel(1)
         bump()
         provider.removeProgress(listOf(movie("tt1")), stale)
         assertTrue(getUrls.isEmpty() && rawCalls.isEmpty())

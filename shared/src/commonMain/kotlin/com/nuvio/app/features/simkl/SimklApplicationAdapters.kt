@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.WorkStamp
 import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.tracking.ProviderLabel
 import com.nuvio.app.features.tracking.TrackingHistoryItem
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingProgressProvider
@@ -367,6 +368,10 @@ object SimklProgressRepository {
      * W4 C3 (10.16.3, playback removal): one operation, stamped at the entry, for every DELETE
      * (each carries its credential and its pre-send check), then the commit on that operation.
      */
+    /** Ownership spec 2.6.2 / 2.14: the removal on the stamp captured in the requesting owner section. */
+    internal suspend fun removeProgressStamped(entries: Collection<WatchProgressEntry>, stamp: WorkStamp) =
+        removeProgressBound(entries, stamp)
+
     private suspend fun removeProgressBound(entries: Collection<WatchProgressEntry>, stamp: WorkStamp?) {
         val sessionIds = entries.mapNotNullTo(linkedSetOf()) { entry ->
             entry.progressKey
@@ -442,6 +447,34 @@ object SimklTrackingProgressProvider : TrackingProgressProvider {
 
     override suspend fun removeProgress(entries: Collection<WatchProgressEntry>) =
         SimklProgressRepository.removeProgress(entries)
+
+    // Ownership spec 2.6.2: the owner reads Simkl only through snapshotIfLive with the stamp of the
+    // loaded slot, and a removal carries the stamp captured in its requesting section.
+    override fun captureLabel(slot: Int): ProviderLabel? =
+        if (IdentityGate.barrierMode) IdentityGate.stamp()?.let { ProviderLabel.SimklStamp(it, slot) } else null
+
+    override fun snapshotFor(label: ProviderLabel?): TrackingProgressSnapshot {
+        if (!IdentityGate.barrierMode) return snapshot()
+        val stamped = label as? ProviderLabel.SimklStamp ?: return TrackingProgressSnapshot()
+        val live = SimklSyncRepository.snapshotIfLive(stamped.stamp, stamped.slot)
+        val state = SimklProgressRepository.uiState.value
+        return TrackingProgressSnapshot(
+            entries = live.toSimklProgressEntries(),
+            hiddenContentIds = live.hiddenFromContinueWatchingContentIds(),
+            hasLoadedRemoteProgress = state.hasLoadedRemoteProgress,
+            errorMessage = state.errorMessage,
+        )
+    }
+
+    override suspend fun removeProgress(entries: Collection<WatchProgressEntry>, captured: ProviderLabel?) {
+        if (!IdentityGate.barrierMode) return removeProgress(entries)
+        val stamped = captured as? ProviderLabel.SimklStamp
+        if (stamped == null) {
+            Logger.withTag("WatchState").i { "[WatchState] Simkl removal dropped: no label captured" }
+            return
+        }
+        SimklProgressRepository.removeProgressStamped(entries, stamped.stamp)
+    }
 
     override fun isHiddenFromProgress(contentId: String): Boolean =
         SimklSyncRepository.state.value.snapshot.isHiddenFromContinueWatching(contentId)
