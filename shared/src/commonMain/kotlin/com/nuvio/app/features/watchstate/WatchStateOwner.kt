@@ -284,6 +284,10 @@ object WatchStateOwner {
                     log.i { "[WatchState] pull dropped (${outcome.reason}) site=$site seq=${ticket.seq}" }
                     PullApplied.Dropped
                 }
+                // Backstop: unreachable through WatchProgressRepository today, because every writer of
+                // the stored delta cursor runs under nuvioPullMutex, so no write lands while a page is
+                // held. Pinned by `a forced snapshot started while a delta page is held waits for the
+                // page` (WatchProgressBarrierSweepTest); the rule itself by PullApplyDecisionTest.
                 is PullApplyOutcome.Apply -> if (cursor != null && !outcome.advanceCursor) {
                     log.i { "[WatchState] pull page dropped: the cursor moved site=$site seq=${ticket.seq} (pull owed again)" }
                     PullApplied.Dropped

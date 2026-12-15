@@ -1,6 +1,5 @@
 package com.nuvio.app.core.bootstrap
 
-import com.nuvio.app.features.trakt.TraktProgressRepository
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.core.account.AccountDataCleanerProvider
 import com.nuvio.app.core.account.AccountDataStores
@@ -268,7 +267,7 @@ private fun installIdentityBarrier() {
     IdentityRevocation.required = true
     // Ownership spec O1a (2.6, 2.6.2): the progress store's owner. TPR's request-id bump runs in
     // the apply-start hook; the owed pull is the coordinator's refresh of the loaded profile.
-    WatchStateOwner.applyStartTargets = listOf(TraktProgressRepository::onApplyStartLocked)
+    WatchStateOwner.applyStartTargets = com.nuvio.app.features.watchstate.progressApplyStartTargets
     WatchStateOwner.install(WatchProgressRepository.ownedProgressStore) { seq ->
         val slot = WatchStateOwner.view.value.takeIf { it.seq == seq }?.ref?.slot ?: return@install
         WatchProgressSourceCoordinator.refreshActiveSource(profileId = slot, force = true)

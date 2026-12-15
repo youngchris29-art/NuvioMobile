@@ -43,3 +43,10 @@ internal interface OwnedProgressStore {
     /** The store file's queue (open, reopen, close). */
     val persistControl: PersistQueueControl<Int>
 }
+
+/**
+ * The owner's apply-start targets for the progress store (2.6, 2.6.2): Trakt's request-id bump. One
+ * list, read by TvOsProviderInstaller and by the test fixture, so the two cannot drift.
+ */
+internal val progressApplyStartTargets: List<() -> Unit>
+    get() = listOf(com.nuvio.app.features.trakt.TraktProgressRepository::onApplyStartLocked)

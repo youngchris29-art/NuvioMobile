@@ -14,6 +14,7 @@ import com.nuvio.app.core.identity.TransitionKind
 import com.nuvio.app.features.player.PlayerPlaybackSnapshot
 import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.watchstate.WatchView
+import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.trakt.TraktProgressRepository
 import com.nuvio.app.features.watching.sync.ProgressDeltaEvent
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
@@ -70,7 +71,15 @@ internal class RecordingSyncAdapter : ProgressSyncAdapter {
     @kotlin.concurrent.Volatile var pullGate: CompletableDeferred<Unit>? = null
     val pullStarted = Channel<Unit>(Channel.UNLIMITED)
 
+    /** When set, `pullDelta` signals [deltaStarted] and suspends on it (a delta page fetch in flight). */
+    @kotlin.concurrent.Volatile var deltaGate: CompletableDeferred<Unit>? = null
+    val deltaStarted = Channel<Unit>(Channel.UNLIMITED)
+
+    /** Runs inside every `pull` call, before the gate. */
+    @kotlin.concurrent.Volatile var onPull: () -> Unit = {}
+
     override suspend fun pull(profileId: Int, sinceLastWatched: Long?, limit: Int?): List<ProgressSyncRecord> {
+        onPull()
         pullStarted.trySend(Unit)
         pullGate?.await()
         return records
@@ -78,8 +87,11 @@ internal class RecordingSyncAdapter : ProgressSyncAdapter {
 
     override suspend fun getDeltaCursor(profileId: Int): Long? = cursor
 
-    override suspend fun pullDelta(profileId: Int, sinceEventId: Long, limit: Int): List<ProgressDeltaEvent> =
-        deltaPages.tryReceive().getOrNull() ?: emptyList()
+    override suspend fun pullDelta(profileId: Int, sinceEventId: Long, limit: Int): List<ProgressDeltaEvent> {
+        deltaStarted.trySend(Unit)
+        deltaGate?.await()
+        return deltaPages.tryReceive().getOrNull() ?: emptyList()
+    }
 
     override suspend fun push(profileId: Int, entries: Collection<WatchProgressEntry>) {
         pushes.trySend(entries.toList())
@@ -329,7 +341,7 @@ class WatchProgressBarrierSweepTest {
     // ------------------------------------------------------------------ user removals
 
     @Test
-    fun `clearProgress by video removes the row, the stored entry and pushes the delete`() = runTest {
+    fun `clearProgress by video removes the row and the stored entry and pushes the delete`() = runTest {
         WatchProgressRepository.clearProgress("tt-a")
 
         assertEquals(setOf("tt-b"), viewIds())
@@ -776,10 +788,129 @@ class WatchProgressBarrierSweepTest {
         assertTrue(file.entries.none { it.title == "STALE" })
     }
 
+    // ------------------------------------------------------------------ tracker refresh with real rows
+
+    private val traktPlayback =
+        """[{"progress":40.0,"paused_at":"2026-12-01T00:00:00.000Z","movie":{"title":"Trakt Movie","ids":{"imdb":"tt1234567"}}}]"""
+
+    /** The real Trakt provider over its own seams: the playback payload for movies, `[]` for everything else. */
+    private fun installTraktFakes(entered: Channel<Unit>? = null, gate: CompletableDeferred<Unit>? = null) {
+        WatchProgressRepository.providerAuthenticatedForTest = { true }
+        TraktProgressRepository.headersProvider = { mapOf("Authorization" to "Bearer test") }
+        TraktProgressRepository.authenticatedProvider = { true }
+        TraktProgressRepository.getHook = { url, _ ->
+            if (url.endsWith("/sync/playback/movies")) {
+                entered?.trySend(Unit)
+                gate?.await()
+                traktPlayback
+            } else {
+                "[]"
+            }
+        }
+        TraktProgressRepository.rawHook = { _, url, _, _ ->
+            RawHttpResponse(status = 404, statusText = "", url = url, body = "", headers = emptyMap())
+        }
+        TraktProgressRepository.addonMetaFetcher = { _, _ -> null }
+        WatchProgressRepository.metaFetcher = { _, _ -> null }
+    }
+
+    private suspend fun refreshTrakt() = WatchProgressRepository.refreshForSource(
+        profileId = 1,
+        source = WatchProgressSource.TRAKT,
+        sourceChanged = true,
+        force = true,
+    )
+
+    @Test
+    fun `a tracker refresh that returns rows lands them in the view under the load and marks the pull`() = runTest {
+        installTraktFakes()
+
+        refreshTrakt()
+
+        val view = awaitView { v -> v.progress.entries.any { it.videoId == "tt1234567" } }
+        assertEquals(ref, view.ref)
+        assertEquals(WatchProgressSource.TRAKT, view.progress.source)
+        assertFalse(WatchStateOwner.isPullOwed(), "providerRefresh's apply marked the pull")
+    }
+
+    @Test
+    fun `a tracker refresh that returns after the load moved reaches nothing of the new load`() = runTest {
+        val entered = Channel<Unit>(Channel.UNLIMITED)
+        val gate = CompletableDeferred<Unit>()
+        installTraktFakes(entered, gate)
+
+        val pull = async(Dispatchers.Default) { refreshTrakt() }
+        awaitReceive(entered)
+        val seqBefore = WatchStateOwner.loadStateForTest().seq
+        // loadInApply runs the apply-start hooks first, as a real apply does: Trakt's request id moves.
+        OwnerFixture.loadInApply(1)
+        assertTrue(WatchStateOwner.loadStateForTest().seq > seqBefore, "the load moved")
+        val viewBefore = WatchStateOwner.view.value
+        val fileBefore = readStoredFile()
+
+        gate.complete(Unit)
+        pull.await()
+
+        assertEquals(viewBefore, WatchStateOwner.view.value, "the stale refresh changed the new load's view")
+        assertTrue(WatchStateOwner.view.value.progress.entries.none { it.videoId == "tt1234567" })
+        assertEquals(fileBefore, readStoredFile())
+        assertTrue(WatchStateOwner.isPullOwed(), "the dropped refresh stays owed for the new load")
+    }
+
+    @Test
+    fun `a forced snapshot started while a delta page is held waits for the page`() = runTest {
+        // Pins what makes the page's cursor-moved drop unreachable: nuvioPullMutex serialises the pulls.
+        WatchProgressRepository.nuvioSignedInForTest = { true }
+        WatchProgressRepository.metaFetcher = { _, id -> fakeMeta(id) }
+        adapter.cursor = 3L
+        adapter.records = listOf(serverRecord("tt-srv"))
+        assertTrue(refreshNuvio(force = false)) // deltaInit: the delta is initialised at cursor 3
+        watcher.awaitFile { it.deltaInitialized && it.deltaCursorEventId == 3L }
+        while (adapter.pullStarted.tryReceive().isSuccess) Unit
+
+        adapter.deltaPages.trySend(
+            listOf(
+                ProgressDeltaEvent(
+                    eventId = 4L, operation = "upsert", progressKey = sweepEntry("tt-delta").resolvedProgressKey(),
+                    contentId = "tt-delta", contentType = "movie", videoId = "tt-delta",
+                    position = 40_000L, duration = 120_000L, lastWatched = 6_000L,
+                ),
+            ),
+        )
+        val deltaGate = CompletableDeferred<Unit>()
+        adapter.deltaGate = deltaGate
+        val seenAtSnapshotPull = Channel<Boolean>(Channel.UNLIMITED)
+        adapter.onPull = { seenAtSnapshotPull.trySend(viewEntry("tt-delta") != null) }
+        val page = async(Dispatchers.Default) { refreshNuvio(force = false) }
+        awaitReceive(adapter.deltaStarted) // the page fetch is in flight, holding the pull mutex
+        val viewBefore = WatchStateOwner.view.value
+        val fileBefore = readStoredFile()
+        adapter.cursor = 50L
+
+        val snapshot = async(Dispatchers.Default) { WatchProgressRepository.forceSnapshotRefreshFromServer(1) }
+        // A negative claim with no hook on the mutex: wait a bounded 200 ms of real time, then check
+        // that the snapshot's fetch has not reached the adapter and nothing moved.
+        withContext(Dispatchers.Default) { kotlinx.coroutines.delay(200) }
+        assertTrue(adapter.pullStarted.tryReceive().isFailure, "the snapshot fetch must wait for the held page")
+        assertEquals(viewBefore, WatchStateOwner.view.value)
+        assertEquals(fileBefore, readStoredFile(), "the stored cursor did not move")
+        assertEquals(3L, fileBefore?.deltaCursorEventId)
+
+        deltaGate.complete(Unit)
+        page.await()
+        snapshot.await()
+
+        // The page applied first: its row was in the view when the snapshot's fetch started.
+        assertEquals(true, awaitReceive(seenAtSnapshotPull))
+        val file = watcher.awaitFile { it.deltaCursorEventId == 50L }
+        assertTrue(file.deltaInitialized)
+        assertEquals(ref.toStoredStamp(), file.owner)
+    }
+
     // ------------------------------------------------------------------ persist path
 
     @Test
-    fun `a persist request carries the load's slot, account and stamp, and a stale seq is dropped`() = runTest {
+    fun `a persist request carries the load slot and account and stamp and a stale seq is dropped`() = runTest {
         WatchProgressRepository.upsertPlaybackProgress(sweepSession("tt-new"), sweepSnapshot(60_000L), syncRemote = false)
         val file = watcher.awaitFile { payload -> payload.entries.any { it.videoId == "tt-new" } }
         assertEquals(ref.toStoredStamp(), file.owner)

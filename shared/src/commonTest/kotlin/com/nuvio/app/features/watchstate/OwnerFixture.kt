@@ -74,6 +74,8 @@ internal object OwnerFixture {
         writeFile(slot, entries, stamp)
 
         WatchStateOwner.install(WatchProgressRepository.ownedProgressStore, owedPull)
+        // The same list TvOsProviderInstaller registers: Trakt's request-id bump runs at every apply start.
+        WatchStateOwner.applyStartTargets = progressApplyStartTargets
         IdentityGate.barrierMode = true
         IdentityLocks.strictLockOrder = true
         loadInApply(slot)
@@ -89,6 +91,8 @@ internal object OwnerFixture {
             open.copy(drained = DrainedOp(TransitionKind.ProfileSelect, DrainedStage.Applying, windowsAtBegin = 0, transitionId = transitionId)),
         )
         try {
+            // A real apply runs the apply-start hooks in the section that moves the phase (2.6).
+            IdentityLocks.withCommit { IdentityRuntime.applyStartHooks.forEach { it() } }
             IdentityLocks.withApply { WatchStateOwner.load() }
         } finally {
             IdentityRuntime.setForTest(open)
