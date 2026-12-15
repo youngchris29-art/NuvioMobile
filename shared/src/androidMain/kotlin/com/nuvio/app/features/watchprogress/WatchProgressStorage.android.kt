@@ -22,4 +22,16 @@ actual object WatchProgressStorage {
             ?.putString("${payloadKey}_$profileId", payload)
             ?.apply()
     }
+
+    actual fun loadKey(key: String): String? = preferences?.getString(key, null)
+
+    actual fun saveKey(key: String, payload: String): Boolean {
+        val editor = preferences?.edit() ?: return false
+        editor.putString(key, payload).apply()
+        return true
+    }
+
+    actual fun removeKey(key: String) {
+        preferences?.edit()?.remove(key)?.apply()
+    }
 }

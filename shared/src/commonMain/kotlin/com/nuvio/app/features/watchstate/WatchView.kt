@@ -2,7 +2,14 @@ package com.nuvio.app.features.watchstate
 
 import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.features.profiles.DisplayedProfile
+import com.nuvio.app.features.trakt.TraktSettingsRepository
+import com.nuvio.app.features.watchprogress.ContinueWatchingRowScanLimit
+import com.nuvio.app.features.watchprogress.WatchProgressClock
+import com.nuvio.app.features.watchprogress.WatchProgressEntry
+import com.nuvio.app.features.watchprogress.WatchProgressRepository
+import com.nuvio.app.features.watchprogress.buildContinueWatchingRowEntries
 import com.nuvio.app.features.watchprogress.WatchProgressUiState
+import com.nuvio.app.features.watchprogress.resolveProgressForVideo
 import com.nuvio.app.features.watchstate.rules.DisplayedIdentity
 import com.nuvio.app.features.watchstate.rules.RowsForDisplay
 import com.nuvio.app.features.watchstate.rules.RowsVerdict
@@ -30,6 +37,40 @@ data class WatchView(
      */
     fun progressRows(displayed: DisplayedProfile?): WatchProgressUiState =
         if (shows(displayed)) progress else EMPTY_PROGRESS
+
+    /** `WatchProgressRepository.progressForVideo` over [progressRows] (the screens' per-title read). */
+    fun progressForVideo(
+        displayed: DisplayedProfile?,
+        videoId: String,
+        parentMetaId: String? = null,
+        seasonNumber: Int? = null,
+        episodeNumber: Int? = null,
+    ): WatchProgressEntry? = progressRows(displayed).entries.resolveProgressForVideo(
+        videoId = videoId,
+        parentMetaId = parentMetaId,
+        seasonNumber = seasonNumber,
+        episodeNumber = episodeNumber,
+    )
+
+    /**
+     * `WatchProgressRepository.continueWatchingRow` over [progressRows]: the Continue Watching row a
+     * frame may show beside the header it renders from [displayed]. [limit] has no Swift default;
+     * pass `ContinueWatchingRowKt.ContinueWatchingRowScanLimit`. The provider gates (dropped shows,
+     * recency window) are the active provider's, read live as the repository's own builder does.
+     */
+    fun continueWatchingRow(displayed: DisplayedProfile?, limit: Int = ContinueWatchingRowScanLimit): List<WatchProgressEntry> {
+        TraktSettingsRepository.ensureLoaded()
+        val cutoffEpochMs = WatchProgressRepository.activeProviderContinueWatchingCutoffEpochMs(
+            daysCap = TraktSettingsRepository.uiState.value.continueWatchingDaysCap,
+            nowEpochMs = WatchProgressClock.nowEpochMs(),
+        )
+        return buildContinueWatchingRowEntries(
+            entries = progressRows(displayed).entries,
+            isDroppedShow = WatchProgressRepository::isDroppedShow,
+            recencyCutoffEpochMs = cutoffEpochMs,
+            limit = limit,
+        )
+    }
 
     /** Whether [displayed] names the profile this view's rows belong to (RowsForDisplay). */
     fun shows(displayed: DisplayedProfile?): Boolean =

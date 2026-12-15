@@ -1,5 +1,6 @@
 package com.nuvio.app.core.identity
 
+import com.nuvio.app.features.watchstate.WatchStateOwner
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.core.profile.ActiveProfileProvider
@@ -155,7 +156,8 @@ internal class BarrierProfileIdentityRouter(
     }
 
     override fun publishPulledProfiles(profiles: List<NuvioProfile>, token: AccountToken?, publish: () -> Int?) {
-        when (val result = IdentityGate.commitAccount(token, "pullProfiles") { publish() }) {
+        // Ownership spec 2.10: the list-publication hook runs in the same commit section.
+        when (val result = IdentityGate.commitAccount(token, "pullProfiles") { publish().also { WatchStateOwner.onListPublishedLocked() } }) {
             // 8.0.1: never inside the commit block (no barrier call there, 5.11); rule E keeps it.
             is CommitResult.Committed -> {
                 // W3a (9.2.3): after the commit section, the add-on owner serves; its drift check

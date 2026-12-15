@@ -181,8 +181,14 @@ object WatchingActions {
         )
     }
 
-    fun onProgressEntryUpdated(entry: WatchProgressEntry, syncRemote: Boolean = true) {
+    fun onProgressEntryUpdated(entry: WatchProgressEntry, syncRemote: Boolean = true, slot: Int? = null) {
         if (!entry.isCompleted) return
+        // Ownership spec 2.14, O1a interim (AO): the progress section's cascade runs after its unlock,
+        // bound to the section's slot; if the watched store has moved to another slot it is dropped.
+        if (slot != null && WatchedRepository.loadedProfileId != slot) {
+            log.i { "[WatchState] completion cascade dropped key=${entry.videoId} slot=$slot watched slot=${WatchedRepository.loadedProfileId}" }
+            return
+        }
 
         // Seeds the stamp from the entry; WatchedRepository restamps the mark time on write (review r2 #6).
         val watchedItem = watchedItemFromProgress(entry, markedAtEpochMs = entry.lastUpdatedEpochMs)

@@ -1,6 +1,7 @@
 package com.nuvio.app.features.watchprogress
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.MetaVideo
@@ -12,6 +13,8 @@ import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.normalizeWatchedMarkedAtEpochMs
 import com.nuvio.app.features.watching.domain.WatchingContentRef
+import com.nuvio.app.features.watchstate.Binding
+import com.nuvio.app.features.watchstate.WatchStateOwner
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -921,8 +924,21 @@ object ContinueWatchingNextUp {
             dismissedNextUpKeys = ContinueWatchingPreferencesRepository.uiState.value.dismissedNextUpKeys,
         )
 
-    /** See [NextUpEngine.removeFromContinueWatching]. */
+    /**
+     * See [NextUpEngine.removeFromContinueWatching]. Ownership spec 2.7 (G23), barrier mode: the
+     * user action captures the loaded profile first; the progress clear is one owner section bound
+     * to it (refused, logged, if the profile changed). The dismissal is a preferences write (file
+     * IO), so it stays outside the commit lock, before the clear as today.
+     */
     fun removeFromContinueWatching(entry: WatchProgressEntry) {
+        val captured = if (IdentityGate.barrierMode) {
+            WatchStateOwner.capture() ?: run {
+                Logger.withTag("WatchState").i { "[WatchState] CW remove dropped: no loaded profile is current" }
+                return
+            }
+        } else {
+            null
+        }
         engine.removeFromContinueWatching(
             entry = entry,
             inputs = {
@@ -931,7 +947,13 @@ object ContinueWatchingNextUp {
             },
             addDismissedKey = ContinueWatchingPreferencesRepository::addDismissedNextUpKey,
             clearProgress = { card ->
-                WatchProgressRepository.clearProgress(videoId = card.videoId, parentMetaId = card.parentMetaId)
+                if (captured == null) {
+                    WatchProgressRepository.clearProgress(videoId = card.videoId, parentMetaId = card.parentMetaId)
+                } else {
+                    WatchStateOwner.section(Binding.Profile(captured), "cwRemove") {
+                        WatchProgressRepository.clearProgress(videoId = card.videoId, parentMetaId = card.parentMetaId)
+                    }
+                }
             },
         )
     }

@@ -8,6 +8,8 @@ import com.nuvio.app.features.watching.domain.isProgressComplete
 import com.nuvio.app.features.watching.domain.isSeriesLikeWatchingContentType
 import com.nuvio.app.features.watching.domain.resumeProgressForSeries
 import com.nuvio.app.features.watching.domain.shouldStoreProgress
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -16,6 +18,7 @@ import kotlinx.serialization.json.Json
 internal const val ContinueWatchingLimit = DefaultContinueWatchingLimit
 private const val WatchProgressSnapshotConflictToleranceMs = 1_000L
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class StoredWatchProgressPayload(
     val entries: List<WatchProgressEntry> = emptyList(),
@@ -23,7 +26,13 @@ data class StoredWatchProgressPayload(
     val deltaCursorEventId: Long = 0L,
     val deltaInitialized: Boolean = false,
     val dirtyProgressKeys: Set<String> = emptySet(),
+    /** Ownership spec 2.10: the identity of the load that wrote the file (tvOS only); never written when null. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val owner: StoredOwnerStamp? = null,
 )
+
+/** Ownership spec 2.10: `owner: {account, incarnation}` ("account:<id>" / "guest:<id>"; "server:<id>" / "guest"). */
+@Serializable
+data class StoredOwnerStamp(val account: String, val incarnation: String)
 
 object WatchProgressCodec {
     private val json = Json {
@@ -65,6 +74,7 @@ object WatchProgressCodec {
         deltaCursorEventId: Long,
         deltaInitialized: Boolean,
         dirtyProgressKeys: Set<String> = emptySet(),
+        owner: StoredOwnerStamp? = null,
     ): String =
         json.encodeToString(
             StoredWatchProgressPayload(
@@ -76,6 +86,7 @@ object WatchProgressCodec {
                 deltaCursorEventId = deltaCursorEventId,
                 deltaInitialized = deltaInitialized,
                 dirtyProgressKeys = dirtyProgressKeys,
+                owner = owner,
             ),
         )
 }

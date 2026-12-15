@@ -1,5 +1,6 @@
 package com.nuvio.app.core.bootstrap
 
+import com.nuvio.app.core.identity.IdentityLocks
 import kotlin.concurrent.AtomicReference
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.Foundation.NSThread
@@ -24,6 +25,8 @@ internal object MainThreadRunner {
     const val DEFAULT_TIMEOUT_MS = 5_000L
 
     fun runAndWait(timeoutMs: Long = DEFAULT_TIMEOUT_MS, block: () -> Unit) {
+        // Ownership spec 2.11 (OW24): never waits for main under the commit lock, in every build.
+        if (IdentityLocks.refuseBlockingUnderCommit("MainThreadRunner.runAndWait")) return
         if (NSThread.isMainThread) {
             block()
             return

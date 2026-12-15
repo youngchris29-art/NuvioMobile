@@ -1,5 +1,6 @@
 package com.nuvio.app.core.auth
 
+import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.core.i18n.StringKey
 import com.nuvio.app.core.i18n.resourceString
@@ -222,8 +223,13 @@ object AuthRepository {
      * Fork (scope identity W3a, spec 9.2.5): runs [block] inside the auth lane with the live account
      * session; [block] cannot suspend, so the lane is released when it returns (SessionBoundRpc.capture).
      */
-    internal suspend fun <T> withLaneSession(block: (LaneSession?) -> T): T =
-        driver.exclusive { block(liveAccountSession()) }
+    internal suspend fun <T> withLaneSession(block: (LaneSession?) -> T): T {
+        // Ownership spec 2.11 (OW24): never entered under the commit lock, in every build.
+        if (IdentityLocks.refuseBlockingUnderCommit("authLane.run")) {
+            throw IllegalStateException("auth lane refused under the commit lock")
+        }
+        return driver.exclusive { block(liveAccountSession()) }
+    }
 
     fun clearError() {
         _error.value = null

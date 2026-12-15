@@ -1,5 +1,7 @@
 package com.nuvio.app.core.bootstrap
 
+import com.nuvio.app.features.trakt.TraktProgressRepository
+import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.core.account.AccountDataCleanerProvider
 import com.nuvio.app.core.account.AccountDataStores
 import com.nuvio.app.core.auth.AuthMarkerKeys
@@ -264,6 +266,13 @@ private fun installIdentityBarrier() {
     // Open emission of the gate itself (AddonListOwner.start).
     // Swift installs the revoker in NuvioTVApp.init; without one a profile transition fails closed.
     IdentityRevocation.required = true
+    // Ownership spec O1a (2.6, 2.6.2): the progress store's owner. TPR's request-id bump runs in
+    // the apply-start hook; the owed pull is the coordinator's refresh of the loaded profile.
+    WatchStateOwner.applyStartTargets = listOf(TraktProgressRepository::onApplyStartLocked)
+    WatchStateOwner.install(WatchProgressRepository.ownedProgressStore) { seq ->
+        val slot = WatchStateOwner.view.value.takeIf { it.seq == seq }?.ref?.slot ?: return@install
+        WatchProgressSourceCoordinator.refreshActiveSource(profileId = slot, force = true)
+    }
     if (AppBuildConfig.IS_DEBUG_BUILD) {
         IdentityBarrier.debugHoldMs = { NSUserDefaults.standardUserDefaults.integerForKey("debug.identityHoldMs") }
         // W3b (8.5, 9.1.3): `-debug.cloudRefreshHoldMs <ms>`; Release and composeApp leave it null.

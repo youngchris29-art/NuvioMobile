@@ -1,5 +1,6 @@
 package com.nuvio.app.features.profiles
 
+import com.nuvio.app.features.watchstate.WatchStateOwner
 import kotlin.concurrent.Volatile
 import com.nuvio.app.core.profile.ActiveProfileProvider
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
@@ -257,7 +258,9 @@ object ProfileRepository {
      */
     private suspend fun pushProfilesBuilt(token: AccountToken?, build: (List<NuvioProfile>) -> List<ProfilePushPayload>?) {
         if (isGuestForTest ?: AuthRepository.state.value.isAnonymous) {
-            val applied = IdentityGate.commitAccount(token, "pushProfiles") { build(_state.value.profiles)?.let { applyPayloadsLocally(it, token) } }
+            val applied = IdentityGate.commitAccount(token, "pushProfiles") {
+                build(_state.value.profiles)?.let { applyPayloadsLocally(it, token) }.also { WatchStateOwner.onListPublishedLocked() }
+            }
             if (applied is CommitResult.Rejected) log.w { "Profile edit refused: the account changed (${applied.reason})" }
             // Fork (W3a, 9.2.3): the guest list's local publication serves the add-on owner after
             // the commit, as the pull path's hook does (a sharing change is a drift). No lock here.
@@ -456,6 +459,7 @@ object ProfileRepository {
                     activeProfileIndex = _state.value.activeProfile!!.profileIndex
                 }
                 persist()
+                WatchStateOwner.onListPublishedLocked()
                 remaining
             }
             if (filtered is CommitResult.Committed) filtered.value?.let { router.afterProfileDeleted(profileIndex, it, token) }

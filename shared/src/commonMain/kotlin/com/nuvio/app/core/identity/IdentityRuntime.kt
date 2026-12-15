@@ -48,6 +48,9 @@ internal expect object IdentityThreadDepth {
     /** Ownership spec 2.12: inside a watch-state owner section (or its install section) on this thread. */
     fun ownerSection(): Int
     fun setOwnerSection(value: Int)
+    /** Ownership spec 2.6.2: inside a provider cache's publish lock (`publishIf`) on this thread. */
+    fun cacheGuard(): Int
+    fun setCacheGuard(value: Int)
 }
 
 internal object IdentityLocks {
@@ -142,6 +145,19 @@ internal object IdentityLocks {
 
     /** Whether this thread is inside a watch-state owner section. */
     val ownerSectionDepth: Int get() = IdentityThreadDepth.ownerSection()
+
+    /** Ownership spec 2.6.2: marks this thread as inside a provider cache's `publishIf` for [block]. */
+    fun <T> inCacheGuard(block: () -> T): T {
+        IdentityThreadDepth.setCacheGuard(IdentityThreadDepth.cacheGuard() + 1)
+        try {
+            return block()
+        } finally {
+            IdentityThreadDepth.setCacheGuard(IdentityThreadDepth.cacheGuard() - 1)
+        }
+    }
+
+    /** Whether this thread is inside a provider cache's `publishIf`. */
+    val cacheGuardDepth: Int get() = IdentityThreadDepth.cacheGuard()
 
     /**
      * Ownership spec 2.11 (OW24): a call that waits (for main, the auth lane, a file write) must

@@ -2,6 +2,8 @@ package com.nuvio.app.features.watchstate
 
 import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.features.profiles.NuvioProfile
+import kotlin.experimental.ExperimentalObjCName
+import kotlin.native.ObjCName
 
 /*
  * Ownership spec (docs/batch-open-reports-spec-ownership.md, revision 7), section 2.2: whose data a
@@ -65,6 +67,9 @@ sealed interface LoadState {
 }
 
 /** What a piece of work is bound to (2.3). */
+// Swift: `SwiftUI.Binding` would be ambiguous in every file importing both modules.
+@OptIn(ExperimentalObjCName::class)
+@ObjCName(swiftName = "OwnerBinding")
 sealed interface Binding {
     /** A user action, a player save, the completion cascade: right in any later load of the same profile. */
     data class Profile(val ref: ProfileRef) : Binding

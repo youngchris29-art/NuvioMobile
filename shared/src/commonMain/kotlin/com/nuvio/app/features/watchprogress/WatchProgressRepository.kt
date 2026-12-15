@@ -4,6 +4,24 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.features.watchstate.Binding
+import com.nuvio.app.features.watchstate.LoadTicket
+import com.nuvio.app.features.watchstate.OwnedProgressStore
+import com.nuvio.app.features.watchstate.OwnerGuard
+import com.nuvio.app.features.watchstate.OwnerPersistQueue
+import com.nuvio.app.features.watchstate.OwnerTxn
+import com.nuvio.app.features.watchstate.PersistQueueControl
+import com.nuvio.app.features.watchstate.ProfileRef
+import com.nuvio.app.features.watchstate.SectionResult
+import com.nuvio.app.features.watchstate.SlotRead
+import com.nuvio.app.features.watchstate.StagedLoad
+import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.rules.FileFound
+import com.nuvio.app.features.watchstate.rules.FileStamp
+import com.nuvio.app.features.watchstate.rules.LoadOutcome
+import com.nuvio.app.features.watchstate.rules.PersistRequest
 import com.nuvio.app.features.addons.AddonManifest
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.AddonsUiState
@@ -293,6 +311,13 @@ internal class RemoteProgressWriteDeduplicator(
             recentWrites.clear()
         }
     }
+
+    /** Ownership spec 2.6 build step: forget [profileId]'s entries (a load of that slot). */
+    fun clearProfile(profileId: Int) {
+        synchronized(lock) {
+            recentWrites.keys.removeAll { it.profileId == profileId }
+        }
+    }
 }
 
 // Upstream bb94cb1c1 moved the watch-progress persist off the caller's thread: the player
@@ -530,13 +555,78 @@ object WatchProgressRepository {
     private val remoteWriteDeduplicator = RemoteProgressWriteDeduplicator()
     internal var syncAdapter: ProgressSyncAdapter = SupabaseProgressSyncAdapter
 
+    // ---- Ownership spec (O1a), barrier mode only: the owner's persist queue, the owned store the
+    // load and clear steps drive, and the pull tickets. composeApp never reaches any of it (OW16).
+
+    /** 2.6.1: one writer; every request carries the section's slot, account, seq and stamp. */
+    internal val ownedPersistQueue = OwnerPersistQueue<Int, StoredWatchProgressPayload>(name = "progress", scope = syncScope) { request ->
+        val payload = request.payload
+        WatchProgressStorage.saveKey(
+            watchProgressPayloadKey(request.key),
+            WatchProgressCodec.encodePayload(
+                entries = payload.entries,
+                lastSuccessfulPushEpochMs = payload.lastSuccessfulPushEpochMs,
+                deltaCursorEventId = payload.deltaCursorEventId,
+                deltaInitialized = payload.deltaInitialized,
+                dirtyProgressKeys = payload.dirtyProgressKeys,
+                owner = payload.owner,
+            ),
+        )
+    }
+
+    /** 2.6: what the owner's load and clear steps call (installed on tvOS by the barrier router). */
+    internal val ownedProgressStore: OwnedProgressStore = object : OwnedProgressStore {
+        override val persistControl: PersistQueueControl<Int> get() = ownedPersistQueue
+
+        override fun readSlot(slot: Int): SlotRead {
+            val raw = WatchProgressStorage.loadKey(watchProgressPayloadKey(slot))?.trim()?.takeIf(String::isNotEmpty)
+                ?: return SlotRead(FileFound.None, null)
+            val decoded = WatchProgressCodec.decodePayload(raw)
+            return SlotRead(decoded.owner?.let { FileFound.Stamped(it.toFileStamp()) } ?: FileFound.Unstamped, decoded)
+        }
+
+        override fun quarantine(slot: Int, stamp: FileStamp) =
+            WatchProgressQuarantine.quarantine(slot, stamp, WatchStateOwner.nowEpochMs())
+
+        override fun sweepQuarantine(nowEpochMs: Long) = WatchProgressQuarantine.sweep(nowEpochMs)
+
+        override fun stage(ref: ProfileRef, read: SlotRead, outcome: LoadOutcome): StagedLoad {
+            val payload = when (outcome) {
+                LoadOutcome.Load, LoadOutcome.Adopt -> read.decoded as? StoredWatchProgressPayload
+                LoadOutcome.Quarantine, LoadOutcome.LoadEmpty -> null
+            } ?: StoredWatchProgressPayload()
+            val source = effectiveWatchProgressSource(
+                requestedSource = TrackingSettingsRepository.uiState.value.watchProgressSource,
+                isProviderAuthenticated = ::isProgressProviderAvailable,
+            )
+            // Build step (W6 r1 #1), outside the commit lock: the slot's dedup entries and its
+            // Continue Watching enrichment hash start over.
+            remoteWriteDeduplicator.clearProfile(ref.slot)
+            ContinueWatchingEnrichmentCache.resetForLoad(ref.slot)
+            return object : StagedLoad {
+                override fun installLocked(txn: OwnerTxn): WatchProgressUiState = installOwnedLocked(txn, payload, source)
+            }
+        }
+
+        override fun clearLocked() = clearOwnedMemoryLocked()
+    }
+
+    private class BarrierPull(val ticket: LoadTicket, val slot: Int)
+    private val barrierPullsLock = SynchronizedObject()
+    private val barrierPulls = mutableMapOf<Long, BarrierPull>()
+    private var barrierPullCounter = 0L
+
     init {
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.progressProviders().forEach { provider ->
             syncScope.launch {
                 provider.changes.collectLatest {
                     if (activeSource.providerId == provider.providerId) {
-                        publish()
+                        if (IdentityGate.barrierMode) {
+                            WatchStateOwner.sectionCurrent("providerChanged") { publish() }
+                        } else {
+                            publish()
+                        }
                         if (hasLoaded && !provider.providesCompleteMetadata) {
                             resolveRemoteMetadata()
                         }
@@ -572,7 +662,8 @@ object WatchProgressRepository {
         TrackingProviderRegistry.ensureLoaded()
         TrackingSettingsRepository.ensureLoaded()
         TrackingProviderRegistry.progressProviders().forEach(TrackingProgressProvider::ensureLoaded)
-        if (!hasLoaded) {
+        // Ownership spec 2.6: in barrier mode only the owner's load step loads.
+        if (!hasLoaded && !IdentityGate.barrierMode) {
             updateActiveSource(
                 effectiveWatchProgressSource(
                     requestedSource = TrackingSettingsRepository.uiState.value.watchProgressSource,
@@ -584,6 +675,13 @@ object WatchProgressRepository {
     }
 
     fun onProfileChanged(profileId: Int) {
+        if (IdentityGate.barrierMode) {
+            // Ownership spec 2.6: the fan-out's watchProgress step is the owner's load step (O1a: progress).
+            TrackingSettingsRepository.onProfileChanged()
+            WatchStateOwner.load()
+            TrackingProviderRegistry.progressProviders().forEach(TrackingProgressProvider::onProfileChanged)
+            return
+        }
         if (profileId == currentProfileId && hasLoaded) return
         // Fork: the tvOS/composeApp profile fan-out already calls TraktSettingsRepository
         // .onProfileChanged() as its own step, so the settings reload stays where it was.
@@ -599,6 +697,10 @@ object WatchProgressRepository {
     }
 
     fun clearLocalState() {
+        if (IdentityGate.barrierMode) {
+            clearLocalStateOwned()
+            return
+        }
         val previousAccountJob = synchronized(accountScopeLock) {
             accountScopeJob.also {
                 accountScopeJob = SupervisorJob()
@@ -632,6 +734,10 @@ object WatchProgressRepository {
     }
 
     private fun loadFromDisk(profileId: Int) {
+        if (IdentityGate.barrierMode) {
+            log.e { "[WatchState] loadFromDisk refused in barrier mode slot=$profileId" }
+            return
+        }
         cancelMetadataResolution(resetProviderHistory = true)
         currentProfileId = profileId
         profileGeneration += 1L
@@ -663,6 +769,7 @@ object WatchProgressRepository {
     }
 
     private fun activeOperationGeneration(profileId: Int): Long? {
+        if (IdentityGate.barrierMode) return takePullTicket(profileId)
         if (ProfileRepository.activeProfileId != profileId) return null
         if (!hasLoaded || currentProfileId != profileId) {
             loadFromDisk(profileId)
@@ -671,15 +778,25 @@ object WatchProgressRepository {
     }
 
     private fun isActiveOperation(profileId: Int, generation: Long): Boolean =
-        currentProfileId == profileId &&
-            profileGeneration == generation &&
-            ProfileRepository.activeProfileId == profileId
+        if (IdentityGate.barrierMode) {
+            barrierPullIsCurrent(profileId, generation)
+        } else {
+            currentProfileId == profileId &&
+                profileGeneration == generation &&
+                ProfileRepository.activeProfileId == profileId
+        }
 
     private fun isActiveMetadataTarget(
         profileId: Int,
         generation: Long,
         source: WatchProgressSource,
-    ): Boolean = isActiveOperation(profileId, generation) && activeSource == source
+    ): Boolean = if (IdentityGate.barrierMode) {
+        // Barrier mode: [generation] is the load seq the resolution started under (a pre-check;
+        // its writes are bound to that load by their section).
+        WatchStateOwner.loadedSeq() == generation && currentProfileId == profileId && activeSource == source
+    } else {
+        isActiveOperation(profileId, generation) && activeSource == source
+    }
 
     suspend fun pullFromServer(profileId: Int) {
         refreshForSource(
@@ -709,6 +826,10 @@ object WatchProgressRepository {
     }
 
     internal fun activateSource(source: WatchProgressSource) {
+        if (IdentityGate.barrierMode) {
+            WatchStateOwner.loadedSeq()?.let { activateSourceFor(it, source) }
+            return
+        }
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.ensureLoaded()
         TrackingSettingsRepository.ensureLoaded()
@@ -737,6 +858,7 @@ object WatchProgressRepository {
         sourceChanged: Boolean,
         force: Boolean,
     ): Boolean {
+        if (IdentityGate.barrierMode) return refreshForSourceOwned(profileId, source, sourceChanged, force)
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.ensureLoaded(profileId)
         ensureLoaded()
@@ -779,7 +901,12 @@ object WatchProgressRepository {
 
         return try {
             provider.refresh(force = force, sourceChanged = sourceChanged)
-            if (
+            if (IdentityGate.barrierMode) {
+                applyPull(profileId, operationGeneration, "providerRefresh") {
+                    if (activeSource.providerId == provider.providerId) publish()
+                    WatchStateOwner.markPulledLocked()
+                }
+            } else if (
                 isActiveOperation(profileId, operationGeneration) &&
                 activeSource.providerId == provider.providerId
             ) {
@@ -806,9 +933,10 @@ object WatchProgressRepository {
         provider: TrackingProgressProvider,
         entries: Collection<WatchProgressEntry>,
         reason: String,
+        captured: Long? = null,
     ) {
         try {
-            provider.removeProgress(entries)
+            if (captured != null) provider.removeProgress(entries, captured) else provider.removeProgress(entries)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
@@ -824,6 +952,14 @@ object WatchProgressRepository {
         val authState = AuthRepository.state.value
         if (authState !is AuthState.Authenticated || authState.isAnonymous) {
             // There is no upstream source for this account, so local state is authoritative.
+            if (IdentityGate.barrierMode) {
+                applyPull(profileId, operationGeneration, "localSource") {
+                    hasLoadedNuvioRemoteProgress = true
+                    publish()
+                    WatchStateOwner.markPulledLocked()
+                }
+                return true
+            }
             hasLoadedNuvioRemoteProgress = true
             publish()
             return true
@@ -873,10 +1009,12 @@ object WatchProgressRepository {
         )
         if (!isActiveOperation(profileId, operationGeneration)) return
 
-        if (cursorBeforeSnapshot != null) {
-            deltaCursorEventId = cursorBeforeSnapshot
-            deltaInitialized = true
-            persist()
+        applyPull(profileId, operationGeneration, "snapshotCursor") {
+            if (cursorBeforeSnapshot != null) {
+                deltaCursorEventId = cursorBeforeSnapshot
+                deltaInitialized = true
+                persist()
+            }
         }
     }
 
@@ -916,9 +1054,11 @@ object WatchProgressRepository {
                 operationGeneration = operationGeneration,
             )
             if (!isActiveOperation(profileId, operationGeneration)) return
-            deltaCursorEventId = cursorBeforeSnapshot
-            deltaInitialized = true
-            persist()
+            applyPull(profileId, operationGeneration, "deltaInit") {
+                deltaCursorEventId = cursorBeforeSnapshot
+                deltaInitialized = true
+                persist()
+            } ?: return
             log.d {
                 "Watch progress delta initialized for profile $profileId: cursor=$deltaCursorEventId " +
                     "entries=${localEntryCount()}"
@@ -968,7 +1108,13 @@ object WatchProgressRepository {
                     "first=$firstEvent last=$lastEvent upserts=$eventUpserts deletes=$eventDeletes"
             }
 
-            val pageResult = applyWatchProgressDeltaEvents(events = events)
+            val pageStartCursor = cursor
+            val pageResult = applyPull(profileId, operationGeneration, "deltaPage", cursor = pageStartCursor) {
+                applyWatchProgressDeltaEvents(events = events).also { result ->
+                    deltaCursorEventId = maxOf(pageStartCursor, events.maxOf { it.eventId })
+                    deltaInitialized = true
+                }
+            } ?: return
             changed = pageResult.changed || changed
             totalUpserts += pageResult.appliedUpserts
             totalDeletes += pageResult.appliedDeletes
@@ -988,18 +1134,21 @@ object WatchProgressRepository {
             page += 1
         }
 
-        hasLoaded = true
-        val remoteReadinessChanged = !hasLoadedNuvioRemoteProgress
-        hasLoadedNuvioRemoteProgress = true
-        if (changed || remoteReadinessChanged) {
-            publish()
-        }
-        if (changed || cursorAdvanced) {
-            persist()
-        }
-        if (changed) {
-            resolveRemoteMetadata()
-        }
+        applyOwned(profileId, operationGeneration, "deltaFinish") {
+            hasLoaded = true
+            val remoteReadinessChanged = !hasLoadedNuvioRemoteProgress
+            hasLoadedNuvioRemoteProgress = true
+            if (changed || remoteReadinessChanged) {
+                publish()
+            }
+            if (changed || cursorAdvanced) {
+                persist()
+            }
+            if (changed) {
+                resolveRemoteMetadata()
+            }
+            WatchStateOwner.markPulledLocked()
+        } ?: return
         log.d {
             "Watch progress delta sync finished for profile $profileId: changed=$changed " +
                 "appliedUpserts=$totalUpserts appliedDeletes=$totalDeletes preservedLocal=$preservedLocalItems " +
@@ -1015,6 +1164,18 @@ object WatchProgressRepository {
     ) {
         val serverEntries = syncAdapter.pull(profileId = profileId)
         if (!isActiveOperation(profileId, operationGeneration)) return
+        applyPull(profileId, operationGeneration, "snapshot") {
+            applySnapshotPull(profileId, serverEntries, resetDeltaState, preserveLocalEntries)
+            WatchStateOwner.markPulledLocked()
+        }
+    }
+
+    private fun applySnapshotPull(
+        profileId: Int,
+        serverEntries: List<ProgressSyncRecord>,
+        resetDeltaState: Boolean,
+        preserveLocalEntries: Boolean,
+    ) {
         log.d {
             "Watch progress snapshot fetched ${serverEntries.size} entries for profile $profileId " +
                 "resetDeltaState=$resetDeltaState preserveLocalEntries=$preserveLocalEntries"
@@ -1280,8 +1441,13 @@ object WatchProgressRepository {
     }
 
     private fun resolveRemoteMetadataUnsafe() {
+        // Barrier mode: a resolution started inside a section starts after its unlock (2.11).
+        if (IdentityGate.barrierMode && IdentityLocks.commitDepth > 0) {
+            IdentityLocks.afterCommitUnlock { resolveRemoteMetadata() }
+            return
+        }
         val targetProfileId = currentProfileId
-        val targetGeneration = profileGeneration
+        val targetGeneration = if (IdentityGate.barrierMode) WatchStateOwner.loadedSeq() ?: return else profileGeneration
         val targetSource = activeSource
         val targetProvider = activeProgressProvider()
         // Fork: a provider that already ships display-ready metadata (Trakt) must not pull the
@@ -1336,6 +1502,13 @@ object WatchProgressRepository {
                 repeat(needsResolution.size) {
                     val result = resolutionResults.receive()
                     ensureActive()
+                    if (IdentityGate.barrierMode) {
+                        val applied = applyMetadataResultOwned(result, targetProfileId, targetGeneration, targetSource, providerReadiness.isReady)
+                            ?: return@launch
+                        resolvedEntries += applied.first
+                        persistedEntries += applied.second
+                        return@repeat
+                    }
                     if (!isActiveMetadataTarget(targetProfileId, targetGeneration, targetSource)) return@launch
                     val meta = result.meta
                     if (meta == null) {
@@ -1381,7 +1554,13 @@ object WatchProgressRepository {
                     }
                 }
                 resolutionResults.close()
-                if (
+                if (IdentityGate.barrierMode) {
+                    if (persistedEntries > 0) {
+                        WatchStateOwner.section(Binding.Load(targetGeneration), "metadataPersist") {
+                            if (activeSource == targetSource && currentProfileId == targetProfileId) persist()
+                        }
+                    }
+                } else if (
                     persistedEntries > 0 &&
                     isActiveMetadataTarget(targetProfileId, targetGeneration, targetSource)
                 ) {
@@ -1465,6 +1644,10 @@ object WatchProgressRepository {
         videoIds: Collection<String>,
         parentMetaId: String? = null,
     ) {
+        if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
+            WatchStateOwner.sectionCurrent("clearProgress") { clearProgress(videoIds, parentMetaId) }
+            return
+        }
         ensureLoaded()
         if (videoIds.isEmpty()) return
 
@@ -1482,9 +1665,7 @@ object WatchProgressRepository {
             if (locallyRemovedEntries.isNotEmpty()) persist()
             publish()
             if (entriesToRemove.isNotEmpty()) {
-                syncScope.launch {
-                    removeProviderProgress(provider, entriesToRemove, "clear playback progress")
-                }
+                launchProviderRemoval(provider, entriesToRemove, "clear playback progress")
             }
             return
         }
@@ -1505,6 +1686,10 @@ object WatchProgressRepository {
         seasonNumber: Int? = null,
         episodeNumber: Int? = null,
     ) {
+        if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
+            WatchStateOwner.sectionCurrent("removeProgress") { removeProgress(contentId, seasonNumber, episodeNumber) }
+            return
+        }
         ensureLoaded()
         val normalizedContentId = contentId.trim()
         if (normalizedContentId.isBlank()) return
@@ -1525,9 +1710,7 @@ object WatchProgressRepository {
             provider.applyOptimisticRemoval(entriesToRemove)
             if (locallyRemovedEntries.isNotEmpty()) persist()
             publish()
-            syncScope.launch {
-                removeProviderProgress(provider, entriesToRemove, "remove playback progress")
-            }
+            launchProviderRemoval(provider, entriesToRemove, "remove playback progress")
             return
         }
 
@@ -1572,6 +1755,10 @@ object WatchProgressRepository {
      * For the tvOS mpv player undoing the resume saves of a stream that turned live.
      */
     fun restoreLocalEntriesForVideo(videoId: String, entries: List<WatchProgressEntry>) {
+        if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
+            WatchStateOwner.sectionCurrent("restoreLocalEntries") { restoreLocalEntriesForVideo(videoId, entries) }
+            return
+        }
         ensureLoaded()
         val plan = planLocalProgressRestore(current = localEntriesSnapshot(), videoId = videoId, captured = entries)
         if (plan.upserts.isEmpty() && plan.removals.isEmpty()) return
@@ -1648,6 +1835,18 @@ object WatchProgressRepository {
         persist: Boolean,
         syncRemote: Boolean,
     ) {
+        if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
+            WatchStateOwner.sectionCurrent("upsert") { txn ->
+                // 2.7 / 2.14: bound to the loaded profile; a save for another slot is not written
+                // (the cross-profile branch is not used in barrier mode; owed finals arrive with O1c).
+                if (txn.ref?.slot != session.profileId) {
+                    log.i { "[WatchState] save dropped key=${session.videoId} slot=${session.profileId} loaded=${txn.ref?.slot}" }
+                } else {
+                    upsert(session, snapshot, persist, syncRemote)
+                }
+            }
+            return
+        }
         val targetProfileId = session.profileId
         val positionMs = snapshot.positionMs.coerceAtLeast(0L)
         val durationMs = snapshot.durationMs.coerceAtLeast(0L)
@@ -1696,6 +1895,10 @@ object WatchProgressRepository {
         ).normalizedCompletion()
 
         if (targetProfileId != currentProfileId || ProfileRepository.activeProfileId != targetProfileId) {
+            if (IdentityGate.barrierMode) {
+                log.i { "[WatchState] cross-profile save dropped key=${session.videoId} slot=$targetProfileId" }
+                return
+            }
             val shouldWrite = { resolvedEntry: WatchProgressEntry ->
                 !syncRemote ||
                     remoteWriteDeduplicator.shouldSend(
@@ -1735,7 +1938,7 @@ object WatchProgressRepository {
         }
 
         if (entry.parentMetaType.equals("series", ignoreCase = true)) {
-            ContinueWatchingPreferencesRepository.removeDismissedNextUpKeysForContent(entry.parentMetaId)
+            afterOwnedUnlock { ContinueWatchingPreferencesRepository.removeDismissedNextUpKeysForContent(entry.parentMetaId) }
         }
 
         upsertLocalEntry(entry)
@@ -1755,7 +1958,13 @@ object WatchProgressRepository {
                 providerOwnsCompletedHistory = progressProvider?.ownsCompletedHistoryProjection == true,
             )
         ) {
-            WatchingActions.onProgressEntryUpdated(entry, syncRemote = syncRemote)
+            if (IdentityGate.barrierMode) {
+                // 2.14, O1a interim (AO): after the outermost unlock, bound to this section's slot.
+                val slot = targetProfileId
+                afterOwnedUnlock { WatchingActions.onProgressEntryUpdated(entry, syncRemote = syncRemote, slot = slot) }
+            } else {
+                WatchingActions.onProgressEntryUpdated(entry, syncRemote = syncRemote)
+            }
         }
     }
 
@@ -1818,6 +2027,20 @@ object WatchProgressRepository {
 
     private fun pushScrobbleToServer(entry: WatchProgressEntry, profileId: Int, isRetry: Boolean = false) {
         val operationGeneration = profileGeneration.takeIf { profileId == currentProfileId }
+        if (IdentityGate.barrierMode && IdentityLocks.commitDepth > 0) {
+            // 2.14 O1a: the legacy push with the section's slot, launched after the outermost unlock.
+            IdentityLocks.afterCommitUnlock { launchScrobblePush(entry, profileId, isRetry, operationGeneration) }
+            return
+        }
+        launchScrobblePush(entry, profileId, isRetry, operationGeneration)
+    }
+
+    private fun launchScrobblePush(
+        entry: WatchProgressEntry,
+        profileId: Int,
+        isRetry: Boolean,
+        operationGeneration: Long?,
+    ) {
         accountScopeSnapshot().launch {
             runCatching {
                 syncAdapter.push(profileId = profileId, entries = listOf(entry))
@@ -1855,13 +2078,16 @@ object WatchProgressRepository {
 
     private fun pushDeleteToServer(entries: Collection<WatchProgressEntry>) {
         if (activeSource.providerId != null) return
-        val profileId = currentProfileId
-        accountScopeSnapshot().launch {
-            runCatching {
-                if (entries.isEmpty()) return@runCatching
-                syncAdapter.delete(profileId = profileId, entries = entries)
-            }.onFailure { e ->
-                log.e(e) { "Failed to push watch progress delete" }
+        // 2.14 O1a: the section's slot, explicit, and the launch after the outermost unlock.
+        val profileId = if (IdentityGate.barrierMode) WatchStateOwner.loadedTxnLocked()?.ref?.slot ?: return else currentProfileId
+        afterOwnedUnlock {
+            accountScopeSnapshot().launch {
+                runCatching {
+                    if (entries.isEmpty()) return@runCatching
+                    syncAdapter.delete(profileId = profileId, entries = entries)
+                }.onFailure { e ->
+                    log.e(e) { "Failed to push watch progress delete" }
+                }
             }
         }
     }
@@ -1877,9 +2103,15 @@ object WatchProgressRepository {
             providerSnapshot = providerSnapshot,
             hasLoadedNuvioRemoteProgress = hasLoadedNuvioRemoteProgress,
         )
+        // Ownership spec 2.15: barrier mode publishes under the section's ref; base mode mirrors.
+        WatchStateOwner.publishProgress(null, _uiState.value)
     }
 
     private fun persist() {
+        if (IdentityGate.barrierMode) {
+            persistOwned()
+            return
+        }
         // The JSON encode and the storage write run on syncScope (see WatchProgressPersistQueue):
         // the player persists progress ticks from the main thread.
         persistQueue.enqueue(
@@ -1899,6 +2131,14 @@ object WatchProgressRepository {
         operationGeneration: Long?,
         entries: Collection<WatchProgressEntry>,
     ) {
+        if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
+            // The push's load (its seq) or nothing: another profile's file is not written (G2 unused).
+            val seq = operationGeneration ?: return
+            WatchStateOwner.section(Binding.Load(seq), "recordPush") {
+                if (profileId == currentProfileId) recordSuccessfulPush(profileId, operationGeneration, entries)
+            }
+            return
+        }
         if (profileId != currentProfileId) {
             acknowledgeStoredProfilePush(profileId = profileId, pushedEntries = entries)
             return
@@ -1919,6 +2159,7 @@ object WatchProgressRepository {
 
     private fun acknowledgeCurrentProfilePush(entries: Collection<WatchProgressEntry>): Boolean =
         synchronized(entriesLock) {
+            OwnerGuard.check("acknowledgeCurrentProfilePush")
             var changed = false
             entries.forEach { pushed ->
                 val key = pushed.resolvedProgressKey()
@@ -1961,6 +2202,265 @@ object WatchProgressRepository {
         }
     }
 
+    // ===================================================== Ownership spec (O1a), barrier mode helpers
+
+    /** Work a section starts (a launch, a file write of another store): after the outermost unlock (2.11). */
+    private fun afterOwnedUnlock(start: () -> Unit) {
+        if (IdentityGate.barrierMode && IdentityLocks.commitDepth > 0) IdentityLocks.afterCommitUnlock(start) else start()
+    }
+
+    /**
+     * 2.6.2 / 2.14: the provider removal on today's transport. Barrier mode: the provider's request
+     * id is captured here, in the requesting section, and the job runs after the outermost unlock.
+     */
+    private fun launchProviderRemoval(
+        provider: TrackingProgressProvider,
+        entries: List<WatchProgressEntry>,
+        reason: String,
+    ) {
+        if (!IdentityGate.barrierMode) {
+            syncScope.launch { removeProviderProgress(provider, entries, reason) }
+            return
+        }
+        val captured = provider.captureRequestLabel()
+        afterOwnedUnlock { syncScope.launch { removeProviderProgress(provider, entries, reason, captured) } }
+    }
+
+    /** 2.6 Pulls step 1: a ticket bound to the loaded load, registered under an operation id. */
+    private fun takePullTicket(profileId: Int): Long? {
+        val ticket = WatchStateOwner.pullTicket("progressPull") ?: return null
+        if (ticket.ref?.slot != profileId) {
+            log.d { "[WatchState] pull for slot $profileId not started: loaded slot ${ticket.ref?.slot}" }
+            return null
+        }
+        return synchronized(barrierPullsLock) {
+            barrierPullCounter += 1
+            barrierPulls[barrierPullCounter] = BarrierPull(ticket, profileId)
+            barrierPullCounter
+        }
+    }
+
+    private fun releasePullTicket(id: Long) {
+        synchronized(barrierPullsLock) { barrierPulls.remove(id) }
+    }
+
+    /** A pre-check only (no lock held after it returns); the apply section decides. */
+    private fun barrierPullIsCurrent(profileId: Int, id: Long): Boolean {
+        val pull = synchronized(barrierPullsLock) { barrierPulls[id] } ?: return false
+        return pull.slot == profileId && WatchStateOwner.loadedSeq() == pull.ticket.seq
+    }
+
+    /**
+     * A pull's apply (2.6 step 3). Barrier mode: one owner section bound to the ticket's load and
+     * source generation ([cursor]: the delta page's start). Base mode: today's check, then [block].
+     */
+    private fun <T> applyPull(
+        profileId: Int,
+        operationGeneration: Long,
+        site: String,
+        cursor: Long? = null,
+        block: () -> T,
+    ): T? {
+        if (!IdentityGate.barrierMode) return if (isActiveOperation(profileId, operationGeneration)) block() else null
+        val pull = synchronized(barrierPullsLock) { barrierPulls[operationGeneration] } ?: return null
+        return WatchStateOwner.pullApply(pull.ticket, cursor, storedCursor = { deltaCursorEventId }, site) { block() }
+    }
+
+    /** As [applyPull] in barrier mode; base mode runs [block] unconditionally (today's unchecked step). */
+    private fun <T> applyOwned(profileId: Int, operationGeneration: Long, site: String, block: () -> T): T? =
+        if (IdentityGate.barrierMode) applyPull(profileId, operationGeneration, site, block = block) else block()
+
+    /** W-12: the activation, bound to the load [seq] the runner started with (T13). */
+    internal fun activateSourceFor(seq: Long, source: WatchProgressSource): Boolean {
+        ensureTrackingProvidersRegistered()
+        TrackingProviderRegistry.ensureLoaded()
+        TrackingSettingsRepository.ensureLoaded()
+        TrackingProviderRegistry.progressProviders().forEach(TrackingProgressProvider::ensureLoaded)
+        val result = WatchStateOwner.section(Binding.Load(seq), "activateSource") {
+            if (activeSource == source) {
+                publish()
+                return@section
+            }
+            WatchStateOwner.bumpSourceGenerationLocked("activateSource")
+            updateActiveSource(source)
+            cancelMetadataResolution(resetProviderHistory = false)
+            providerMetadataOverlay.clear()
+            activeProgressProvider()?.onActivated() ?: run { hasLoadedNuvioRemoteProgress = false }
+            publish()
+            if (activeProgressProvider()?.providesCompleteMetadata != true) {
+                resolveRemoteMetadata()
+            }
+        }
+        return result is SectionResult.Done
+    }
+
+    private suspend fun refreshForSourceOwned(
+        profileId: Int,
+        source: WatchProgressSource,
+        sourceChanged: Boolean,
+        force: Boolean,
+    ): Boolean {
+        ensureTrackingProvidersRegistered()
+        TrackingProviderRegistry.ensureLoaded(profileId)
+        val seq = WatchStateOwner.loadedSeq()
+        if (seq == null || currentProfileId != profileId) {
+            log.d { "Skipping watch progress refresh for slot $profileId: not the loaded profile" }
+            return false
+        }
+        if (!activateSourceFor(seq, source)) return false
+        val operationGeneration = takePullTicket(profileId) ?: run {
+            log.d { "Skipping watch progress refresh for inactive profile $profileId" }
+            return false
+        }
+        try {
+            activeProgressProvider()?.let { provider ->
+                return refreshProviderSource(
+                    provider = provider,
+                    profileId = profileId,
+                    operationGeneration = operationGeneration,
+                    sourceChanged = sourceChanged,
+                    force = force,
+                )
+            }
+            return refreshNuvioSource(
+                profileId = profileId,
+                operationGeneration = operationGeneration,
+                force = force,
+            )
+        } finally {
+            releasePullTicket(operationGeneration)
+        }
+    }
+
+    /** G18 in barrier mode: one result's writes in one section bound to the resolution's load. */
+    private fun applyMetadataResultOwned(
+        result: RemoteMetadataResolutionResult,
+        targetProfileId: Int,
+        targetSeq: Long,
+        targetSource: WatchProgressSource,
+        providersReady: Boolean,
+    ): Pair<Int, Int>? {
+        val section = WatchStateOwner.section(Binding.Load(targetSeq), "metadata") {
+            if (activeSource != targetSource || currentProfileId != targetProfileId) return@section null
+            val meta = result.meta
+            if (meta == null) {
+                metadataEnrichmentBackoff.recordFailure(entries = result.entries, providersReady = providersReady)
+                return@section 0 to 0
+            }
+            metadataEnrichmentBackoff.recordSuccess(result.entries)
+            var appliedLocalEntries = 0
+            var providerOwnedEntries = 0
+            for (entry in result.entries) {
+                val current = localEntry(entry.resolvedProgressKey())
+                if (current == null) {
+                    providerOwnedEntries += 1
+                    continue
+                }
+                val enriched = enrichWatchProgressEntry(current = current, meta = meta)
+                if (enriched == current) continue
+                upsertLocalEntry(enriched)
+                appliedLocalEntries += 1
+            }
+            var appliedEntries = appliedLocalEntries
+            if (
+                targetSource.providerId != null &&
+                providerOwnedEntries > 0 &&
+                providerMetadataOverlay.put(targetSource, result.key, meta)
+            ) {
+                appliedEntries += providerOwnedEntries
+            }
+            if (appliedEntries > 0) publish()
+            appliedEntries to appliedLocalEntries
+        }
+        return (section as? SectionResult.Done)?.value
+    }
+
+    /** 2.6.1: a persist request of the loaded load, stamped with its ref. */
+    private fun persistOwned() {
+        OwnerGuard.check("persist")
+        val txn = WatchStateOwner.loadedTxnLocked()
+        val ref = txn?.ref
+        if (ref == null) {
+            log.e { "[WatchState] persist with nothing loaded: dropped" }
+            return
+        }
+        ownedPersistQueue.enqueue(
+            PersistRequest(
+                key = ref.slot,
+                account = ref.account,
+                seq = txn.seq,
+                payload = StoredWatchProgressPayload(
+                    entries = localEntriesSnapshot(),
+                    lastSuccessfulPushEpochMs = lastSuccessfulPushEpochMs,
+                    deltaCursorEventId = deltaCursorEventId,
+                    deltaInitialized = deltaInitialized,
+                    dirtyProgressKeys = dirtyProgressKeysSnapshot(),
+                    owner = ref.toStoredStamp(),
+                ),
+            ),
+        )
+    }
+
+    /** 2.6 load step 4 (install section): swap the staged payload in; returns the published rows. */
+    private fun installOwnedLocked(txn: OwnerTxn, payload: StoredWatchProgressPayload, source: WatchProgressSource): WatchProgressUiState {
+        val ref = txn.ref ?: error("[WatchState] install without a ref")
+        cancelMetadataResolution(resetProviderHistory = true)
+        currentProfileId = ref.slot
+        profileGeneration = txn.seq
+        hasLoaded = true
+        hasLoadedNuvioRemoteProgress = false
+        providerMetadataOverlay.clear()
+        clearLocalEntries()
+        metadataEnrichmentBackoff.clear()
+        synchronized(barrierPullsLock) { barrierPulls.clear() }
+        lastSuccessfulPushEpochMs = payload.lastSuccessfulPushEpochMs
+        deltaCursorEventId = payload.deltaCursorEventId
+        deltaInitialized = payload.deltaInitialized
+        replaceLocalEntries(payload.entries)
+        replaceDirtyProgressKeys(payload.dirtyProgressKeys)
+        updateActiveSource(source)
+        log.d {
+            "Installed watch progress for $ref seq=${txn.seq}: entries=${localEntryCount()} " +
+                "deltaInitialized=$deltaInitialized cursor=$deltaCursorEventId lastPush=$lastSuccessfulPushEpochMs"
+        }
+        publish()
+        resolveRemoteMetadata()
+        return _uiState.value
+    }
+
+    /** Nothing loaded (clear step, abandoned or held load): memory emptied, an empty publication. */
+    private fun clearOwnedMemoryLocked() {
+        cancelMetadataResolution(resetProviderHistory = true)
+        hasLoaded = false
+        hasLoadedNuvioRemoteProgress = false
+        updateActiveSource(WatchProgressSource.NUVIO_SYNC)
+        providerMetadataOverlay.clear()
+        clearLocalEntries()
+        metadataEnrichmentBackoff.clear()
+        synchronized(barrierPullsLock) { barrierPulls.clear() }
+        lastSuccessfulPushEpochMs = 0L
+        deltaCursorEventId = 0L
+        deltaInitialized = false
+        _uiState.value = WatchProgressUiState()
+    }
+
+    /** The account wipe in barrier mode: the owner's clear step (2.6) plus today's non-owned resets. */
+    private fun clearLocalStateOwned() {
+        val previousAccountJob = synchronized(accountScopeLock) {
+            accountScopeJob.also {
+                accountScopeJob = SupervisorJob()
+                accountScope = CoroutineScope(
+                    accountScopeJob + Dispatchers.Default + uncaughtCoroutineLogger("WatchProgressRepository"),
+                )
+            }
+        }
+        previousAccountJob.cancel()
+        WatchStateOwner.clear()
+        remoteWriteDeduplicator.clear()
+        TrackingProviderRegistry.progressProviders().forEach(TrackingProgressProvider::clearLocalState)
+        TrackingSettingsRepository.clearLocalState()
+    }
+
     private fun accountScopeSnapshot(): CoroutineScope = synchronized(accountScopeLock) {
         accountScope
     }
@@ -1972,6 +2472,7 @@ object WatchProgressRepository {
 
     private fun removeStoredLocalEntries(entries: Collection<WatchProgressEntry>): List<WatchProgressEntry> =
         synchronized(entriesLock) {
+            OwnerGuard.check("removeStoredLocalEntries")
             val targetKeys = entries.mapTo(mutableSetOf()) { entry -> entry.resolvedProgressKey() }
             val keysToRemove = entriesByProgressKey
                 .filterValues { localEntry ->
@@ -2053,6 +2554,7 @@ object WatchProgressRepository {
 
     private fun clearLocalEntries() {
         synchronized(entriesLock) {
+            OwnerGuard.check("clearLocalEntries")
             entriesByProgressKey.clear()
             dirtyProgressKeys.clear()
         }
@@ -2065,6 +2567,7 @@ object WatchProgressRepository {
 
     private fun replaceDirtyProgressKeys(keys: Collection<String>) {
         synchronized(entriesLock) {
+            OwnerGuard.check("replaceDirtyProgressKeys")
             dirtyProgressKeys = keys
                 .filterTo(mutableSetOf()) { key -> key in entriesByProgressKey }
         }
@@ -2072,12 +2575,14 @@ object WatchProgressRepository {
 
     private fun markProgressDirty(entry: WatchProgressEntry) {
         synchronized(entriesLock) {
+            OwnerGuard.check("markProgressDirty")
             dirtyProgressKeys += entry.resolvedProgressKey()
         }
     }
 
     private fun clearProgressDirty(progressKey: String) {
         synchronized(entriesLock) {
+            OwnerGuard.check("clearProgressDirty")
             dirtyProgressKeys -= progressKey
         }
     }
@@ -2085,6 +2590,7 @@ object WatchProgressRepository {
     private fun migrateDirtyProgressKeys(migrations: Map<String, String>) {
         if (migrations.isEmpty()) return
         synchronized(entriesLock) {
+            OwnerGuard.check("migrateDirtyProgressKeys")
             migrations.forEach { (oldKey, newKey) ->
                 if (dirtyProgressKeys.remove(oldKey)) {
                     dirtyProgressKeys += newKey
@@ -2110,6 +2616,7 @@ object WatchProgressRepository {
             }
         }
         synchronized(entriesLock) {
+            OwnerGuard.check("acknowledgeDirtyProgressFromSnapshot")
             dirtyKeysBeforeApply.forEach { key ->
                 val local = localByKey[key]
                 val remote = remoteByKey[key]
@@ -2122,18 +2629,21 @@ object WatchProgressRepository {
 
     private fun replaceLocalEntries(entries: Collection<WatchProgressEntry>) {
         synchronized(entriesLock) {
+            OwnerGuard.check("replaceLocalEntries")
             entriesByProgressKey = entries.newestByProgressKey().toMutableMap()
         }
     }
 
     private fun replaceLocalEntries(entries: Map<String, WatchProgressEntry>) {
         synchronized(entriesLock) {
+            OwnerGuard.check("replaceLocalEntries")
             entriesByProgressKey = entries.values.newestByProgressKey().toMutableMap()
         }
     }
 
     private fun upsertLocalEntry(entry: WatchProgressEntry) {
         synchronized(entriesLock) {
+            OwnerGuard.check("upsertLocalEntry")
             val resolvedEntry = entry.withResolvedProgressKey()
             entriesByProgressKey[resolvedEntry.resolvedProgressKey()] = resolvedEntry
         }
@@ -2141,6 +2651,7 @@ object WatchProgressRepository {
 
     private fun removeLocalEntry(progressKey: String): WatchProgressEntry? =
         synchronized(entriesLock) {
+            OwnerGuard.check("removeLocalEntry")
             dirtyProgressKeys -= progressKey
             entriesByProgressKey.remove(progressKey)
         }
@@ -2150,6 +2661,7 @@ object WatchProgressRepository {
         parentMetaId: String?,
     ): List<WatchProgressEntry> =
         synchronized(entriesLock) {
+            OwnerGuard.check("removeLocalEntriesForVideoIds")
             if (videoIds.isEmpty()) return@synchronized emptyList()
             val ids = videoIds.toSet()
             val keysToRemove = entriesByProgressKey

@@ -166,6 +166,16 @@ object ContinueWatchingEnrichmentCache {
         advanceGeneration()
     }
 
+    /**
+     * Ownership spec 2.6 build step (W6 r1 #1): a load of [profileId] forgets the slot's payload
+     * hashes, so the first save of the new load always writes, and advances the generation, so a
+     * save computed for the previous load is refused. Called outside the commit lock.
+     */
+    fun resetForLoad(profileId: Int) = synchronized(cacheLock) {
+        lastPayloadHashByScope.keys.removeAll { it.profileId == profileId }
+        advanceGeneration()
+    }
+
     private fun loadPayload(
         profileId: Int,
         source: WatchProgressSource,

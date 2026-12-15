@@ -23,6 +23,12 @@ actual object WatchProgressStorage {
         PayloadFileStore.save(subdirectory, "${payloadKey}_$profileId", payload)
     }
 
+    actual fun loadKey(key: String): String? = PayloadFileStore.load(subdirectory, key)
+
+    actual fun saveKey(key: String, payload: String): Boolean = PayloadFileStore.save(subdirectory, key, payload)
+
+    actual fun removeKey(key: String) = PayloadFileStore.remove(subdirectory, key)
+
     /** Sign-out cleanup (called by TvOsAccountDataCleaner). */
     fun deleteAll() = PayloadFileStore.deleteAll(subdirectory)
 }

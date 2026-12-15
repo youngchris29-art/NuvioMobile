@@ -30,6 +30,11 @@ import com.nuvio.app.features.watchstate.rules.LoadDecision
 import com.nuvio.app.features.watchstate.rules.LoadOutcome
 import com.nuvio.app.features.watchstate.rules.LoadReservation
 import com.nuvio.app.features.watchstate.rules.OwnerAdmission
+import com.nuvio.app.features.watchstate.rules.PullApplyDecision
+import com.nuvio.app.features.watchstate.rules.PullApplyOutcome
+import com.nuvio.app.features.watchstate.rules.PullApplyView
+import com.nuvio.app.features.watchstate.rules.PullDropReason
+import com.nuvio.app.features.watchstate.rules.PullTicketFacts
 import com.nuvio.app.features.watchstate.rules.Reservation
 import com.nuvio.app.features.watchstate.rules.ReservationOutcome
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -41,6 +46,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.concurrent.Volatile
 import kotlin.time.Clock
@@ -149,6 +155,32 @@ object WatchStateOwner {
         }.also { if (it !is SectionResult.Done) log.i { "[WatchState] section $site: $it" } }
     }
 
+    /**
+     * A synchronous caller's section (2.7): capture and run in one nested call, that is, bound to
+     * `Profile(ref)` with `ref` the load read in the same commit lock hold. Base mode: at once.
+     */
+    fun <T> sectionCurrent(
+        site: String,
+        kind: CommitKind = CommitKind.LocalWrite,
+        block: (OwnerTxn) -> T,
+    ): SectionResult<T> {
+        if (!IdentityGate.barrierMode) return baseSection(block)
+        val result = IdentityGate.ownerSection(kind, site) { token ->
+            val binding = (load as? LoadState.Loaded)?.let { Binding.Profile(it.ref) } ?: Binding.Load(load.seq)
+            admitLocked(binding, deferrable = false, token, site, block)
+        }
+        return when (result) {
+            is CommitResult.Committed -> result.value
+            is CommitResult.Rejected -> SectionResult.PhaseRejected(result.reason)
+        }.also { if (it !is SectionResult.Done) log.i { "[WatchState] section $site: $it" } }
+    }
+
+    /** Inside a section (commit lock held): the admitted load as a transaction, or null when nothing is loaded. */
+    fun loadedTxnLocked(): OwnerTxn? = (load as? LoadState.Loaded)?.let { OwnerTxn(it.ref, it.seq) }
+
+    /** The loaded seq, or null when nothing is loaded (one commit lock hold; a value to bind a later section to). */
+    fun loadedSeq(): Long? = IdentityLocks.withCommit { (load as? LoadState.Loaded)?.seq }
+
     private fun <T> baseSection(block: (OwnerTxn) -> T): SectionResult<T> {
         val txn = OwnerTxn(null, 0)
         val value = IdentityLocks.inOwnerSection { block(txn) }
@@ -224,10 +256,74 @@ object WatchStateOwner {
         sourceGeneration += 1
     }
 
-    /** Inside a pull's apply section (2.6 step 3): the load this pull was bound to is pulled. */
-    fun markPulledLocked(txn: OwnerTxn) {
+    /** Inside a pull's apply section (2.6 step 3): the loaded load (the one the pull was bound to) is pulled. */
+    fun markPulledLocked() {
+        if (!IdentityGate.barrierMode) return
         OwnerGuard.check("markPulled")
-        if (IdentityGate.barrierMode) lastPulledSeq = txn.seq
+        (load as? LoadState.Loaded)?.let { lastPulledSeq = it.seq }
+    }
+
+    /**
+     * A pull's apply section (2.6 step 3): `OwnerAdmission` on `Load(ticket.seq)` and
+     * `PullApplyDecision`, then [block] on `Apply`. [cursor] is the delta cursor the fetched page
+     * started from (null for a snapshot or a provider refresh); when the stored cursor no longer
+     * equals it, the page is dropped and the pull stays owed. Returns null when dropped.
+     */
+    fun <T> pullApply(
+        ticket: LoadTicket,
+        cursor: Long?,
+        storedCursor: () -> Long,
+        site: String,
+        block: (OwnerTxn) -> T,
+    ): T? {
+        val result = section(Binding.Load(ticket.seq), site) { txn ->
+            val facts = PullTicketFacts(ticket.seq, ticket.sourceGeneration, cursor ?: 0L, providerLabel = null)
+            val view = PullApplyView(AdmissionVerdict.Admit, sourceGeneration, providerLabel = null, storedCursor = if (cursor == null) 0L else storedCursor())
+            when (val outcome = PullApplyDecision.decide(facts, view)) {
+                is PullApplyOutcome.Drop -> {
+                    log.i { "[WatchState] pull dropped (${outcome.reason}) site=$site seq=${ticket.seq}" }
+                    PullApplied.Dropped
+                }
+                is PullApplyOutcome.Apply -> if (cursor != null && !outcome.advanceCursor) {
+                    log.i { "[WatchState] pull page dropped: the cursor moved site=$site seq=${ticket.seq} (pull owed again)" }
+                    PullApplied.Dropped
+                } else {
+                    PullApplied.Done(block(txn))
+                }
+            }
+        }
+        return when (result) {
+            is SectionResult.Done -> (result.value as? PullApplied.Done<T>)?.value
+            else -> {
+                log.i { "[WatchState] pull dropped (${PullDropReason.StaleLoad}) site=$site seq=${ticket.seq}: $result" }
+                null
+            }
+        }
+    }
+
+    private sealed interface PullApplied<out T> {
+        data class Done<T>(val value: T) : PullApplied<T>
+        data object Dropped : PullApplied<Nothing>
+    }
+
+    /** Suspends until the identity phase is `Open` (observers start on the next return to `Open`, 2.6). */
+    suspend fun awaitOpen() {
+        IdentityGate.state.first { it.phase is IdentityPhase.Open }
+    }
+
+    /**
+     * SM's profile pulls (w4p #14): in barrier mode a progress refresh that did not run is not a
+     * failure when the owner will run it, that is when the phase is not `Open` (the driver runs it
+     * on the return) or the load still owes its pull. Watched (legacy until O1b) must still succeed.
+     */
+    fun progressPullCovered(progressRefreshed: Boolean, watchedRefreshed: Boolean): Boolean {
+        if (!IdentityGate.barrierMode || !watchedRefreshed || progressRefreshed) return false
+        return IdentityLocks.withCommit {
+            val current = load
+            IdentityRuntime.snapshot().phase !is IdentityPhase.Open ||
+                current !is LoadState.Loaded ||
+                lastPulledSeq != current.seq
+        }
     }
 
     /** Whether the current load still owes its pull (tests and the driver). */

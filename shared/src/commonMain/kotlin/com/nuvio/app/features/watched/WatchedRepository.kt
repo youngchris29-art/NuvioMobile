@@ -208,6 +208,9 @@ object WatchedRepository {
 
     private var hasLoaded = false
     private var currentProfileId: Int = 1
+
+    /** Ownership spec 2.14 (O1a interim): the slot whose watched state is loaded; the progress cascade checks it. */
+    internal val loadedProfileId: Int get() = currentProfileId
     private var profileGeneration: Long = 0L
     private var activeSource: WatchProgressSource = WatchProgressSource.NUVIO_SYNC
     private var sourceGeneration: Long = 0L

@@ -4,6 +4,8 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
 import com.nuvio.app.features.tracking.DEFAULT_WATCH_PROGRESS_SOURCE
@@ -61,6 +63,8 @@ data class WatchProgressSourceContext(
     val requestedSource: WatchProgressSource,
     val effectiveSource: WatchProgressSource,
     val isNuvioAuthenticated: Boolean,
+    /** Ownership spec W-12 (tvOS barrier mode): the load seq this context was built for; null elsewhere. */
+    val loadSeq: Long? = null,
 )
 
 fun resolveSerializedWatchProgressContext(
@@ -75,6 +79,8 @@ class WatchProgressSourceTransitionRunner(
     private val invalidateCache: (profileId: Int, source: WatchProgressSource) -> Unit,
     private val activateProgressSource: (WatchProgressSource) -> Unit,
     private val activateWatchedSource: (WatchProgressSource) -> Unit,
+    /** Ownership spec W-12: when set, the progress activation of [transition]'s context (bound to its load seq). */
+    private val activateProgressSourceFor: ((WatchProgressSourceContext) -> Unit)? = null,
     private val refreshProgress: suspend (
         profileId: Int,
         source: WatchProgressSource,
@@ -118,7 +124,7 @@ class WatchProgressSourceTransitionRunner(
                 invalidateCache(context.profileId, context.effectiveSource)
             }
             activateWatchedSource(context.effectiveSource)
-            activateProgressSource(context.effectiveSource)
+            activateProgressSourceFor?.invoke(context) ?: activateProgressSource(context.effectiveSource)
             previous to changed
         }
 
@@ -217,6 +223,14 @@ object WatchProgressSourceCoordinator {
         invalidateCache = ContinueWatchingEnrichmentCache::invalidate,
         activateProgressSource = WatchProgressRepository::activateSource,
         activateWatchedSource = { source -> WatchedRepository.activateSource(source) },
+        activateProgressSourceFor = { context ->
+            if (!IdentityGate.barrierMode) {
+                WatchProgressRepository.activateSource(context.effectiveSource)
+            } else {
+                // W-12, T13: bound to the load the context was built for; a stale seq activates nothing.
+                context.loadSeq?.let { seq -> WatchProgressRepository.activateSourceFor(seq, context.effectiveSource) }
+            }
+        },
         refreshProgress = WatchProgressRepository::refreshForSource,
         refreshWatched = WatchedRepository::refreshForSource,
     )
@@ -237,6 +251,10 @@ object WatchProgressSourceCoordinator {
         synchronized(startLock) {
             if (expectedGeneration != lifecycleGeneration) return
             if (observeJob?.isActive == true) return
+            if (IdentityGate.barrierMode) {
+                observeJob = scope.launch { observeOwnedTransitions() }
+                return
+            }
             observeJob = scope.launch {
                 combine(
                     TrackingSettingsRepository.uiState,
@@ -271,6 +289,45 @@ object WatchProgressSourceCoordinator {
                     }
             }
         }
+    }
+
+    /**
+     * Ownership spec 2.6 (W-12), barrier mode: triggered by the owner's installs (the load seq),
+     * not by the profile id. Each context waits for `Open`; a new load's first pull is the owner's
+     * owed pull, a later change (source setting, provider, auth) is a transition bound to the seq.
+     */
+    private suspend fun observeOwnedTransitions() {
+        combine(
+            TrackingSettingsRepository.uiState,
+            TrackingProviderRegistry.connectedProviderIds,
+            AuthRepository.state,
+            WatchStateOwner.view,
+        ) { settings, connectedProviderIds, authState, view ->
+            val slot = view.ref?.slot ?: return@combine null
+            buildContext(
+                profileId = slot,
+                requestedSource = settings.watchProgressSource,
+                connectedProviderIds = connectedProviderIds,
+                authState = authState,
+            ).copy(loadSeq = view.seq)
+        }
+            .distinctUntilChanged()
+            .collectLatest { context ->
+                if (context == null) return@collectLatest
+                if (automaticTransitionPauseCount.value > 0) return@collectLatest
+                WatchStateOwner.awaitOpen()
+                try {
+                    if (WatchStateOwner.isPullOwed()) {
+                        WatchStateOwner.runOwedPullIfNeeded()
+                    } else {
+                        runTransition(context = context, refreshIfUnchanged = false, forceSnapshot = true)
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    log.e(error) { "Automatic source transition failed" }
+                }
+            }
     }
 
     private fun ensureSourceStateLoaded() {
@@ -407,6 +464,9 @@ object WatchProgressSourceCoordinator {
                 queuedContext = context,
                 currentContext = currentContext(activeProfileId),
             ) ?: throw CancellationException("Watch progress source transition belongs to an inactive profile")
+            if (IdentityGate.barrierMode && context.loadSeq != null && resolvedContext.loadSeq != context.loadSeq) {
+                throw CancellationException("Watch progress source transition belongs to an earlier load")
+            }
             val started = synchronized(startLock) {
                 if (transitionToken.coordinatorGeneration != lifecycleGeneration) {
                     false
@@ -500,7 +560,14 @@ object WatchProgressSourceCoordinator {
         requestedSource = TrackingSettingsRepository.uiState.value.watchProgressSource,
         connectedProviderIds = TrackingProviderRegistry.connectedProviderIdsSnapshot(),
         authState = AuthRepository.state.value,
-    )
+    ).let { context ->
+        if (!IdentityGate.barrierMode) {
+            context
+        } else {
+            val view = WatchStateOwner.view.value
+            context.copy(loadSeq = view.seq.takeIf { view.ref?.slot == profileId })
+        }
+    }
 
     /**
      * Refreshes one provider and, when that provider currently owns the active source, the
