@@ -903,8 +903,9 @@ object WatchProgressRepository {
         source: WatchProgressSource,
         sourceChanged: Boolean,
         force: Boolean,
+        loadSeq: Long? = null,
     ): Boolean {
-        if (IdentityGate.barrierMode) return refreshForSourceOwned(profileId, source, sourceChanged, force)
+        if (IdentityGate.barrierMode) return refreshForSourceOwned(profileId, source, sourceChanged, force, loadSeq)
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.ensureLoaded(profileId)
         ensureLoaded()
@@ -2309,8 +2310,9 @@ object WatchProgressRepository {
     }
 
     /** 2.6 Pulls step 1: a ticket bound to the loaded load, registered under an operation id. */
-    private fun takePullTicket(profileId: Int): Long? {
+    private fun takePullTicket(profileId: Int, loadSeq: Long? = null): Long? {
         val ticket = WatchStateOwner.pullTicket("progressPull") ?: return null
+        if (loadSeq != null && ticket.seq != loadSeq) return null.also { log.d { "[WatchState] pull for load $loadSeq not started: load ${ticket.seq} is current" } }
         if (ticket.ref?.slot != profileId) {
             log.d { "[WatchState] pull for slot $profileId not started: loaded slot ${ticket.ref?.slot}" }
             return null
@@ -2381,16 +2383,18 @@ object WatchProgressRepository {
         source: WatchProgressSource,
         sourceChanged: Boolean,
         force: Boolean,
+        loadSeq: Long?,
     ): Boolean {
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.ensureLoaded(profileId)
-        val seq = WatchStateOwner.loadedSeq()
+        // Round 4 #5: a transition refreshes only the load it was built for, never a newer one.
+        val seq = loadSeq ?: WatchStateOwner.loadedSeq()
         if (seq == null || currentProfileId != profileId) {
             log.d { "Skipping watch progress refresh for slot $profileId: not the loaded profile" }
             return false
         }
         if (!activateSourceFor(seq, source)) return false
-        val operationGeneration = takePullTicket(profileId) ?: run {
+        val operationGeneration = takePullTicket(profileId, seq) ?: run {
             log.d { "Skipping watch progress refresh for inactive profile $profileId" }
             return false
         }

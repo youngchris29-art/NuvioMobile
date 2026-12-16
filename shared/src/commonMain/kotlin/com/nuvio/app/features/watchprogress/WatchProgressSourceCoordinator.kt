@@ -92,6 +92,8 @@ class WatchProgressSourceTransitionRunner(
         source: WatchProgressSource,
         force: Boolean,
     ) -> Boolean,
+    /** Round 4 #5: when set, the progress refresh of [transition]'s context (bound to its load seq). */
+    private val refreshProgressFor: (suspend (WatchProgressSourceContext, Boolean, Boolean) -> Boolean)? = null,
 ) {
     private val transitionMutex = Mutex()
     private val lifecycleLock = SynchronizedObject()
@@ -142,7 +144,7 @@ class WatchProgressSourceTransitionRunner(
                 ensureCurrentGeneration(transitionGeneration)
                 async(start = CoroutineStart.UNDISPATCHED) {
                     runRefresh {
-                        refreshProgress(
+                        refreshProgressFor?.invoke(context, sourceChanged, forceSnapshot) ?: refreshProgress(
                             context.profileId,
                             context.effectiveSource,
                             sourceChanged,
@@ -231,8 +233,11 @@ object WatchProgressSourceCoordinator {
                 context.loadSeq?.let { seq -> WatchProgressRepository.activateSourceFor(seq, context.effectiveSource) }
             }
         },
-        refreshProgress = WatchProgressRepository::refreshForSource,
+        refreshProgress = { profileId, source, changed, force -> WatchProgressRepository.refreshForSource(profileId, source, changed, force) },
         refreshWatched = WatchedRepository::refreshForSource,
+        refreshProgressFor = { context, changed, force ->
+            WatchProgressRepository.refreshForSource(context.profileId, context.effectiveSource, changed, force, context.loadSeq)
+        },
     )
 
     fun ensureStarted() {
