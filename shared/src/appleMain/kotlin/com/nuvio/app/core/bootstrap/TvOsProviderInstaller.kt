@@ -544,6 +544,11 @@ internal object TvOsProfileLifecycleCoordinator : ProfileLifecycleCoordinator {
         step("mdbListAccount") { MdbListTracker.onProfileChanged() }
         step("library") { LibraryRepository.onProfileChanged(profileIndex) }
         step("libraryDisplaySettings") { LibraryDisplaySettingsRepository.onProfileChanged() }
+        // Ownership 2.6 / I2 (O1a round 3): every Up Next input is reloaded for the slot before the
+        // owner's load publishes the frame that triggers a resolve; pinned by a fan-out order test.
+        step("continueWatchingPreferences") { ContinueWatchingPreferencesRepository.onProfileChanged() }
+        // FEAT-85 Up Next: drop the outgoing profile's resolved cards and dismiss-key map.
+        step("continueWatchingNextUp") { ContinueWatchingNextUp.onProfileChanged() }
         step("watchProgress") { WatchProgressRepository.onProfileChanged(profileIndex) }
         step("addons") { AddonRepository.onProfileChanged(profileIndex) }
         step("theme") { ThemeSettingsRepository.onProfileChanged() }
@@ -564,12 +569,9 @@ internal object TvOsProfileLifecycleCoordinator : ProfileLifecycleCoordinator {
         step("catalog") { CatalogRepository.clear() }
         step("metaScreenSettings") { MetaScreenSettingsRepository.onProfileChanged() }
         step("episodeShuffle") { EpisodeShuffleRepository.onProfileChanged() }
-        step("continueWatchingPreferences") { ContinueWatchingPreferencesRepository.onProfileChanged() }
         step("continueWatchingEnrichment") { ContinueWatchingEnrichmentCache.onProfileChanged() }
         step("episodeReleaseAlerts") { EpisodeReleaseNotificationsRepository.onProfileChanged() }
         step("upcomingEpisodes") { UpcomingEpisodesRepository.onProfileChanged() }
-        // FEAT-85 Up Next: drop the outgoing profile's resolved cards and dismiss-key map.
-        step("continueWatchingNextUp") { ContinueWatchingNextUp.onProfileChanged() }
         step("tmdbSettings") { TmdbSettingsRepository.onProfileChanged() }
         step("mdbListSettings") { MdbListSettingsRepository.onProfileChanged() }
         step("searchHistory") { SearchHistoryRepository.onProfileChanged() }

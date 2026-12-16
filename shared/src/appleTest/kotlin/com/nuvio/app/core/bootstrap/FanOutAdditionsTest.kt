@@ -48,4 +48,26 @@ class FanOutAdditionsTest {
             assertEquals("profileSettingsSync", ran.last(), "every step still runs after $step threw")
         }
     }
+
+    /**
+     * Ownership 2.6 / I2 (O1a round 3, spec owner's ruling): every Up Next input (watched history,
+     * the next-up preferences, the resolver's reset) is reloaded for the slot before the owner's
+     * load step publishes the frame that triggers a resolve. An invariant: moving either step
+     * back after `watchProgress` fails here.
+     */
+    @Test
+    fun upNextInputsReloadBeforeTheOwnersLoadStep() {
+        val (ran, failed) = run()
+        assertEquals(emptyList(), failed)
+        val load = ran.indexOf("watchProgress")
+        assertTrue(load >= 0, "the owner's load step runs: $ran")
+        for (input in listOf("watched", "continueWatchingPreferences", "continueWatchingNextUp")) {
+            val at = ran.indexOf(input)
+            assertTrue(at in 0 until load, "$input must run before watchProgress: $ran")
+        }
+        // 2.6 keeps the load after the tracker and library steps it depends on.
+        for (before in listOf("traktAuth", "mdbListAccount", "library")) {
+            assertTrue(ran.indexOf(before) in 0 until load, "$before must run before watchProgress: $ran")
+        }
+    }
 }
