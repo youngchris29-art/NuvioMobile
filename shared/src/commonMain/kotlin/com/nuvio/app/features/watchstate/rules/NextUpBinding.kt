@@ -22,15 +22,20 @@ enum class NextUpAdmission {
 
 /** Pure, exhaustively tested: which calls may use, replace or not touch the resolver's state. */
 object NextUpBindingRule {
-    fun admit(state: NextUpBinding?, call: NextUpBinding): NextUpAdmission = when {
-        state == null -> NextUpAdmission.Rebuild
+    /**
+     * [floor] (round 4 #3): the newest load the state served before the last reset. With no state, a
+     * call from that load or an older one is late (its profile's inputs may already be reloaded for
+     * the next) and is refused; only a newer load rebuilds.
+     */
+    fun admit(state: NextUpBinding?, call: NextUpBinding, floor: Long = Long.MIN_VALUE): NextUpAdmission = when {
+        state == null -> if (call.seq > floor) NextUpAdmission.Rebuild else NextUpAdmission.Refuse
         call.ref == state.ref -> NextUpAdmission.Proceed
         call.seq > state.seq -> NextUpAdmission.Rebuild
         else -> NextUpAdmission.Refuse
     }
 
     /** The state a call leaves bound (null for Refuse: unchanged). */
-    fun bound(state: NextUpBinding?, call: NextUpBinding): NextUpBinding? = when (admit(state, call)) {
+    fun bound(state: NextUpBinding?, call: NextUpBinding, floor: Long = Long.MIN_VALUE): NextUpBinding? = when (admit(state, call, floor)) {
         NextUpAdmission.Proceed -> NextUpBinding(call.ref, maxOf(call.seq, state!!.seq))
         NextUpAdmission.Rebuild -> call
         NextUpAdmission.Refuse -> state

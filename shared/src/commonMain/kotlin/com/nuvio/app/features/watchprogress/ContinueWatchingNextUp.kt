@@ -521,16 +521,19 @@ internal class NextUpEngine(
     /** The profile and load all the state above was built for (null: none, or legacy callers). */
     private var binding: NextUpBinding? = null
 
+    /** The newest load served before the last reset: no call from it or older is admitted after. */
+    private var floor: Long = Long.MIN_VALUE
+
     /** Under [lock]: whether [call] may use the state, rebuilding it for a newer profile first. */
     private fun admitLocked(call: NextUpBinding?): Boolean {
         if (call == null) return true
-        val admission = NextUpBindingRule.admit(binding, call)
+        val admission = NextUpBindingRule.admit(binding, call, floor)
         if (admission == NextUpAdmission.Refuse) {
-            log.i { "upnext refused: call ${call.ref} seq=${call.seq} is older than the bound ${binding?.ref} seq=${binding?.seq}" }
+            log.i { "upnext refused: call ${call.ref} seq=${call.seq} is older than the bound ${binding?.ref} seq=${binding?.seq} (floor $floor)" }
             return false
         }
         if (admission == NextUpAdmission.Rebuild) resetLocked()
-        binding = NextUpBindingRule.bound(binding, call)
+        binding = NextUpBindingRule.bound(binding, call, floor)
         return true
     }
 
@@ -788,9 +791,10 @@ internal class NextUpEngine(
     }
 
     /** Profile switch and account wipe: drop everything; an in-flight refresh cannot write back. */
-    fun reset() {
+    fun reset(servedSeq: Long? = null) {
         synchronized(lock) {
             resetLocked()
+            floor = maxOf(binding?.seq ?: Long.MIN_VALUE, servedSeq ?: Long.MIN_VALUE)
             binding = null
         }
     }
@@ -918,8 +922,7 @@ object ContinueWatchingNextUp {
      * leaves that series out of this refresh. `@Throws` so nothing unexpected can abort the process
      * when called from Swift (`try await`).
      */
-    @Throws(Throwable::class)
-    suspend fun resolveEntries(limit: Int): List<WatchProgressEntry> {
+    private suspend fun resolveBaseEntries(limit: Int): List<WatchProgressEntry> {
         ensureInputsLoaded()
         return withContext(Dispatchers.Default) { engine.resolve({ currentInputs() }, limit) }
     }
@@ -930,7 +933,9 @@ object ContinueWatchingNextUp {
      */
     @Throws(Throwable::class)
     suspend fun resolveEntries(limit: Int, view: WatchView, entries: List<WatchProgressEntry>): List<WatchProgressEntry> {
-        val ref = view.ref ?: return resolveEntries(limit)
+        // Round 4 #1: the one entry point. Barrier mode resolves only for a loaded profile's view;
+        // with none it answers empty and never touches the engine. Base mode keeps today's path.
+        val ref = view.ref ?: return if (IdentityGate.barrierMode) emptyList() else resolveBaseEntries(limit)
         ensureInputsLoaded()
         return withContext(Dispatchers.Default) {
             engine.resolve({ currentInputs(ref.slot, entries) }, limit, NextUpBinding(ref, view.seq))
@@ -1042,8 +1047,9 @@ object ContinueWatchingNextUp {
      * the same reset as the account wipe. The generation bump means a refresh still running for
      * the outgoing profile cannot write its results or dismiss keys back afterwards.
      */
-    fun onProfileChanged() = engine.reset()
+    // Round 4 #3: the floor is the owner's newest published load, so no call from it outlives the reset.
+    fun onProfileChanged() = engine.reset(if (IdentityGate.barrierMode) WatchStateOwner.view.value.seq else null)
 
     /** Account wipe (`TvOsAccountDataCleaner`): the cached results name the outgoing account's shows. */
-    fun clearLocalState() = engine.reset()
+    fun clearLocalState() = engine.reset(if (IdentityGate.barrierMode) WatchStateOwner.view.value.seq else null)
 }

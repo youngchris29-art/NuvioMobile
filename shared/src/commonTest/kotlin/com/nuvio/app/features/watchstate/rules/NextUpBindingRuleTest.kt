@@ -91,4 +91,39 @@ class NextUpBindingRuleTest {
             assertEquals(false, NextUpBindingRule.survives(admission), "started under null, intervening ${row.name}")
         }
     }
+
+    @Test
+    fun withNoStateOnlyACallNewerThanTheFloorRebuilds() {
+        for (floor in listOf(Long.MIN_VALUE, 4L, 5L)) {
+            for (seq in listOf(3L, 4L, 5L, 6L)) {
+                for ((refName, ref) in listOf("A" to a, "B" to b)) {
+                    val call = NextUpBinding(ref, seq)
+                    val label = "floor=$floor call=$refName$seq"
+                    val rebuilds = seq > floor
+                    assertEquals(
+                        if (rebuilds) NextUpAdmission.Rebuild else NextUpAdmission.Refuse,
+                        NextUpBindingRule.admit(null, call, floor),
+                        "admit $label",
+                    )
+                    assertEquals(if (rebuilds) call else null, NextUpBindingRule.bound(null, call, floor), "bound $label")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aBoundStateIgnoresTheFloor() {
+        for (row in withState) {
+            assertEquals(
+                NextUpBindingRule.admit(stateA5, row.call),
+                NextUpBindingRule.admit(stateA5, row.call, 9L),
+                "admit ${row.name}",
+            )
+            assertEquals(
+                NextUpBindingRule.bound(stateA5, row.call),
+                NextUpBindingRule.bound(stateA5, row.call, 9L),
+                "bound ${row.name}",
+            )
+        }
+    }
 }

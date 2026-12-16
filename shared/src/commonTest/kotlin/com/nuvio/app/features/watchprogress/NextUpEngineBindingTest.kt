@@ -217,4 +217,78 @@ class NextUpEngineBindingTest {
         assertTrue(engine.mark("tt1", a(1)), "A is still the bound profile")
         advanceTimeBy(ContinueWatchingNextUpTraktRefetchDelayMs + 1)
     }
+
+    private fun b(seq: Long) = NextUpBinding(refB, seq)
+
+    @Test
+    fun aLateCallFromTheServedLoadIsRefusedAfterTheReset() = runTest {
+        val fakes = Fakes().apply { metaById["tt1"] = series("tt1") }
+        val engine = engine(fakes, this)
+
+        assertTrue(engine.resolve({ traktInputs() }, 20, a(5)).isEmpty())
+        engine.reset(servedSeq = 5)
+
+        var inputsReads = 0
+        assertTrue(engine.resolve({ inputsReads += 1; traktInputs() }, 20, a(5)).isEmpty())
+        assertEquals(0, inputsReads, "a refused call does not read its inputs")
+
+        assertTrue(engine.mark("tt1", b(6)))
+        assertEquals(listOf("tt1:1:5"), engine.resolve({ inputsReads += 1; traktInputs() }, 20, b(6)).map { it.videoId })
+        assertEquals(1, inputsReads, "B's call is admitted and reads its inputs")
+        advanceTimeBy(ContinueWatchingNextUpTraktRefetchDelayMs + 1)
+    }
+
+    @Test
+    fun theFloorIsTheNewestOfTheBindingAndTheServedLoad() = runTest {
+        val fakes = Fakes().apply { metaById["tt1"] = series("tt1") }
+
+        // A bound at 5, served load 7: the served load is the floor.
+        val low = engine(fakes, this)
+        assertTrue(low.resolve({ traktInputs() }, 20, a(5)).isEmpty())
+        low.reset(servedSeq = 7)
+        var reads = 0
+        assertTrue(low.resolve({ reads += 1; traktInputs() }, 20, a(7)).isEmpty())
+        assertEquals(0, reads, "A seq 7 is refused")
+        assertTrue(low.mark("tt1", b(8)))
+        assertEquals(listOf("tt1:1:5"), low.resolve({ reads += 1; traktInputs() }, 20, b(8)).map { it.videoId })
+        assertEquals(1, reads, "B seq 8 is admitted")
+
+        // A bound at 9, served load 7: the binding is the floor.
+        val high = engine(fakes, this)
+        assertTrue(high.resolve({ traktInputs() }, 20, a(9)).isEmpty())
+        high.reset(servedSeq = 7)
+        reads = 0
+        assertTrue(high.resolve({ reads += 1; traktInputs() }, 20, a(8)).isEmpty())
+        assertEquals(0, reads, "A seq 8 is refused")
+        advanceTimeBy(ContinueWatchingNextUpTraktRefetchDelayMs + 1)
+    }
+
+    @Test
+    fun aResetWithNoServedSeqKeepsTheBindingAsFloor() = runTest {
+        val fakes = Fakes().apply { metaById["tt1"] = series("tt1") }
+        val engine = engine(fakes, this)
+
+        assertTrue(engine.resolve({ traktInputs() }, 20, a(5)).isEmpty())
+        engine.reset()
+
+        var reads = 0
+        assertTrue(engine.resolve({ reads += 1; traktInputs() }, 20, a(5)).isEmpty())
+        assertEquals(0, reads, "A seq 5 is refused")
+        assertTrue(engine.resolve({ reads += 1; traktInputs() }, 20, a(6)).isEmpty())
+        assertEquals(1, reads, "A seq 6 is admitted")
+    }
+
+    @Test
+    fun aLateMarkAfterTheResetIsDropped() = runTest {
+        val fakes = Fakes().apply { metaById["tt1"] = series("tt1") }
+        val engine = engine(fakes, this)
+
+        assertTrue(engine.resolve({ traktInputs() }, 20, a(5)).isEmpty())
+        engine.reset(servedSeq = 5)
+
+        assertFalse(engine.mark("tt1", a(5)), "the late mark records nothing")
+        assertTrue(engine.resolve({ traktInputs() }, 20, b(6)).isEmpty(), "nothing seeds B's resolve")
+        assertEquals(0, fakes.fetches)
+        advanceTimeBy(ContinueWatchingNextUpTraktRefetchDelayMs + 1)
+    }
 }
