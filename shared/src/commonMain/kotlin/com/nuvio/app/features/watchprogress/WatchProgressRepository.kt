@@ -56,6 +56,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -666,7 +667,7 @@ object WatchProgressRepository {
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.progressProviders().forEach { provider ->
             syncScope.launch {
-                provider.changes.collectLatest {
+                provider.changes.collectSurviving(provider.providerId.storageId, "providerChanged") {
                     if (activeSource.providerId == provider.providerId) {
                         if (IdentityGate.barrierMode) {
                             WatchStateOwner.sectionCurrent("providerChanged") { publish() }
@@ -690,18 +691,32 @@ object WatchProgressRepository {
         // A connect/disconnect changes which snapshots `followedShows` may include, and it does
         // not necessarily emit through any provider's `changes`.
         syncScope.launch {
-            TrackingProviderRegistry.connectedProviderIds.collectLatest {
+            TrackingProviderRegistry.connectedProviderIds.collectSurviving("registry", "connectedProviders") {
                 publishFollowedShowsFromCollector()
             }
         }
 
         syncScope.launch {
-            AddonRepository.uiState.collectLatest { state ->
+            AddonRepository.uiState.collectSurviving("addons", "addonsReady") { state ->
                 retryMetadataResolutionWhenAddonMetaProvidersReady(state)
             }
         }
 
     }
+
+    /**
+     * O1a: a long-lived collector logs and survives one failed emission, so that emission cannot end
+     * the collector for the rest of the process. Cancellation still ends it (latest-wins, shutdown).
+     */
+    private suspend fun <T> Flow<T>.collectSurviving(provider: String, site: String, action: suspend (T) -> Unit) =
+        collectLatest { value ->
+            try {
+                action(value)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                log.e { "[WatchState] collector emission failed provider=$provider site=$site ${error::class.simpleName}: ${error.message}" }
+            }
+        }
 
     fun ensureLoaded() {
         ensureTrackingProvidersRegistered()
