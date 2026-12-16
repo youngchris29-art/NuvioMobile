@@ -127,9 +127,16 @@ final class LibraryViewModel: ObservableObject {
     /// mode) nowhere. The only writer of remembered picks; tests pass a spy.
     private let pickStore: LibraryPickStore
 
-    init(fixture: LibraryDebugFlags.Fixture = LibraryDebugFlags.fixture, pickStore: LibraryPickStore? = nil) {
+    /// The frame model progress comes from: the shared one except in tests.
+    private let frameSource: ProfileFrameModel
+    /// The identity (`CurrentProfileFrame.identity`) `progressByContentId` was built for.
+    private var progressIdentity: String?
+
+    init(fixture: LibraryDebugFlags.Fixture = LibraryDebugFlags.fixture, pickStore: LibraryPickStore? = nil,
+         frameSource: ProfileFrameModel = .shared) {
         self.fixture = fixture
         self.pickStore = pickStore ?? (fixture == .off ? .sharedSettings : .discard)
+        self.frameSource = frameSource
     }
     private var lastSourceModeName: String?
     /// Watched flag per entry id. `WatchedRepository.isWatched` runs the tracker registry's
@@ -205,10 +212,8 @@ final class LibraryViewModel: ObservableObject {
             self?.watchedByEntryID.removeAll()
             self?.scheduleRepublish()
         })
-        let progressContext = CurrentProfileContext { [weak self] frame in
-            guard let self else { return }
-            self.progressByContentId = Self.newestProgress(frame.progress)
-            self.scheduleRepublish()
+        let progressContext = CurrentProfileContext(source: frameSource) { [weak self] frame in
+            self?.applyProgressFrame(frame)
         }
         progressContext.start()
         profileContext = progressContext
@@ -455,6 +460,16 @@ final class LibraryViewModel: ObservableObject {
     // MARK: - Derivation
 
     /// Several flows emit together on start and after a sync; derive once per main-actor turn.
+    /// Ownership 2.15 (Codex O1a round 3 #2): another profile's frame rebuilds the published grid in
+    /// this same main-thread turn, so its badges, In Progress filter, sort and count never show
+    /// beside the new header; the same profile's re-emissions keep the coalesced republish.
+    func applyProgressFrame(_ frame: CurrentProfileFrame) {
+        progressByContentId = Self.newestProgress(frame.progress)
+        guard frame.identity != progressIdentity else { return scheduleRepublish() }
+        progressIdentity = frame.identity
+        republish()
+    }
+
     private func scheduleRepublish() {
         guard !republishScheduled else { return }
         republishScheduled = true
@@ -605,7 +620,8 @@ final class LibraryViewModel: ObservableObject {
     /// A title's watch state: the repositories', or the fixture's id convention.
     private func watchState(_ item: LibraryItem, entryID: String) -> LibraryGridPolicy.WatchState {
         if fixture != .off {
-            return LibraryDebugFlags.fixtureWatchState(id: item.id)
+            let canned = LibraryDebugFlags.fixtureWatchState(id: item.id)
+            return LibraryGridPolicy.WatchState(isWatched: canned.isWatched, progress: progressByContentId[item.id] ?? canned.progress)
         }
         return LibraryGridPolicy.WatchState(
             isWatched: isWatched(item, entryID: entryID),
