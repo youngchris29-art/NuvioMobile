@@ -47,6 +47,8 @@ class ProgressCollectorSurvivesFailedEmissionTest {
     private class ThrowOnceTraktAuth : TrackingAuthProvider {
         private val armed = MutableStateFlow(false)
         private var thrown = CompletableDeferred<Unit>()
+        /** Who took the last armed throw: the nuvio frames of its call stack (diagnostic only). */
+        @kotlin.concurrent.Volatile var takenBy: String = ""
         fun arm(): CompletableDeferred<Unit> { thrown = CompletableDeferred(); armed.value = true; return thrown }
         override val descriptor = TrackingProviderDescriptor(
             id = TrackingProviderId.TRAKT,
@@ -56,6 +58,8 @@ class ProgressCollectorSurvivesFailedEmissionTest {
         override val isAuthenticated: StateFlow<Boolean> = MutableStateFlow(true)
         override fun ensureLoaded() {
             if (armed.compareAndSet(expect = true, update = false)) {
+                takenBy = Throwable().stackTraceToString().lineSequence()
+                    .filter { "nuvio" in it && "ThrowOnceTraktAuth" !in it }.take(6).joinToString(" <- ") { it.trim() }
                 thrown.complete(Unit)
                 throw IllegalStateException("test: one failed emission")
             }
@@ -153,13 +157,15 @@ class ProgressCollectorSurvivesFailedEmissionTest {
 
             lines = synchronized(logLock) { failedLines.toList() }
             if (lines.isNotEmpty()) break
+            // Not the collector: name the caller that took it, in the test's output.
+            println("[ProgressCollectorSurvives] attempt $attempt: the armed throw was taken outside the collector by ${fake.takenBy}")
         }
 
         // 3. The failure was logged exactly once, with the class and site.
         assertEquals(1, lines.size, "exactly one failed-emission line: $lines")
         assertTrue(
             lines.single().contains("collector emission failed provider=trakt site=providerChanged") &&
-                lines.single().contains("IllegalStateException"),
+                lines.single().contains("IllegalStateException: test: one failed emission"),
             "line names provider, site and class: ${lines.single()}",
         )
     }

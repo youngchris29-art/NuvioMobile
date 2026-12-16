@@ -96,11 +96,15 @@ object MdbListTracker : TrackingAuthProvider {
      *    [failedProfileId] remembers the failure so [ensureLoaded] retries the read (a transient
      *    Keychain error then recovers without a relaunch).
      */
+    /** Test seam (O1a r6): runs before every credential read; a throw is a failed read. */
+    internal var credentialReadHookForTest: ((Int) -> Unit)? = null
+
     private object TrackerAuthPersistence : MdbListAuthPersistence {
         @Volatile
         var failedProfileId: Int? = null
 
         override fun read(profileId: Int): String? = try {
+            credentialReadHookForTest?.invoke(profileId)
             PlatformMdbListAuthPersistence.read(profileId).also {
                 if (failedProfileId == profileId) failedProfileId = null
             }
