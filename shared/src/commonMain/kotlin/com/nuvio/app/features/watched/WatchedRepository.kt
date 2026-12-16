@@ -5,6 +5,7 @@ import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.core.identity.CommitKind
 import com.nuvio.app.core.identity.CommitResult
 import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.WorkStamp
 import com.nuvio.app.features.watchstate.CredentialLoadGate
 import co.touchlab.kermit.Logger
@@ -834,14 +835,17 @@ object WatchedRepository {
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.ensureLoaded()
         TrackingSettingsRepository.ensureLoaded()
-        val source = effectiveWatchedSource(TrackingSettingsRepository.uiState.value.watchProgressSource, connectedWatchedProviderIds())
+        val loadSource = effectiveWatchedSource(TrackingSettingsRepository.uiState.value.watchProgressSource, connectedWatchedProviderIds())
         var push: (() -> Unit)? = null
         val result = IdentityGate.commitBound(owner, CommitKind.LocalWrite, "completionCascade") { bound ->
+            // The owner's slot must still be the active one (R6 keeps them equal while Open); never load another.
+            val slot = bound.stamp.token.scope.slot
+            if (IdentityRuntime.activeSlot() != slot) return@commitBound null
             if (!hasLoaded) CredentialLoadGate.timed("watched", "completionLoad") {
-                loadFromDisk(bound.stamp.token.scope.slot)
-                if (activeSource != source) { activeSource = source; sourceGeneration += 1L }
+                loadFromDisk(slot)
+                if (activeSource != loadSource) { activeSource = loadSource; sourceGeneration += 1L }
             }
-            if (currentProfileId != bound.stamp.token.scope.slot) return@commitBound null
+            if (currentProfileId != slot) return@commitBound null
             CredentialLoadGate.timed("watched", "completionCascade") {
                 val (marked, source) = writeMarks(listOf(item))
                 persist()

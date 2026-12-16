@@ -3,13 +3,14 @@ package com.nuvio.app.features.watchstate
 import co.touchlab.kermit.LogWriter
 import co.touchlab.kermit.Logger
 import co.touchlab.kermit.Severity
+import com.nuvio.app.core.account.AccountDataCleaner
+import com.nuvio.app.core.account.AccountDataCleanerProvider
+import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.identity.AccountKey
-import com.nuvio.app.core.identity.BarrierState
-import com.nuvio.app.core.identity.IdentityEpoch
 import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.IdentityImmediate
+import com.nuvio.app.core.identity.IdentityPhase
 import com.nuvio.app.core.identity.IdentityRuntime
-import com.nuvio.app.core.identity.IdentityScope
-import com.nuvio.app.core.identity.TransitionKind
 import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.WatchedStorage
@@ -18,6 +19,7 @@ import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.testing.PersistedSignInKeys
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -41,8 +43,20 @@ import kotlinx.coroutines.runBlocking
  *
  * Production lines covered: the `if (!hasLoaded) CredentialLoadGate.timed("watched",
  * "completionLoad") { loadFromDisk(...) ... }` inside the `commitBound` block of
- * `markWatchedFromPlaybackCompletion` (WatchedRepository.kt). During the wipe the phase is Closed
- * (`BarrierState.window = TransitionKind.AccountWipe`), so `commitBound` refuses and nothing loads.
+ * `markWatchedFromPlaybackCompletion` (WatchedRepository.kt). During the wipe the phase is Closed,
+ * so `commitBound` refuses and nothing loads.
+ *
+ * Tests 1 and 2 drive the production wrapper `IdentityImmediate.accountWipe` (the lambda is the one
+ * in `AuthRepository.wipeAccountData`) with an `AccountDataCleaner` installed through
+ * `AccountDataCleanerProvider`. The cleaner runs the installer's step order for the watched store
+ * (step 1 memory clear, step 2 file erase); the installer object itself is appleMain-only and not
+ * reachable from the JVM. The phase transitions are the real ones: the window opens under the
+ * commit lock (`WindowOpened`), the body runs under the apply lock and `inWindowBody`, then
+ * `WipeSucceeded` leaves the window open. The tests show the gate is closed for the whole body
+ * (`IdentityGate.stamp()` is null and the published phase is not Open before step 1, at the pause
+ * and after step 2). The late completion runs on another thread, started and joined inside the
+ * body, so a deadlock fails the test instead of hanging. The next account opens through the real
+ * `publishAuth` and `chainEnded` path, with the serial bump a sign-in makes.
  */
 class CompletionCascadeWipeWindowTest {
     private class RecordingAdapter : WatchedSyncAdapter {
@@ -66,6 +80,7 @@ class CompletionCascadeWipeWindowTest {
         PersistedSignInKeys.blank("CompletionCascadeWipeWindowTest")
         OwnerFixture.enter(slot = 1)
         originalAdapter = WatchedRepository.syncAdapter
+        originalCleaner = AccountDataCleanerProvider.cleaner
         WatchedRepository.syncAdapter = adapter
         WatchedRepository.clearLocalState()
         for (slot in 1..2) WatchedStorage.savePayload(slot, "")
@@ -83,14 +98,20 @@ class CompletionCascadeWipeWindowTest {
 
     @AfterTest
     fun leave() {
+        // Review r7 (P3): every restore runs even when enter() failed part-way, so barrier mode,
+        // strict lock order and the log writers never leak into later tests in this JVM.
         try {
-            Logger.setLogWriters(savedWriters)
-            WatchedRepository.syncAdapter = originalAdapter
+            if (savedWriters.isNotEmpty()) Logger.setLogWriters(savedWriters)
+            if (::originalAdapter.isInitialized) WatchedRepository.syncAdapter = originalAdapter
+            if (::originalCleaner.isInitialized) AccountDataCleanerProvider.cleaner = originalCleaner
             WatchedRepository.clearLocalState()
             for (slot in 1..2) WatchedStorage.savePayload(slot, "")
-            OwnerFixture.exit(slot = 1)
         } finally {
-            PersistedSignInKeys.blank("CompletionCascadeWipeWindowTest")
+            try {
+                OwnerFixture.exit(slot = 1)
+            } finally {
+                PersistedSignInKeys.blank("CompletionCascadeWipeWindowTest")
+            }
         }
     }
 
@@ -100,16 +121,6 @@ class CompletionCascadeWipeWindowTest {
     )
 
     private fun item(id: String) = WatchedItem(id = id, type = "movie", name = "Movie $id", markedAtEpochMs = 1_700_000_000_000L)
-
-    private fun open(account: AccountKey, slot: Int, epoch: Long): BarrierState = BarrierState.initial(slot).copy(
-        scope = IdentityScope(account, slot),
-        latestAccount = account,
-        epoch = IdentityEpoch(epoch),
-    )
-
-    /** The phase while an account wipe's window is open: Closed, so `commitBound` refuses. */
-    private fun wipeWindow(account: AccountKey, slot: Int, epoch: Long): BarrierState =
-        open(account, slot, epoch).copy(window = TransitionKind.AccountWipe, windowsOpened = 1)
 
     private fun heldInMemory(id: String): Boolean = WatchedRepository.uiState.value.items.any { it.id == id }
     private fun persisted(slot: Int, id: String): Boolean = WatchedStorage.loadPayload(slot).orEmpty().contains(id)
@@ -124,31 +135,78 @@ class CompletionCascadeWipeWindowTest {
         return ownerA
     }
 
-    /** Wipe step 1: the window opens and memory is cleared; the files are still there. */
-    private fun beginWipeMemoryClearedFilesIntact() {
-        IdentityRuntime.setForTest(wipeWindow(OwnerFixture.account, slot = 1, epoch = 1))
-        WatchedRepository.clearLocalState()
-        assertTrue(persisted(1, "tt-old"), "wipe step 1 must not have erased the file yet")
-        assertFalse(heldInMemory("tt-old"), "memory still held the outgoing item after the wipe's clear")
-        assertFalse(isLoaded(), "store still loaded after the wipe's clear")
+    private class Late {
+        @Volatile var ran = false
+        @Volatile var direct: Any? = "unset"
+        @Volatile var error: Throwable? = null
+    }
+
+    private val late = Late()
+    private val phases = CopyOnWriteArrayList<Pair<String, IdentityPhase>>()
+    private lateinit var originalCleaner: AccountDataCleaner
+
+    private fun recordPhase(label: String) {
+        phases += label to IdentityGate.state.value.phase
+        assertNull(IdentityGate.stamp(), "the gate handed out a stamp during the wipe body ($label)")
+    }
+
+    private fun assertPhaseClosedThroughout() {
+        assertTrue(phases.isNotEmpty(), "no phase was recorded")
+        phases.forEach { (label, phase) ->
+            assertFalse(phase is IdentityPhase.Open, "phase was Open at $label: $phase")
+        }
+        assertFalse(IdentityGate.state.value.phase is IdentityPhase.Open, "the window did not stay open after the wipe")
+    }
+
+    /** The late completion, stamped by the outgoing account before the wipe, on another thread; joined here. */
+    private fun lateCompletionOnAnotherThread(ownerA: com.nuvio.app.core.identity.WorkStamp) {
+        val worker = thread(name = "late-completion") {
+            try {
+                runBlocking {
+                    WatchingActions.onProgressEntryUpdated(movie("tt-late"), syncRemote = true, bound = true, owner = ownerA)
+                }
+                late.direct = WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-late-direct"), syncRemote = false, owner = ownerA)
+                late.ran = true
+            } catch (t: Throwable) {
+                late.error = t
+            }
+        }
+        worker.join(10_000)
+        assertFalse(worker.isAlive, "the late completion did not finish inside the wipe body (deadlock?)")
+    }
+
+    private fun assertLateCompletionDropped() {
+        late.error?.let { throw it }
+        assertTrue(late.ran, "the late completion did not run to the end")
+        assertNull(late.direct, "a completion stamped by the outgoing account committed during the wipe")
     }
 
     private fun eraseFiles() {
         for (slot in 1..2) WatchedStorage.savePayload(slot, "")
     }
 
-    private fun openNextAccount() {
-        IdentityRuntime.setForTest(open(other, slot = 1, epoch = 2))
-        IdentityRuntime.authSerial = { 2 }
-        WatchedRepository.onProfileChanged(1)
+    /** The production wrapper with a cleaner that mirrors the installer's order for this store. */
+    private fun wipe(body: () -> Unit) {
+        AccountDataCleanerProvider.cleaner = AccountDataCleaner { body() }
+        IdentityImmediate.accountWipe { AccountDataCleanerProvider.cleaner.wipe() }
     }
 
-    private fun lateCompletionFromOutgoing(ownerA: com.nuvio.app.core.identity.WorkStamp) = runBlocking {
-        WatchingActions.onProgressEntryUpdated(movie("tt-late"), syncRemote = true, bound = true, owner = ownerA)
-        assertNull(
-            WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-late-direct"), syncRemote = false, owner = ownerA),
-            "a completion stamped by the outgoing account committed during the wipe",
-        )
+    private fun wipeStep1MemoryClear() {
+        recordPhase("before step 1")
+        WatchedRepository.clearLocalState()
+        assertTrue(persisted(1, "tt-old"), "wipe step 1 must not have erased the file yet")
+        assertFalse(heldInMemory("tt-old"), "memory still held the outgoing item after the wipe's clear")
+        assertFalse(isLoaded(), "store still loaded after the wipe's clear")
+    }
+
+    private fun openNextAccount() {
+        IdentityRuntime.authSerial = { 2 }
+        IdentityImmediate.publishAuth(AuthState.Authenticated("user-other", null, isAnonymous = false)) { }
+        IdentityImmediate.chainEnded()
+        val published = IdentityGate.state.value
+        assertTrue(published.phase is IdentityPhase.Open, "the gate did not open for the next account: ${published.phase}")
+        assertEquals(other, published.scope.account, "the gate opened on the wrong account")
+        WatchedRepository.onProfileChanged(1)
     }
 
     private fun assertStoreUntouchedByLateCompletion() {
@@ -177,12 +235,20 @@ class CompletionCascadeWipeWindowTest {
     @Test
     fun aCompletionBetweenTheWipesMemoryClearAndFileEraseDoesNotReloadTheOutgoingAccount() {
         val ownerA = seedOutgoingAccount()
-        beginWipeMemoryClearedFilesIntact()
 
-        lateCompletionFromOutgoing(ownerA)
+        wipe {
+            wipeStep1MemoryClear()
+            recordPhase("pause (after step 1)")
+            lateCompletionOnAnotherThread(ownerA)
+            assertTrue(persisted(1, "tt-old"), "the file lost the outgoing item before step 2")
+            eraseFiles()
+            recordPhase("after step 2")
+        }
+
+        assertPhaseClosedThroughout()
+        assertLateCompletionDropped()
         assertStoreUntouchedByLateCompletion()
 
-        eraseFiles()
         openNextAccount()
         assertNextAccountWritesOnlyItsOwnItem()
     }
@@ -190,10 +256,16 @@ class CompletionCascadeWipeWindowTest {
     @Test
     fun aCompletionAfterTheFilesAreErasedButBeforeTheNextAccountOpensAlsoLeavesTheStoreUnloaded() {
         val ownerA = seedOutgoingAccount()
-        beginWipeMemoryClearedFilesIntact()
-        eraseFiles()
 
-        lateCompletionFromOutgoing(ownerA)
+        wipe {
+            wipeStep1MemoryClear()
+            eraseFiles()
+            recordPhase("pause (after step 2)")
+            lateCompletionOnAnotherThread(ownerA)
+        }
+
+        assertPhaseClosedThroughout()
+        assertLateCompletionDropped()
         assertStoreUntouchedByLateCompletion()
 
         openNextAccount()
@@ -203,8 +275,12 @@ class CompletionCascadeWipeWindowTest {
     @Test
     fun aCompletionStampedByTheOutgoingAccountAfterTheNextAccountOpensDropsAndLeavesTheNewAccountsStore() {
         val ownerA = seedOutgoingAccount()
-        beginWipeMemoryClearedFilesIntact()
-        eraseFiles()
+        wipe {
+            wipeStep1MemoryClear()
+            eraseFiles()
+            recordPhase("after step 2")
+        }
+        assertPhaseClosedThroughout()
         openNextAccount()
         assertTrue(isLoaded(), "the next account's load did not run")
         val ownerB = checkNotNull(IdentityGate.stamp())
@@ -223,6 +299,26 @@ class CompletionCascadeWipeWindowTest {
         assertFalse(persisted(1, "tt-old"), "outgoing account's item persisted into the next account's file")
     }
 
+    /**
+     * Review r7 F5: the section loads only the owner's slot when it is still the active slot. R6 keeps
+     * them equal while Open, so the mismatch is set by hand here: the cascade drops and loads nothing.
+     */
+    @Test
+    fun anUnloadedStoreIsNotLoadedForAnOwnerSlotThatIsNotTheActiveSlot() {
+        seedOutgoingAccount()
+        WatchedRepository.clearLocalState()
+        val owner = checkNotNull(IdentityGate.stamp())
+        IdentityRuntime.activeSlot = { 2 }
+
+        assertNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-mismatch"), syncRemote = false, owner = owner))
+
+        assertFalse(isLoaded(), "the section loaded a slot that is not the active one")
+        assertTrue(WatchedRepository.uiState.value.items.isEmpty())
+        assertFalse(persisted(1, "tt-mismatch"), "the mark persisted for a non-active slot")
+        assertTrue(persisted(1, "tt-old"), "the slot's file was rewritten")
+        assertEquals(1, lines.size, lines.toString())
+    }
+
     @Test
     fun controlAnUnloadedStoreLoadsInsideTheSectionWhenTheOwnerHolds() {
         seedOutgoingAccount()
@@ -238,6 +334,27 @@ class CompletionCascadeWipeWindowTest {
         assertTrue(heldInMemory("tt-after"))
         assertTrue(persisted(1, "tt-old"), "the write overwrote the file without the earlier item")
         assertTrue(persisted(1, "tt-after"))
+        assertEquals(0, lines.size, lines.toString())
+    }
+
+    @Test
+    fun anUnloadedStoreWithTheItemAlreadyWatchedPublishesWhatIsOnDisk() {
+        seedOutgoingAccount()
+        WatchedRepository.clearLocalState()
+        assertFalse(isLoaded(), "unloaded store: still loaded after the memory clear")
+        assertTrue(persisted(1, "tt-old"), "unloaded store: the file lost the seeded item")
+
+        val owner = checkNotNull(IdentityGate.stamp())
+        assertNotNull(
+            WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-old"), syncRemote = false, owner = owner),
+            "a completion for an item already watched on disk returned null",
+        )
+
+        assertTrue(isLoaded(), "the store did not load for the completion")
+        assertEquals(setOf("tt-old"), WatchedRepository.uiState.value.items.map { it.id }.toSet(), "published state differs from the disk")
+        assertTrue(persisted(1, "tt-old"), "the item vanished from the file")
+        val payload = WatchedStorage.loadPayload(1).orEmpty()
+        WatchedRepository.uiState.value.items.forEach { assertTrue(payload.contains(it.id), "published ${it.id} is not on disk") }
         assertEquals(0, lines.size, lines.toString())
     }
 }
