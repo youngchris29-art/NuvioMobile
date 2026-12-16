@@ -15,6 +15,10 @@ import com.nuvio.app.features.watched.normalizeWatchedMarkedAtEpochMs
 import com.nuvio.app.features.watching.domain.WatchingContentRef
 import com.nuvio.app.features.watchstate.Binding
 import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.WatchView
+import com.nuvio.app.features.watchstate.rules.NextUpAdmission
+import com.nuvio.app.features.watchstate.rules.NextUpBinding
+import com.nuvio.app.features.watchstate.rules.NextUpBindingRule
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -514,6 +518,22 @@ internal class NextUpEngine(
      */
     private var recentTraktMarks: List<RecentNextUpMark> = emptyList()
 
+    /** The profile and load all the state above was built for (null: none, or legacy callers). */
+    private var binding: NextUpBinding? = null
+
+    /** Under [lock]: whether [call] may use the state, rebuilding it for a newer profile first. */
+    private fun admitLocked(call: NextUpBinding?): Boolean {
+        if (call == null) return true
+        val admission = NextUpBindingRule.admit(binding, call)
+        if (admission == NextUpAdmission.Refuse) {
+            log.i { "upnext refused: call ${call.ref} seq=${call.seq} is older than the bound ${binding?.ref} seq=${binding?.seq}" }
+            return false
+        }
+        if (admission == NextUpAdmission.Rebuild) resetLocked()
+        binding = NextUpBindingRule.bound(binding, call)
+        return true
+    }
+
     /**
      * Review P3-2: the inputs stage 1 last ran on. `watchedItems` compares as a list, which is
      * cheap when it is the same `WatchedRepository` snapshot (the usual case: progress saves do
@@ -565,9 +585,9 @@ internal class NextUpEngine(
      * profile switch in between it could write the outgoing profile's cards and dismiss keys
      * under the new generation.
      */
-    suspend fun resolve(inputs: () -> NextUpInputs, limit: Int): List<WatchProgressEntry> =
+    suspend fun resolve(inputs: () -> NextUpInputs, limit: Int, call: NextUpBinding? = null): List<WatchProgressEntry> =
         resolveMutex.withLock {
-            val startGeneration = synchronized(lock) { generation }
+            val startGeneration = synchronized(lock) { if (admitLocked(call)) generation else null } ?: return@withLock emptyList()
             resolveLocked(inputs(), startGeneration, limit)
         }
 
@@ -724,6 +744,7 @@ internal class NextUpEngine(
         profileId: Int,
         nowEpochMs: Long,
         isStillCurrent: () -> Boolean,
+        call: NextUpBinding? = null,
     ): Boolean {
         if (source != WatchProgressSource.TRAKT) return false
         val season = entry.seasonNumber ?: return false
@@ -739,13 +760,16 @@ internal class NextUpEngine(
                 markedAtEpochMs = nowEpochMs,
             ),
         )
-        synchronized(lock) {
+        val markGeneration = synchronized(lock) {
+            if (!admitLocked(call)) return false
             recentTraktMarks = activeRecentNextUpMarks(recentTraktMarks, profileId, nowEpochMs)
                 .map { item -> RecentNextUpMark(profileId, item) } + mark
+            generation
         }
         refetchScope.launch {
             delay(ContinueWatchingNextUpTraktRefetchDelayMs)
-            if (isStillCurrent()) refetchEpisodeProgress(entry.parentMetaId)
+            // The refetch is the marking profile's: not after a rebuild for another (round 3 #1).
+            if (isStillCurrent() && synchronized(lock) { generation == markGeneration }) refetchEpisodeProgress(entry.parentMetaId)
         }
         return true
     }
@@ -754,9 +778,11 @@ internal class NextUpEngine(
      * `WatchedRepository.unmarkWatched` (review round 2 P3-2): an episode unmarked within the mark
      * window must stop seeding Up Next straight away, not 30 minutes later.
      */
-    fun onUnmarkedWatched(items: Collection<WatchedItem>) {
+    fun onUnmarkedWatched(items: Collection<WatchedItem>, call: NextUpBinding? = null) {
         if (items.isEmpty()) return
         synchronized(lock) {
+            // Round 3: removes only from marks bound to the unmarking profile; never rebuilds.
+            if (call != null && binding?.ref != call.ref) return log.i { "upnext unmark dropped: ${call.ref} is not the bound ${binding?.ref}" }
             recentTraktMarks = withoutUnmarkedNextUpMarks(recentTraktMarks, items)
         }
     }
@@ -764,13 +790,18 @@ internal class NextUpEngine(
     /** Profile switch and account wipe: drop everything; an in-flight refresh cannot write back. */
     fun reset() {
         synchronized(lock) {
-            generation += 1
-            resolvedByKey = emptyMap()
-            dismissKeysByVideoId = emptyMap()
-            recentTraktMarks = emptyList()
-            lastStageOne = null
-            lastSummary = null
+            resetLocked()
+            binding = null
         }
+    }
+
+    private fun resetLocked() {
+        generation += 1
+        resolvedByKey = emptyMap()
+        dismissKeysByVideoId = emptyMap()
+        recentTraktMarks = emptyList()
+        lastStageOne = null
+        lastSummary = null
     }
 
     private class SeedOutcome(
@@ -898,9 +929,12 @@ object ContinueWatchingNextUp {
      * is resolved from the rows of the profile it is tagged with, not the repository's newer ones.
      */
     @Throws(Throwable::class)
-    suspend fun resolveEntries(limit: Int, slot: Int, entries: List<WatchProgressEntry>): List<WatchProgressEntry> {
+    suspend fun resolveEntries(limit: Int, view: WatchView, entries: List<WatchProgressEntry>): List<WatchProgressEntry> {
+        val ref = view.ref ?: return resolveEntries(limit)
         ensureInputsLoaded()
-        return withContext(Dispatchers.Default) { engine.resolve({ currentInputs(slot, entries) }, limit) }
+        return withContext(Dispatchers.Default) {
+            engine.resolve({ currentInputs(ref.slot, entries) }, limit, NextUpBinding(ref, view.seq))
+        }
     }
 
     /** The repositories' current state (StateFlow values: safe to read off main). */
@@ -968,8 +1002,12 @@ object ContinueWatchingNextUp {
         )
     }
 
-    /** See [NextUpEngine.noteMarkedWatched]. */
-    fun noteMarkedWatched(entry: WatchProgressEntry) {
+    /** See [NextUpEngine.noteMarkedWatched]. [view]: the frame the mark was made from (round 3 #1). */
+    fun noteMarkedWatched(entry: WatchProgressEntry, view: WatchView?) {
+        if (IdentityGate.barrierMode && view?.ref == null) {
+            Logger.withTag("WatchState").i { "[WatchState] Up Next mark dropped: no displayed profile's view" }
+            return
+        }
         val source = WatchProgressRepository.activeSourceState.value
         val profileId = ProfileRepository.activeProfileId
         engine.noteMarkedWatched(
@@ -981,11 +1019,16 @@ object ContinueWatchingNextUp {
                 WatchProgressRepository.activeSourceState.value == source &&
                     ProfileRepository.activeProfileId == profileId
             },
+            call = view?.ref?.let { NextUpBinding(it, view.seq) },
         )
     }
 
     /** See [NextUpEngine.onUnmarkedWatched]. */
-    fun onUnmarkedWatched(items: Collection<WatchedItem>) = engine.onUnmarkedWatched(items)
+    fun onUnmarkedWatched(items: Collection<WatchedItem>) {
+        // The owner's loaded profile is the one unmarking (WatchedRepository runs for it).
+        val call = if (IdentityGate.barrierMode) WatchStateOwner.view.value.let { v -> v.ref?.let { NextUpBinding(it, v.seq) } } ?: return else null
+        engine.onUnmarkedWatched(items, call)
+    }
 
     private fun ensureInputsLoaded() {
         WatchProgressRepository.ensureLoaded()

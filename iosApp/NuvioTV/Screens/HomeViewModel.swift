@@ -1159,12 +1159,13 @@ final class HomeViewModel: ObservableObject {
     private func runNextUpRefresh() async {
         let gen = pipelineGeneration
         // Tagged before the fetch, and resolved from that same frame's slot and rows (spec 2.15).
+        // The view must be the displayed profile's: its ref and load bind the resolver's own state (round 3 #1).
         guard let frame = progressWatcher?.frame, let identity = frame.identity, identity == frameIdentity,
-              let slot = frame.displayed?.profile.profileIndex else { return }
+              frame.view.shows(displayed: frame.displayed) else { return }
         do {
             let entries = try await ContinueWatchingNextUp.shared.resolveEntries(
                 limit: Int32(ContinueWatchingNextUpKt.ContinueWatchingNextUpResolveLimit),
-                slot: slot,
+                view: frame.view,
                 entries: frame.progress.entries
             )
             guard !Task.isCancelled, pipelineGeneration == gen else { return }

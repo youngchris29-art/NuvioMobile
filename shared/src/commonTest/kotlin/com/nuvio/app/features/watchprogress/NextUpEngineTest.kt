@@ -253,18 +253,18 @@ class NextUpEngineTest {
         val engine = engine(fakes, this)
         val card = progress("tt1", 4, t0, completed = false).copy(source = WatchProgressSourceNextUp)
 
-        assertFalse(engine.noteMarkedWatched(card, WatchProgressSource.NUVIO_SYNC, 1, t0) { true })
+        assertFalse(engine.noteMarkedWatched(card, WatchProgressSource.NUVIO_SYNC, 1, t0, isStillCurrent = { true }))
         advanceTimeBy(ContinueWatchingNextUpTraktRefetchDelayMs + 1)
         assertTrue(fakes.refetches.isEmpty())
 
-        assertTrue(engine.noteMarkedWatched(card, WatchProgressSource.TRAKT, 1, t0) { true })
+        assertTrue(engine.noteMarkedWatched(card, WatchProgressSource.TRAKT, 1, t0, isStillCurrent = { true }))
         runCurrent()
         assertTrue(fakes.refetches.isEmpty(), "no immediate refetch (it raced the history push)")
         advanceTimeBy(ContinueWatchingNextUpTraktRefetchDelayMs + 1)
         assertEquals(listOf("tt1"), fakes.refetches)
 
         // A source or profile change in between cancels the refetch.
-        assertTrue(engine.noteMarkedWatched(card, WatchProgressSource.TRAKT, 1, t0) { false })
+        assertTrue(engine.noteMarkedWatched(card, WatchProgressSource.TRAKT, 1, t0, isStillCurrent = { false }))
         advanceTimeBy(ContinueWatchingNextUpTraktRefetchDelayMs + 1)
         assertEquals(listOf("tt1"), fakes.refetches)
     }
@@ -280,7 +280,7 @@ class NextUpEngineTest {
         val card = engine.resolve({ trakt(t0 + 1_000L) }, 20).single()
         assertEquals("tt1:1:4", card.videoId)
 
-        engine.noteMarkedWatched(card, WatchProgressSource.TRAKT, 1, t0 + 2_000L) { true }
+        engine.noteMarkedWatched(card, WatchProgressSource.TRAKT, 1, t0 + 2_000L, isStillCurrent = { true })
         assertEquals(listOf("tt1:1:5"), engine.resolve({ trakt(t0 + 3_000L) }, 20).map { it.videoId })
 
         engine.onUnmarkedWatched(listOf(WatchedItem(id = "tt1", type = "series", name = "tt1", season = 1, episode = 4, markedAtEpochMs = 0L)))

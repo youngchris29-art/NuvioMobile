@@ -60,9 +60,12 @@ final class HomeRowActions {
 /// The one Continue Watching "mark watched" implementation, shared by the Classic row
 /// (`HomeRowActions`), the Stage Strip row and the Library resume row.
 enum ContinueWatchingMark {
-    static func perform(_ entry: WatchProgressEntry) {
+    @MainActor static func perform(_ entry: WatchProgressEntry) {
         // FEAT-85 P2-4: under Trakt the mark seeds Up Next at once; the show's progress is refetched 5 s later.
-        ContinueWatchingNextUp.shared.noteMarkedWatched(entry: entry)
+        // Round 3 #1: the mark is bound to the displayed profile's view, or dropped.
+        let frame = ProfileFrameModel.shared.frame
+        let view = frame.flatMap { $0.view.shows(displayed: $0.displayed) ? $0.view : nil }
+        ContinueWatchingNextUp.shared.noteMarkedWatched(entry: entry, view: view)
         // Shared: marks watched (stamped now), clears the progress row unless the card is Up Next,
         // and reconciles series watched state for an episode, as a finished playback does.
         WatchingActions.shared.markProgressEntryWatched(
