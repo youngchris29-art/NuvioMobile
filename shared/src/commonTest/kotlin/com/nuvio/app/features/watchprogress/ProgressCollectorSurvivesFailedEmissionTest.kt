@@ -46,8 +46,8 @@ import kotlin.test.assertTrue
 class ProgressCollectorSurvivesFailedEmissionTest {
     private class ThrowOnceTraktAuth : TrackingAuthProvider {
         private val armed = MutableStateFlow(false)
-        val thrown = CompletableDeferred<Unit>()
-        fun arm() { armed.value = true }
+        private var thrown = CompletableDeferred<Unit>()
+        fun arm(): CompletableDeferred<Unit> { thrown = CompletableDeferred(); armed.value = true; return thrown }
         override val descriptor = TrackingProviderDescriptor(
             id = TrackingProviderId.TRAKT,
             displayName = "Trakt",
@@ -133,18 +133,29 @@ class ProgressCollectorSurvivesFailedEmissionTest {
         val seq = checkNotNull(WatchStateOwner.loadedSeq())
         assertTrue(WatchProgressRepository.activateSourceFor(seq, WatchProgressSource.MDBLIST))
 
-        // 1. The next Trakt emission throws inside the collector body, once.
-        fake.arm()
-        TraktProgressRepository.seedRemoteForTest(listOf(series("tt-x-$nonce")))
-        withContext(Dispatchers.Default) { withTimeout(10_000) { fake.thrown.await() } }
+        // The armed throw goes to the first caller of the fake's ensureLoaded(), and the registry's
+        // no-arg ensureLoaded()/isAuthenticated reach it from other places too: in the full suite a
+        // caller outside the collector can take it (no line, nothing to survive). So each attempt arms,
+        // sends a distinct emission, then a second; the attempt whose throw the collector took logs
+        // exactly one line. At most five attempts, no sleeps.
+        var lines = emptyList<String>()
+        for (attempt in 1..5) {
+            synchronized(logLock) { failedLines.clear() }
+            // 1. The next Trakt emission throws inside the collector body, once.
+            val thrown = fake.arm()
+            TraktProgressRepository.seedRemoteForTest(listOf(series("tt-x$attempt-$nonce")))
+            withContext(Dispatchers.Default) { withTimeout(10_000) { thrown.await() } }
 
-        // 2. A distinct emission publishes: the collector survived.
-        TraktProgressRepository.seedRemoteForTest(listOf(series("tt-x-$nonce"), series("tt-y-$nonce")))
-        val seen = awaitShows { "tt-y-$nonce" in it }
-        assertTrue("tt-y-$nonce" in seen, "followedShows carries the second emission: $seen")
+            // 2. A distinct emission publishes: the collector survived.
+            TraktProgressRepository.seedRemoteForTest(listOf(series("tt-x$attempt-$nonce"), series("tt-y$attempt-$nonce")))
+            val seen = awaitShows { "tt-y$attempt-$nonce" in it }
+            assertTrue("tt-y$attempt-$nonce" in seen, "followedShows carries the second emission: $seen")
+
+            lines = synchronized(logLock) { failedLines.toList() }
+            if (lines.isNotEmpty()) break
+        }
 
         // 3. The failure was logged exactly once, with the class and site.
-        val lines = synchronized(logLock) { failedLines.toList() }
         assertEquals(1, lines.size, "exactly one failed-emission line: $lines")
         assertTrue(
             lines.single().contains("collector emission failed provider=trakt site=providerChanged") &&
