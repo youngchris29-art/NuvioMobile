@@ -56,6 +56,10 @@ class FollowedShowsOwnershipTest {
         override fun removeStoredProfile(profileId: Int) = Unit
     }
 
+    // Unique per test run: a StateFlow collector skips a value equal to the last one it saw, so a seed repeated
+    // after a reset the collector missed would never be delivered (the equality gap) and the wait would time out.
+    private val nonce = "fso${nextNonce++}"
+
     private var originalAuth: TrackingAuthProvider? = null
     private var rig: ProviderOwnerRig? = null
     private var barrierFixture = false
@@ -125,14 +129,14 @@ class FollowedShowsOwnershipTest {
         assertEquals(WatchProgressSource.MDBLIST, WatchProgressRepository.activeSourceState.value, "Trakt is the inactive provider")
 
         // Trakt's uiState changes: the inactive-provider collector runs publishFollowedShowsFromCollector.
-        TraktProgressRepository.seedRemoteForTest(listOf(series("tt-trakt-a")))
+        TraktProgressRepository.seedRemoteForTest(listOf(series("tt-trakt-a-$nonce")))
 
-        val seen = awaitShows { "tt-trakt-a" in it }
-        assertEquals(setOf("tt-local", "tt-trakt-a"), seen, "followedShows carries the loaded profile's shows plus the connected provider's")
+        val seen = awaitShows { "tt-trakt-a-$nonce" in it }
+        assertEquals(setOf("tt-local", "tt-trakt-a-$nonce"), seen, "followedShows carries the loaded profile's shows plus the connected provider's")
 
         // A second change, after the first landed, goes through the same section.
-        TraktProgressRepository.seedRemoteForTest(listOf(series("tt-trakt-a"), series("tt-trakt-b")))
-        assertEquals(setOf("tt-local", "tt-trakt-a", "tt-trakt-b"), awaitShows { "tt-trakt-b" in it })
+        TraktProgressRepository.seedRemoteForTest(listOf(series("tt-trakt-a-$nonce"), series("tt-trakt-b-$nonce")))
+        assertEquals(setOf("tt-local", "tt-trakt-a-$nonce", "tt-trakt-b-$nonce"), awaitShows { "tt-trakt-b-$nonce" in it })
     }
 
     // (b) connectedProviderIds change.
@@ -142,17 +146,17 @@ class FollowedShowsOwnershipTest {
         installTraktAuth(fake)
         OwnerFixture.enter(entries = listOf(series("tt-local")))
         barrierFixture = true
-        TraktProgressRepository.seedRemoteForTest(listOf(series("tt-trakt-a")))
+        TraktProgressRepository.seedRemoteForTest(listOf(series("tt-trakt-a-$nonce")))
         // Trakt is not connected, so its rows stay out.
-        assertFalse("tt-trakt-a" in shows(), "a disconnected provider contributes nothing: ${shows()}")
+        assertFalse("tt-trakt-a-$nonce" in shows(), "a disconnected provider contributes nothing: ${shows()}")
 
         // Connecting changes TrackingProviderRegistry.connectedProviderIds; the collector recomputes.
         fake.flag.value = true
-        assertEquals(setOf("tt-local", "tt-trakt-a"), awaitShows { "tt-trakt-a" in it })
+        assertEquals(setOf("tt-local", "tt-trakt-a-$nonce"), awaitShows { "tt-trakt-a-$nonce" in it })
 
         // Disconnecting drops them again, through the same collector.
         fake.flag.value = false
-        assertEquals(setOf("tt-local"), awaitShows { "tt-trakt-a" !in it })
+        assertEquals(setOf("tt-local"), awaitShows { "tt-trakt-a-$nonce" !in it })
     }
 
     // (c) switch A -> B.
@@ -190,7 +194,7 @@ class FollowedShowsOwnershipTest {
         awaitShows { "tt-a1" in it }
 
         // Trakt (not connected, so inactive) changes, and the switch lands straight after.
-        TraktProgressRepository.seedRemoteForTest(listOf(series("tt-trakt-x")))
+        TraktProgressRepository.seedRemoteForTest(listOf(series("tt-trakt-x-$nonce")))
         r.loadOwner(2)
 
         assertTrue(shows().none { it.startsWith("tt-a") }, "no show of A after the switch: ${shows()}")
@@ -204,8 +208,12 @@ class FollowedShowsOwnershipTest {
         WatchProgressRepository.clearLocalState()
         assertEquals(WatchProgressSource.NUVIO_SYNC, WatchProgressRepository.activeSourceState.value)
 
-        TraktProgressRepository.seedRemoteForTest(listOf(series("tt-trakt-base")))
+        TraktProgressRepository.seedRemoteForTest(listOf(series("tt-trakt-base-$nonce")))
 
-        assertEquals(setOf("tt-trakt-base"), awaitShows { "tt-trakt-base" in it })
+        assertEquals(setOf("tt-trakt-base-$nonce"), awaitShows { "tt-trakt-base-$nonce" in it })
+    }
+
+    private companion object {
+        var nextNonce = 0
     }
 }
