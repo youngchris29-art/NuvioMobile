@@ -590,6 +590,117 @@ class BarrierModelTest {
         assertTrue(select.effects.contains(BarrierEffect.ScheduleSlotRemoval(PendingRemoval(1, accountA, 0))))
     }
 
+    // ---- spec r8: B24, B25 and the work account ----
+
+    private fun inWindow(kind: TransitionKind = AccountPublished) = run(open(account = AccountKey.None), WindowOpened(kind)).last().state
+
+    @Test
+    fun b24HookStartedInsideAWindowSetsTheWorkAccount() {
+        val before = inWindow()
+        assertEquals(AccountKey.None, before.workAccount)
+        val step = run(before, BarrierEvent.HookStarted(accountB)).single()
+        assertEquals(accountB, step.state.hookAccount)
+        assertEquals(accountB, step.state.workAccount)
+        assertEquals(AccountKey.None, step.state.latestAccount)
+        assertTrue(step.effects.isEmpty())
+    }
+
+    @Test
+    fun b24HookStartedOutsideAWindowIsOutOfOrder() {
+        val s = open()
+        val step = run(s, BarrierEvent.HookStarted(accountB)).single()
+        assertEquals(s, step.state)
+        assertEquals(1, step.effects.size)
+        val log = assertIs<BarrierEffect.Log>(step.effects.single())
+        assertTrue(log.line.startsWith("out-of-order"), log.line)
+        assertNull(step.published)
+    }
+
+    @Test
+    fun b25HookEndedClearsTheHook() {
+        val started = run(inWindow(), BarrierEvent.HookStarted(accountB)).last().state
+        val step = run(started, BarrierEvent.HookEnded).single()
+        assertNull(step.state.hookAccount)
+        assertEquals(step.state.latestAccount, step.state.workAccount)
+        assertTrue(step.effects.isEmpty())
+    }
+
+    @Test
+    fun b25HookEndedOutsideAWindowIsOutOfOrder() {
+        val s = open()
+        val step = run(s, BarrierEvent.HookEnded).single()
+        assertEquals(s, step.state)
+        assertTrue(step.effects.single() is BarrierEffect.Log)
+    }
+
+    @Test
+    fun windowAccountClearsTheHook() { // B11
+        val last = run(inWindow(), BarrierEvent.HookStarted(accountB), WindowAccount(accountB)).last()
+        assertNull(last.state.hookAccount)
+        assertEquals(accountB, last.state.workAccount)
+    }
+
+    @Test
+    fun windowClosedClearsTheHook() { // B12
+        val last = run(inWindow(), BarrierEvent.HookStarted(accountB), WindowClosed(1)).last()
+        assertNull(last.state.hookAccount)
+        assertNull(last.state.window)
+    }
+
+    @Test
+    fun recoveryRequiredClearsTheHook() { // B17
+        val last = run(inWindow(), BarrierEvent.HookStarted(accountB), BarrierEvent.RecoveryRequired(RecoveryReason.FailedPublish)).last()
+        assertNull(last.state.hookAccount)
+        assertEquals(RecoveryReason.FailedPublish, last.state.recovery)
+    }
+
+    @Test
+    fun hookEventsNeverPublishOrBumpTheVersion() {
+        val start = inWindow()
+        val steps = run(start, BarrierEvent.HookStarted(accountA), BarrierEvent.HookEnded, BarrierEvent.HookStarted(accountB), BarrierEvent.HookEnded)
+        steps.forEach { assertNull(it.published) }
+        assertEquals(start.version, steps.last().state.version)
+        assertEquals(start.epoch, steps.last().state.epoch)
+        // Outside a window too.
+        val closed = open()
+        run(closed, BarrierEvent.HookStarted(accountA), BarrierEvent.HookEnded).forEach { assertNull(it.published) }
+    }
+
+    @Test
+    fun publishSequenceWorkAccountFollowsTheHook() {
+        val steps = run(
+            open(account = AccountKey.None),
+            WindowOpened(AccountPublished),
+            BarrierEvent.HookStarted(accountB),
+            BarrierEvent.HookEnded,
+            WindowAccount(accountB),
+            WindowClosed(1),
+        )
+        assertEquals(AccountKey.None, steps[0].state.workAccount)
+        assertEquals(accountB, steps[1].state.workAccount) // WA2
+        assertEquals(AccountKey.None, steps[1].state.latestAccount) // the hook runs before WindowAccount
+        assertEquals(AccountKey.None, steps[2].state.workAccount) // WA4: hook ended, latest still None
+        assertEquals(accountB, steps[3].state.workAccount)
+        assertEquals(accountB, steps[4].state.workAccount)
+        assertNull(steps[4].state.hookAccount)
+    }
+
+    @Test
+    fun wipeWindowHookRunsUnderTheHooksAccount() { // WA6
+        val steps = run(
+            open(account = accountA),
+            WindowOpened(AccountPublished),
+            BarrierEvent.WindowKindChanged(AccountWipe),
+            BarrierEvent.HookStarted(accountB),
+            BarrierEvent.HookEnded,
+        )
+        assertEquals(accountA, steps[1].state.workAccount) // WA5
+        assertEquals(AccountWipe, steps[2].state.window)
+        assertEquals(accountB, steps[2].state.workAccount) // WA6
+        assertEquals(accountA, steps[2].state.latestAccount)
+        assertEquals(accountA, steps[3].state.workAccount)
+    }
+
     // ---- invariants checked on every step ----
 
     private fun checkStepInvariants(before: BarrierState, event: BarrierEvent, step: BarrierStep) {
@@ -683,6 +794,8 @@ class BarrierModelTest {
         val recovery: RecoveryReason?,
         /** Rule E: the pending removal's account (slot 1, serial 0), or null. Finer than {matches, stale}. */
         val pending: AccountKey?,
+        /** Spec r8 (B24, B25): the running hook's account, or null. */
+        val hook: AccountKey? = null,
     )
 
     private fun alpha(s: BarrierState) = Abs(
@@ -694,6 +807,7 @@ class BarrierModelTest {
         windowSinceBegin = s.drained != null && s.windowsOpened != s.drained.windowsAtBegin,
         recovery = s.recovery,
         pending = s.pendingRemoval?.account,
+        hook = s.hookAccount,
     )
 
     private fun concrete(a: Abs) = BarrierState(
@@ -707,6 +821,7 @@ class BarrierModelTest {
         version = 100,
         recovery = a.recovery,
         pendingRemoval = a.pending?.let { PendingRemoval(1, it, 0) },
+        hookAccount = a.hook,
     )
 
     private val accounts = listOf(AccountKey.None, accountA, accountB)
@@ -720,6 +835,8 @@ class BarrierModelTest {
             add(ApplyFinished(s)); add(ApplyFinished(s, applied = false)); add(ApplyThrew(s, "e")); add(Abandoned(s)); add(WindowClosed(s))
         }
         accounts.forEach { add(WindowAccount(it)) }
+        accounts.forEach { add(BarrierEvent.HookStarted(it)) }
+        add(BarrierEvent.HookEnded)
         TransitionKind.entries.forEach { add(BarrierEvent.WindowKindChanged(it)) }
         RecoveryReason.entries.forEach { add(BarrierEvent.RecoveryRequired(it)) }
         add(BarrierEvent.WipeSucceeded)
@@ -830,20 +947,24 @@ class BarrierModelTest {
                 }
             }
             is WindowAccount -> if (a.window != null) {
-                Expect(a.copy(latest = e.account, recovery = if (a.recovery == RecoveryReason.FailedWipe) a.recovery else null), emptySet(), false)
+                Expect(a.copy(latest = e.account, recovery = if (a.recovery == RecoveryReason.FailedWipe) a.recovery else null, hook = null), emptySet(), false)
             } else same
             is WindowClosed -> if (a.window == null) same else if (d == null && a.recovery == null) {
-                Expect(a.copy(window = null, scopeAccount = a.latest, slot = e.slotAfter), emptySet(), true)
+                Expect(a.copy(window = null, hook = null, scopeAccount = a.latest, slot = e.slotAfter), emptySet(), true)
             } else {
-                Expect(a.copy(window = null), emptySet(), false)
+                Expect(a.copy(window = null, hook = null), emptySet(), false)
             }
             is BarrierEvent.WindowKindChanged -> if (a.window != null && e.kind in windowKinds && e.kind != a.window) {
                 Expect(a.copy(window = e.kind), setOf("Revoke"), false)
             } else same
             is BarrierEvent.RecoveryRequired -> if (a.window != null) {
-                Expect(a.copy(recovery = stronger(e.reason)), emptySet(), false)
+                Expect(a.copy(recovery = stronger(e.reason), hook = null), emptySet(), false)
             } else same
             BarrierEvent.WipeSucceeded -> if (a.window != null) Expect(a.copy(recovery = null), emptySet(), false) else same
+            // B24 (spec r8): only inside a window; outside it is out of order (state unchanged, a Log only).
+            is BarrierEvent.HookStarted -> if (a.window != null) Expect(a.copy(hook = e.account), emptySet(), false) else same
+            // B25 (spec r8).
+            BarrierEvent.HookEnded -> if (a.window != null) Expect(a.copy(hook = null), emptySet(), false) else same
             is BarrierEvent.SlotRemovalRequested -> error("handled by oracle()")
         }
     }

@@ -41,7 +41,12 @@ internal data class BarrierState(
     val recovery: RecoveryReason? = null,
     /** Rule E (revision 12): a slot removal the barrier still owes; not a hold, not published. */
     val pendingRemoval: PendingRemoval? = null,
+    /** Spec r8 (B24, B25): the account the running publish or recovery hook is for; null when no hook runs. */
+    val hookAccount: AccountKey? = null,
 ) {
+    /** Spec r8: the account a load or credential context inside the window runs under ([WorkAccountRule]). */
+    val workAccount: AccountKey get() = WorkAccountRule.decide(latestAccount, window, hookAccount)
+
     val phase: IdentityPhase
         get() = when {
             drained == null && window == null && recovery == null -> IdentityPhase.Open
@@ -126,6 +131,12 @@ internal sealed interface BarrierEvent {
     data class WindowOpened(val kind: TransitionKind) : BarrierEvent
     data class WindowAccount(val account: AccountKey) : BarrierEvent
 
+    /** Spec r8, B24: right before the publish or recovery hook for [account] runs; a window must be open. */
+    data class HookStarted(val account: AccountKey) : BarrierEvent
+
+    /** Spec r8, B25: the hook returned or threw. */
+    data object HookEnded : BarrierEvent
+
     /** W2: the open window becomes [kind] (publish → wipe, WindowKindRule); revoked again so Swift shows its cover. */
     data class WindowKindChanged(val kind: TransitionKind) : BarrierEvent
     data class WindowClosed(val slotAfter: Int) : BarrierEvent
@@ -149,7 +160,8 @@ internal fun BarrierEvent.withSlot(slot: Int): BarrierEvent = when (this) {
     is BarrierEvent.Abandoned -> copy(slotAfter = slot)
     is BarrierEvent.WindowClosed -> copy(slotAfter = slot)
     is BarrierEvent.Begin, is BarrierEvent.WindowOpened, is BarrierEvent.WindowAccount, is BarrierEvent.WindowKindChanged,
-    is BarrierEvent.RecoveryRequired, BarrierEvent.WipeSucceeded, is BarrierEvent.SlotRemovalRequested -> this
+    is BarrierEvent.RecoveryRequired, BarrierEvent.WipeSucceeded, is BarrierEvent.SlotRemovalRequested,
+    is BarrierEvent.HookStarted, BarrierEvent.HookEnded -> this
 }
 
 internal sealed interface BarrierEffect {
@@ -338,10 +350,16 @@ internal object BarrierModel {
             is BarrierEvent.WindowAccount -> if (s.window != null) {
                 // B11; B18: a successful publish clears FailedPublish and FailedApply (never FailedWipe).
                 val recovery = if (s.recovery == RecoveryReason.FailedWipe) s.recovery else null
-                s.copy(latestAccount = event.account, recovery = recovery) to emptyList()
+                s.copy(latestAccount = event.account, recovery = recovery, hookAccount = null) to emptyList()
             } else {
                 outOfOrder(s, event)
             }
+
+            // B24 (spec r8): only inside a window; outside it the event is out of order (B15).
+            is BarrierEvent.HookStarted -> if (s.window != null) s.copy(hookAccount = event.account) to emptyList() else outOfOrder(s, event)
+
+            // B25 (spec r8).
+            BarrierEvent.HookEnded -> if (s.window != null) s.copy(hookAccount = null) to emptyList() else outOfOrder(s, event)
 
             is BarrierEvent.WindowKindChanged -> when {
                 s.window == null -> outOfOrder(s, event)
@@ -352,7 +370,7 @@ internal object BarrierModel {
 
             is BarrierEvent.RecoveryRequired -> if (s.window != null) {
                 // B17: never downgrades (FailedWipe > FailedPublish > FailedApply).
-                s.copy(recovery = s.recovery.atLeast(event.reason)) to listOf(BarrierEffect.Log("recovery required: ${event.reason}"))
+                s.copy(recovery = s.recovery.atLeast(event.reason), hookAccount = null) to listOf(BarrierEffect.Log("recovery required: ${event.reason}"))
             } else {
                 outOfOrder(s, event)
             }
@@ -376,7 +394,7 @@ internal object BarrierModel {
             }
 
             is BarrierEvent.WindowClosed -> if (s.window != null) {
-                s.copy(window = null).settle(s, event.slotAfter) to emptyList() // B12
+                s.copy(window = null, hookAccount = null).settle(s, event.slotAfter) to emptyList() // B12; spec r8 clears the hook
             } else {
                 outOfOrder(s, event)
             }
