@@ -1108,18 +1108,7 @@ object WatchedRepository {
         val profileId = currentProfileId
         val operationGeneration = profileGeneration
         val accountScope = accountScopeSnapshot()
-        return { launchMarksPush(accountScope, profileId, operationGeneration, items, trackerHistorySync, source) }
-    }
-
-    private fun launchMarksPush(
-        accountScope: CoroutineScope,
-        profileId: Int,
-        operationGeneration: Long,
-        items: Collection<WatchedItem>,
-        trackerHistorySync: WatchedTrackerHistorySync,
-        source: WatchProgressSource,
-    ) {
-        accountScope.launch {
+        return { accountScope.launch {
             runCatching {
                 if (items.isEmpty()) return@runCatching
                 val outcome = pushToTargetsForSource(
@@ -1138,7 +1127,7 @@ object WatchedRepository {
             }.onFailure { e ->
                 log.e(e) { "Failed to push watched items" }
             }
-        }
+        } }
     }
 
     private fun pushDeleteToServer(
