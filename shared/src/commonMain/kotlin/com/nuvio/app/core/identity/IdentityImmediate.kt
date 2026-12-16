@@ -79,7 +79,7 @@ internal object IdentityImmediate {
         }
         openOrRetarget(WindowCause.Publish)
         try {
-            IdentityLocks.withApply { ActiveProfileProvider.changing { IdentityLocks.inWindowBody { onAccountPublished(account) } } }
+            IdentityLocks.withApply { underHook(account) { ActiveProfileProvider.changing { IdentityLocks.inWindowBody { onAccountPublished(account) } } } }
             IdentityLocks.inWindowBody { write() }
         } catch (t: Throwable) {
             // The hook may have mutated profile state for [account] before it threw: chainEnded
@@ -92,6 +92,16 @@ internal object IdentityImmediate {
         // succeeded. If either throws, the window still holds (no token exists) and chainEnded
         // settles it on the account AuthRepository.state still shows.
         IdentityEffects.run(IdentityRuntime.reduceStep(BarrierEvent.WindowAccount(account)))
+    }
+
+    /** Spec r8 (B24, B25): loads and credential contexts inside [hook] run under [account] (WorkAccountRule). */
+    private inline fun underHook(account: AccountKey, hook: () -> Unit) {
+        IdentityEffects.run(IdentityRuntime.reduceStep(BarrierEvent.HookStarted(account)))
+        try {
+            hook()
+        } finally {
+            IdentityEffects.run(IdentityRuntime.reduceStep(BarrierEvent.HookEnded))
+        }
     }
 
     /** Called by the auth driver before it updates its ticket whenever a reduction changes the live serial. */
@@ -121,7 +131,7 @@ internal object IdentityImmediate {
      */
     private fun recover(failed: AccountKey, shown: AccountKey) {
         val recovered = try {
-            IdentityLocks.withApply { ActiveProfileProvider.changing { IdentityLocks.inWindowBody { recoverAfterFailedPublish(failed, shown) } } }
+            IdentityLocks.withApply { underHook(shown) { ActiveProfileProvider.changing { IdentityLocks.inWindowBody { recoverAfterFailedPublish(failed, shown) } } } }
             true
         } catch (t: Throwable) {
             log.e(t) { "[Identity] recovery after a failed publish threw; recovery required" }

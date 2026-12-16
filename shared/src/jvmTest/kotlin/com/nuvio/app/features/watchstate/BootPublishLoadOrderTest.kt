@@ -266,18 +266,50 @@ class BootPublishLoadOrderTest {
      * A save refused as "settled elsewhere" requests the owner's reload (production: a Restore select on a
      * scope); the reload then runs and the player's next periodic save is the retry.
      */
-    private fun writeThroughRepository(label: String, videoId: String): String? {
+    private fun writeThroughRepository(label: String, videoId: String, firstSaveAdmitted: Boolean): String? {
         fun attempt(): Boolean {
             WatchProgressRepository.upsertPlaybackProgress(sweepSession(videoId, profileId = slot), sweepSnapshot(60_000L), syncRemote = false)
             return WatchStateOwner.view.value.progress.entries.any { it.videoId == videoId }
         }
         reloadPending = false
-        var inView = attempt()
-        if (!inView && reloadPending) {
-            println("BOOT-ORDER $label: first save refused, owner reload requested; running it and retrying the save")
-            restoreSelect()
-            reloadPending = false
+        var inView: Boolean
+        if (firstSaveAdmitted) {
+            // T61: the first attempt after a clean publication is admitted at once. Owner log lines of this
+            // call only: WatchStateOwner.kt:551 "reload requested", and the section refusal line
+            // WatchStateOwner.kt:155/:175 "section <site>: Refused(reason=NotLoaded)" / "PhaseRejected(...)".
+            val traceBefore = traceSnapshot().size
             inView = attempt()
+            val added = traceSnapshot().drop(traceBefore)
+            val refusalLines = added.filter { line ->
+                line.contains("reload requested") ||
+                    line.contains("refused", ignoreCase = true) ||
+                    line.contains("NotLoaded") ||
+                    line.contains("PhaseRejected")
+            }
+            val admittedProblems = mutableListOf<String>()
+            if (!inView) admittedProblems += "the first attempt did not put the write in the owner's view"
+            if (reloadPending) admittedProblems += "an owner reload was requested"
+            if (refusalLines.isNotEmpty()) {
+                admittedProblems += "the owner logged a refusal or reload request during the first attempt: ${refusalLines.joinToString(" | ")}"
+            }
+            if (admittedProblems.isNotEmpty()) {
+                if (inView) {
+                    runBlocking {
+                        withTimeoutOrNull(PersistWatcher.AWAIT_MS) {
+                            watcher.awaitFile(slot) { payload -> payload.entries.any { it.videoId == videoId } }
+                        }
+                    }
+                }
+                return "REFUSED $label: first save of $videoId not admitted at once (T61): ${admittedProblems.joinToString("; ")}"
+            }
+        } else {
+            inView = attempt()
+            if (!inView && reloadPending) {
+                println("BOOT-ORDER $label: first save refused, owner reload requested; running it and retrying the save")
+                restoreSelect()
+                reloadPending = false
+                inView = attempt()
+            }
         }
         if (!inView) return "$label: the write of $videoId did not reach the owner's view (dropped or refused)"
         val landed = runBlocking {
@@ -289,13 +321,20 @@ class BootPublishLoadOrderTest {
     }
 
     /** The correct behaviour after a launch: live file kept, its entries loaded, nothing quarantined. */
-    private fun check(problems: MutableList<String>, observed: Observed, expectedIds: Set<String>, expectedAccount: AccountKey) {
+    private fun check(
+        problems: MutableList<String>,
+        observed: Observed,
+        expectedIds: Set<String>,
+        expectedAccount: AccountKey,
+        rule: String = "",
+    ) {
         val line = observed.describe()
-        if (!observed.fileExists) problems += "LOSS $line: the live file is gone"
-        if (observed.quarantined.isNotEmpty()) problems += "LOSS $line: the file was quarantined (index has ${observed.quarantined.size} entry)"
-        if (observed.viewIds != expectedIds) problems += "LOSS $line: expected entries ${expectedIds.sorted()}"
+        val tag = if (rule.isEmpty()) "" else "[$rule] "
+        if (!observed.fileExists) problems += "${tag}LOSS $line: the live file is gone"
+        if (observed.quarantined.isNotEmpty()) problems += "${tag}LOSS $line: the file was quarantined (index has ${observed.quarantined.size} entry)"
+        if (observed.viewIds != expectedIds) problems += "${tag}LOSS $line: expected entries ${expectedIds.sorted()}"
         if (observed.loadedRef?.account != expectedAccount) {
-            problems += "ORDER $line: the boot load ran under ${observed.loadedRefKind()} not the published ${accountKind(expectedAccount)}"
+            problems += "${tag}ORDER $line: the boot load ran under ${observed.loadedRefKind()} not the published ${accountKind(expectedAccount)}"
         }
     }
 
@@ -307,28 +346,24 @@ class BootPublishLoadOrderTest {
     private fun threeLaunches(who: Who, withRestoreSelect: Boolean) {
         val problems = mutableListOf<String>()
         seedUnstamped()
-        val all = setOf("tt-a", "tt-b", "tt-new")
+        val expected = mutableSetOf("tt-a", "tt-b")
+        val kind = if (who.isAnonymous) "guest" else "account"
+        val suffix = if (withRestoreSelect) "+restoreSelect" else ""
 
-        launch(who)
-        if (withRestoreSelect) restoreSelect()
-        val one = observe("launch1(${if (who.isAnonymous) "guest" else "account"}${if (withRestoreSelect) "+restoreSelect" else ""})")
-        println("BOOT-ORDER ${one.describe()}")
-        check(problems, one, setOf("tt-a", "tt-b"), who.published)
+        for (n in 1..3) {
+            launch(who)
+            if (withRestoreSelect) restoreSelect()
+            val label = "launch$n($kind$suffix)"
+            val observed = observe(label)
+            println("BOOT-ORDER ${observed.describe()}")
+            check(problems, observed, expected.toSet(), who.published, rule = "T61")
 
-        writeThroughRepository("write after launch1", "tt-new")?.let { problems += it }
-        println("BOOT-ORDER after write: fileStamp=${stampKind(readStoredFile(slot)?.owner)}")
-
-        launch(who)
-        if (withRestoreSelect) restoreSelect()
-        val two = observe("launch2")
-        println("BOOT-ORDER ${two.describe()}")
-        check(problems, two, all, who.published)
-
-        launch(who)
-        if (withRestoreSelect) restoreSelect()
-        val three = observe("launch3")
-        println("BOOT-ORDER ${three.describe()}")
-        check(problems, three, all, who.published)
+            // T61: a save follows every launch and is admitted at once, with no owner reload.
+            val id = "tt-new-$n"
+            val problem = writeThroughRepository("T61 save after $label", id, firstSaveAdmitted = true)
+            if (problem != null) problems += problem else expected += id
+            println("BOOT-ORDER after save $n: fileStamp=${stampKind(readStoredFile(slot)?.owner)}")
+        }
 
         assertTrue(problems.isEmpty(), report(problems))
     }
@@ -391,11 +426,13 @@ class BootPublishLoadOrderTest {
             synchronized(traceLock) { trace.clear() }
             seedUnstamped()
             launch(who)
-            val observed = observe(if (who.isAnonymous) "guest first boot" else "account first boot")
+            val label = if (who.isAnonymous) "guest first boot" else "account first boot"
+            val observed = observe(label)
             println("BOOT-ORDER ${observed.describe()}")
             if (observed.loadedRef?.account != who.published) {
-                problems += "ORDER ${observed.describe()}: owner is Loaded under ${observed.loadedRefKind()} but the settled account is ${accountKind(who.published)}"
+                problems += "[T61] ORDER ${observed.describe()}: owner is Loaded under ${observed.loadedRefKind()} but the settled account is ${accountKind(who.published)}"
             }
+            writeThroughRepository("T61 save after $label", "tt-new-1", firstSaveAdmitted = true)?.let { problems += it }
         }
         assertTrue(problems.isEmpty(), report(problems))
     }
@@ -426,7 +463,15 @@ class BootPublishLoadOrderTest {
         launch(who)
         val observed = observe("stamped file, ${accountKind(who.published)} at boot")
         println("BOOT-ORDER ${observed.describe()}")
-        check(problems, observed, setOf("tt-a", "tt-b"), who.published)
+        check(problems, observed, setOf("tt-a", "tt-b"), who.published, rule = "T61")
+
+        val saveProblem = writeThroughRepository("T61 save after the stamped-file launch", "tt-new-1", firstSaveAdmitted = true)
+        if (saveProblem != null) problems += saveProblem
+
+        launch(who)
+        val second = observe("second cold launch after the save, stamped file, ${accountKind(who.published)}")
+        println("BOOT-ORDER ${second.describe()}")
+        check(problems, second, setOf("tt-a", "tt-b", "tt-new-1"), who.published, rule = "T61")
         assertTrue(problems.isEmpty(), report(problems))
     }
 
@@ -439,7 +484,8 @@ class BootPublishLoadOrderTest {
     /**
      * A -> B in the production order: Unauthenticated snap (AuthSessionModel.kt:841), the accept's wipe,
      * then the publish of B. B's load must run under account B; after one save by B and a cold relaunch
-     * as B the file survives.
+     * as B the file survives (T62). B's first save is admitted at once; a second save by B and a third
+     * cold launch load both of B's entries.
      */
     @Test
     fun accountSwitchInProductionOrderLoadsUnderB() {
@@ -461,18 +507,31 @@ class BootPublishLoadOrderTest {
         val afterPublish = observe("B published after the wipe")
         println("BOOT-ORDER ${afterPublish.describe()}")
         if (afterPublish.loadedRef?.account != b.published) {
-            problems += "ORDER ${afterPublish.describe()}: B's load ran under ${afterPublish.loadedRefKind()} not account"
+            problems += "[T62] ORDER ${afterPublish.describe()}: B's load ran under ${afterPublish.loadedRefKind()} not account"
         }
-        writeThroughRepository("save by B", "tt-b-new")?.let { problems += it }
+        writeThroughRepository("T62 first save by B", "tt-b-new", firstSaveAdmitted = true)?.let { problems += it }
 
         launch(b)
         val relaunched = observe("cold relaunch as B")
         println("BOOT-ORDER ${relaunched.describe()}")
-        check(problems, relaunched, setOf("tt-b-new"), b.published)
+        check(problems, relaunched, setOf("tt-b-new"), b.published, rule = "T62")
+
+        writeThroughRepository("T62 second save by B", "tt-b-new-2", firstSaveAdmitted = true)?.let { problems += it }
+
+        launch(b)
+        val third = observe("third cold launch as B")
+        println("BOOT-ORDER ${third.describe()}")
+        check(problems, third, setOf("tt-b-new", "tt-b-new-2"), b.published, rule = "T62")
         assertTrue(problems.isEmpty(), report(problems))
     }
 
-    /** Sign-out to guest: the account is loaded, then wipe, then the guest is published. */
+    /**
+     * Sign-out to guest, driven by hand: the account is loaded, then the wipe, then the guest is
+     * published with the account still current during the guest's hook. That order is reachable only as
+     * the Welcome race (spec r8 section 0b, `GuestChosen` queued behind the lane while an account is
+     * accepted); the UI sign-out publishes `Unauthenticated` first. The guest's load must be Loaded (not
+     * Held) under the guest's ref (T63, T72), its first save admitted, and the relaunch must load the file.
+     */
     @Test
     fun signOutToGuestLoadsUnderTheGuestAndSurvivesRelaunch() {
         val problems = mutableListOf<String>()
@@ -489,15 +548,21 @@ class BootPublishLoadOrderTest {
 
         val afterPublish = observe("guest published after the wipe")
         println("BOOT-ORDER ${afterPublish.describe()}")
-        if (afterPublish.loadedRef?.account != guest.published) {
-            problems += "ORDER ${afterPublish.describe()}: the guest's load ran under ${afterPublish.loadedRefKind()} not guest"
+        val guestLoad = WatchStateOwner.loadStateForTest()
+        if (guestLoad !is LoadState.Loaded) {
+            problems += "[T63] ORDER ${afterPublish.describe()}: after the guest publish the owner is ${guestLoad::class.simpleName}, not Loaded"
+        } else if (guestLoad.ref.account != guest.published) {
+            problems += "[T63] ORDER ${afterPublish.describe()}: the guest's load ran under ${accountKind(guestLoad.ref.account)} not guest"
         }
-        writeThroughRepository("save by guest", "tt-g-new")?.let { problems += it }
+        if (afterPublish.loadedRef?.account != guest.published) {
+            problems += "[T63] ORDER ${afterPublish.describe()}: the guest's load ran under ${afterPublish.loadedRefKind()} not guest"
+        }
+        writeThroughRepository("T63 save by guest", "tt-g-new", firstSaveAdmitted = true)?.let { problems += it }
 
         launch(guest)
         val relaunched = observe("cold relaunch as the guest")
         println("BOOT-ORDER ${relaunched.describe()}")
-        check(problems, relaunched, setOf("tt-g-new"), guest.published)
+        check(problems, relaunched, setOf("tt-g-new"), guest.published, rule = "T63")
         assertTrue(problems.isEmpty(), report(problems))
     }
 
@@ -513,8 +578,8 @@ class BootPublishLoadOrderTest {
         // for the guest. Only the failing publish below is under test.
         launch(guest)
         restoreSelect()
-        writeThroughRepository("save 1 by guest", "tt-g-1")?.let { problems += it }
-        writeThroughRepository("save 2 by guest", "tt-g-2")?.let { problems += it }
+        writeThroughRepository("save 1 by guest", "tt-g-1", firstSaveAdmitted = false)?.let { problems += it }
+        writeThroughRepository("save 2 by guest", "tt-g-2", firstSaveAdmitted = false)?.let { problems += it }
         println("BOOT-ORDER failing hook: ${observe("guest saved").describe()}")
 
         var fanOutCalls = 0

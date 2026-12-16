@@ -336,6 +336,9 @@ internal object IdentityRuntime {
 
     fun snapshot(): BarrierState = IdentityLocks.withCommit { model }
 
+    /** Spec r8, N-ONE: the account a load or credential context inside the auth window runs under. */
+    fun workAccount(): AccountKey = snapshot().workAccount
+
     /** Boot, before the first reduce: the slot the restored profile cache made active. */
     fun seedSlot(slot: Int) {
         IdentityLocks.withCommit {

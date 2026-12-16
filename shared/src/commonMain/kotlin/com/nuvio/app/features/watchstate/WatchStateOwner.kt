@@ -405,7 +405,7 @@ object WatchStateOwner {
             return null
         }
         val snapshot = IdentityRuntime.snapshot()
-        val context = ApplyContext(phase, snapshot.latestAccount, IdentityRuntime.authSerial(), IdentityRuntime.activeSlot())
+        val context = ApplyContext(phase, snapshot.workAccount, IdentityRuntime.authSerial(), IdentityRuntime.activeSlot())
         val seq = load.seq + 1
         val row = profileState().profiles.firstOrNull { it.profileIndex == context.slot }
         if (row == null) {
@@ -429,7 +429,7 @@ object WatchStateOwner {
         val row = profileState().profiles.firstOrNull { it.profileIndex == slot }
         val now = InstallView(
             phase = snapshot.phase,
-            account = snapshot.latestAccount,
+            account = snapshot.workAccount,
             authSerial = IdentityRuntime.authSerial(),
             activeSlot = IdentityRuntime.activeSlot(),
             rowListed = row != null,

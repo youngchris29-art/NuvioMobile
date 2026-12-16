@@ -48,7 +48,7 @@ internal object CredentialLoadGate {
                 else -> CredentialContextInput.Stale
             }
             val active = IdentityRuntime.activeSlot()
-            when (val decision = CredentialLoadDecision.decide(asked, active, model.latestAccount, phase, input, loaded())) {
+            when (val decision = CredentialLoadDecision.decide(asked, active, model.workAccount, phase, input, loaded())) {
                 CredentialLoad.Load -> {
                     // A stalled storage read (MDBList's Keychain) holds the commit lock: make it visible.
                     timed(provider, "load") { load() }

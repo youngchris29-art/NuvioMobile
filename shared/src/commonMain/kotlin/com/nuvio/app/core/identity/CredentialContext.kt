@@ -13,7 +13,7 @@ class CredentialContext private constructor(val account: AccountKey, val slot: I
         /** Mints the token for the fan-out of [slot] under the account the barrier is applying, runs it, then invalidates it. */
         fun <T> during(slot: Int, fanOut: (CredentialContext) -> T): T {
             val context = IdentityLocks.withCommit {
-                CredentialContext(IdentityRuntime.snapshot().latestAccount, slot).also { live = it }
+                CredentialContext(IdentityRuntime.workAccount(), slot).also { live = it }
             }
             try {
                 return fanOut(context)
