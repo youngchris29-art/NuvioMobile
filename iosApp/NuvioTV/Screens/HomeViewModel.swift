@@ -293,6 +293,9 @@ final class HomeViewModel: ObservableObject {
     /// watcher's replay lands. Profile-scoped — cleared with the watchers in `teardownPipeline()`.
     private var lastTraktContinueWatchingDaysCap: Int32?
     private var upcomingWatcher: FlowWatcher?
+    /// Round 4 #4: the last Upcoming state and the frame it is checked against.
+    private var upcomingState: UpcomingEpisodesUiState?
+    private var upcomingFrame: CurrentProfileFrame?
     private var watchlistWatcher: FlowWatcher?
     private var lastWatchlistRow: HomeWatchlistRow?
     /// W3 r1: whether Home's surface is covered (HomeView's `syncHeroFocusCover` inputs). Not published.
@@ -1117,6 +1120,8 @@ final class HomeViewModel: ObservableObject {
     }
 
     private func refreshContinueWatching(from frame: CurrentProfileFrame) {
+        upcomingFrame = frame
+        if upcomingWatcher != nil { publishUpcoming() }
         if frame.identity != frameIdentity {
             // A different profile owns the row now: its Up Next is not the held one's.
             frameIdentity = frame.identity
@@ -1131,6 +1136,14 @@ final class HomeViewModel: ObservableObject {
         )
         publishContinueWatching()
         scheduleNextUpRefresh()
+    }
+
+    /// Ownership 2.15 (round 4 #4): Upcoming shows only beside the profile whose followed shows it
+    /// came from; a frame of another profile hides it in the frame's own turn.
+    private func publishUpcoming() {
+        let shown = upcomingFrame?.shows(builtFor: upcomingState?.ref) ?? false
+        let next = shown ? (upcomingState?.items ?? []) : []
+        if upcoming != next { upcoming = next }
     }
 
     /// In-progress entries plus a next-up entry for each series whose last episode is finished
@@ -1274,7 +1287,8 @@ final class HomeViewModel: ObservableObject {
             let gen = pipelineGeneration
             upcomingWatcher = FlowWatcherKt.watch(UpcomingEpisodesRepository.shared.uiState) { [weak self] emitted in
                 guard let self, self.pipelineGeneration == gen, let state = emitted as? UpcomingEpisodesUiState else { return }
-                if self.upcoming != state.items { self.upcoming = state.items }
+                self.upcomingState = state
+                self.publishUpcoming()
             }
             UpcomingEpisodesRepository.shared.ensureStarted()
         } else {
@@ -1287,6 +1301,7 @@ final class HomeViewModel: ObservableObject {
     func stopUpcoming() {
         upcomingWatcher?.cancel()
         upcomingWatcher = nil
+        upcomingState = nil
         UpcomingEpisodesRepository.shared.stop()
         upcoming = []
     }

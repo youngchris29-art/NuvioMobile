@@ -54,6 +54,8 @@ data class UpcomingEpisodesUiState(
     val isLoading: Boolean = false,
     /** True once the first full pass has published (even if it found nothing). */
     val hasLoaded: Boolean = false,
+    /** Round 4 #4: the owner's profile whose followed shows [items] came from (null in base mode). */
+    val ref: com.nuvio.app.features.watchstate.ProfileRef? = null,
 )
 
 /** A followed show to resolve; ordering input for the fan-out cap. */

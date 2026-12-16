@@ -36,6 +36,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.Volatile
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.features.watchstate.ProfileRef
+import com.nuvio.app.features.watchstate.WatchStateOwner
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
@@ -87,6 +90,9 @@ object UpcomingEpisodesRepository {
     private var refreshJob: Job? = null
     @Volatile
     private var lastRefs: List<UpcomingShowRef> = emptyList()
+
+    @Volatile
+    private var lastRef: ProfileRef? = null
     /** Local calendar day the last published pass was computed for (rollover detection). */
     @Volatile
     private var lastComputedTodayIsoDate: String? = null
@@ -115,6 +121,7 @@ object UpcomingEpisodesRepository {
      */
     fun refresh(force: Boolean) {
         val refs = lastRefs
+        val ref = lastRef
         refreshJob?.cancel()
         refreshJob = scope.launch {
             recompute(
@@ -122,6 +129,7 @@ object UpcomingEpisodesRepository {
                 force = force,
                 generation = generation,
                 providerSignature = providerSignature(AddonRepository.uiState.value, TmdbSettingsRepository.uiState.value),
+                ref = ref,
             )
         }
     }
@@ -191,6 +199,7 @@ object UpcomingEpisodesRepository {
     private fun resetState() {
         generation++
         lastRefs = emptyList()
+        lastRef = null
         lastComputedTodayIsoDate = null
         synchronized(cacheLock) {
             cacheByShowKey.clear()
@@ -224,8 +233,10 @@ object UpcomingEpisodesRepository {
         val refs: List<UpcomingShowRef>,
         /** See [providerSignature] — the meta providers/settings a pass resolves under. */
         val providerSignature: List<String>,
+        /** Round 4 #4: the owner's profile the followed shows belong to (null in base mode). */
+        val ref: ProfileRef? = null,
     ) {
-        val key: Pair<Set<String>, List<String>> get() = refs.map { it.key }.toSet() to providerSignature
+        val key: Triple<Set<String>, List<String>, ProfileRef?> get() = Triple(refs.map { it.key }.toSet(), providerSignature, ref)
     }
 
     @OptIn(FlowPreview::class)
@@ -242,6 +253,7 @@ object UpcomingEpisodesRepository {
             SweepTrigger(
                 refs = collectUpcomingShowRefs(progress, library.items),
                 providerSignature = providerSignature(addons, tmdb),
+                ref = if (IdentityGate.barrierMode) WatchStateOwner.view.value.ref else null,
             )
         }
             .debounce(SHOW_SET_DEBOUNCE_MS)
@@ -253,11 +265,13 @@ object UpcomingEpisodesRepository {
             .distinctUntilChangedBy { trigger -> trigger.key }
             .collectLatest { trigger ->
                 lastRefs = trigger.refs
+                lastRef = trigger.ref
                 recompute(
                     refs = trigger.refs,
                     force = false,
                     generation = generation,
                     providerSignature = trigger.providerSignature,
+                    ref = trigger.ref,
                 )
             }
     }
@@ -267,13 +281,14 @@ object UpcomingEpisodesRepository {
         force: Boolean,
         generation: Int,
         providerSignature: List<String>,
+        ref: ProfileRef?,
     ) {
         refreshMutex.withLock {
             if (generation != this.generation) return
             val todayIsoDate = CurrentDateProvider.todayIsoDate()
             if (refs.isEmpty()) {
                 lastComputedTodayIsoDate = todayIsoDate
-                _uiState.value = UpcomingEpisodesUiState(items = emptyList(), isLoading = false, hasLoaded = true)
+                _uiState.value = UpcomingEpisodesUiState(items = emptyList(), isLoading = false, hasLoaded = true, ref = ref)
                 return
             }
             _uiState.value = _uiState.value.copy(isLoading = true)
@@ -330,6 +345,7 @@ object UpcomingEpisodesRepository {
                 items = publishableUpcomingItems(items),
                 isLoading = false,
                 hasLoaded = true,
+                ref = ref,
             )
         }
     }
