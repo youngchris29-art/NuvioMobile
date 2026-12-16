@@ -1,5 +1,6 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.profiles.ProfileRepository
 import kotlinx.coroutines.CompletableDeferred
@@ -81,6 +82,7 @@ class TraktLibraryProfileSwitchTest {
 
     @BeforeTest
     fun setUp() {
+        PersistedSignInKeys.blank("TraktLibraryProfileSwitchTest")
         ProfileRepository.clearInMemory()
         TraktLibraryRepository.payloadLoader = { _ -> null }
         TraktLibraryRepository.payloadSaver = { id, p -> saves += id to p }

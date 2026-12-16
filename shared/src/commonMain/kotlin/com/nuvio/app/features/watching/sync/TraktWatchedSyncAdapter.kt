@@ -58,7 +58,8 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
         profileId: Int,
         pageSize: Int,
     ): List<WatchedItem> {
-        val headers = TraktAuthRepository.authorizedHeaders() ?: run {
+        // Spec 2.6.2 (O1a r5): a refusal throws to the caller's catch, keeping the stored items and keys.
+        val headers = TraktAuthRepository.authorizedHeadersChecked() ?: run {
             setExtraWatchedKeys(profileId, emptySet())
             return emptyList()
         }

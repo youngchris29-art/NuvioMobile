@@ -1,5 +1,6 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.profile.ActiveProfileIdProvider
 import com.nuvio.app.core.profile.ActiveProfileProvider
@@ -47,6 +48,7 @@ class SimklCharacterisationTest {
 
     @BeforeTest
     fun install() {
+        PersistedSignInKeys.blank("SimklCharacterisationTest")
         IdentityGate.resetForTest()
         assertFalse(IdentityGate.barrierMode, "the characterisation runs in base mode")
         SimklTestHooks.resetForTest()
@@ -58,11 +60,15 @@ class SimklCharacterisationTest {
 
     @AfterTest
     fun restore() {
-        SimklTestHooks.resetForTest()
-        wipeAll()
-        ProfileRepository.clearInMemory()
-        ActiveProfileProvider.provider = originalProfileProvider
-        IdentityGate.resetForTest()
+        try {
+            SimklTestHooks.resetForTest()
+            wipeAll()
+            ProfileRepository.clearInMemory()
+            ActiveProfileProvider.provider = originalProfileProvider
+            IdentityGate.resetForTest()
+        } finally {
+            PersistedSignInKeys.blank("SimklCharacterisationTest")
+        }
     }
 
     /**
@@ -449,7 +455,6 @@ class SimklCharacterisationTest {
         for (profile in listOf(B, A)) {
             ProfileRepository.selectProfile(profile)
             SimklSyncRepository.clearLocalState()
-            SimklAuthStorage.removeProfile(profile)
             SimklSyncStorage.removeProfile(profile)
         }
         SimklAuthRepository.clearLocalState()

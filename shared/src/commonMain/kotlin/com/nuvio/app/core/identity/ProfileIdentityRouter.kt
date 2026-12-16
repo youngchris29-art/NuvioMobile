@@ -102,7 +102,7 @@ internal object ProfileRepositoryOps : IdentityProfileOps {
     override fun writeSelection(slot: Int) = ProfileRepository.writeSelection(slot)
 
     override fun fanOut(slot: Int) {
-        val failed = ProfileRepository.afterSelectionChecked(slot)
+        val failed = CredentialContext.during(slot) { ProfileRepository.afterSelectionChecked(slot, it) }
         if (failed.isNotEmpty()) throw FanOutFailed(failed)
     }
 
@@ -226,7 +226,7 @@ internal object IdentityAccountHooks {
     /** Review r5: the list now in memory belongs to the account being published (its token). */
     var stampList: (AccountToken) -> Unit = { ProfileRepository.stampListForToken(it) }
     var resetAddons: () -> Unit = { AddonRepository.clearLocalState() }
-    var fanOut: (Int) -> List<String> = { ProfileLifecycleProvider.coordinator.onProfileSelectedChecked(it) }
+    var fanOut: (Int) -> List<String> = ::credentialFanOut
     var activeSlot: () -> Int = { ProfileRepository.activeProfileId }
 
     fun accountPublished(account: AccountKey) {
@@ -236,6 +236,10 @@ internal object IdentityAccountHooks {
             AccountKey.None -> resetAddons()
         }
     }
+
+    /** Spec 2.6.2 (O1a r5): the account-published fan-out, with its own credential context. */
+    private fun credentialFanOut(slot: Int): List<String> =
+        CredentialContext.during(slot) { ProfileLifecycleProvider.coordinator.onProfileSelectedChecked(slot, it) }
 
     private fun loadAndFanOut(account: AccountKey, ownerId: String) {
         ensureLoaded(ownerId)
@@ -251,7 +255,7 @@ internal object IdentityAccountHooks {
         ensureLoaded = { ProfileRepository.ensureLoaded(it) }
         stampList = { ProfileRepository.stampListForToken(it) }
         resetAddons = { AddonRepository.clearLocalState() }
-        fanOut = { ProfileLifecycleProvider.coordinator.onProfileSelectedChecked(it) }
+        fanOut = ::credentialFanOut
         activeSlot = { ProfileRepository.activeProfileId }
     }
 }

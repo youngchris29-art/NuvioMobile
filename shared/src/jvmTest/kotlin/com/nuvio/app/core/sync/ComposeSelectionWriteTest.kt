@@ -1,5 +1,7 @@
 package com.nuvio.app.core.sync
 
+import com.nuvio.app.testing.PersistedSignInKeys
+import com.nuvio.app.testing.drainTraktAuthLaunches
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.ProfileIdentityRouterProvider
@@ -114,6 +116,7 @@ class ComposeSelectionWriteTest {
 
     @BeforeTest
     fun setUp() {
+        PersistedSignInKeys.blank("ComposeSelectionWriteTest")
         IdentityGate.barrierMode = false
         SettingsSyncTestHooks.activeSlotForTest = null
         SettingsSyncTestHooks.authStateForTest = { AuthState.Authenticated(userId = "user-a", email = null, isAnonymous = false) }
@@ -132,17 +135,28 @@ class ComposeSelectionWriteTest {
 
     @AfterTest
     fun tearDown() {
-        ProfileSettingsSync.clearAccountState()
-        HomeCatalogSettingsSyncService.clearAccountState()
-        TrackingSourceSettingsSyncService.clearAccountState()
-        resetStores()
-        ProfileRepository.selectProfile(originalSlot)
-        ProfileSettingsSync.remoteForTest = null
-        ProviderCredentialSync.remoteForTest = null
-        HomeCatalogSettingsSyncService.remoteForTest = null
-        TrackingSourceSettingsSyncService.remoteForTest = null
-        SyncPlatformProvider.legacySettingsPlatforms = savedLegacyPlatforms
-        SettingsSyncTestHooks.resetForTest()
+        try {
+            ProfileSettingsSync.clearAccountState()
+            HomeCatalogSettingsSyncService.clearAccountState()
+            TrackingSourceSettingsSyncService.clearAccountState()
+            resetStores()
+            ProfileRepository.selectProfile(originalSlot)
+            ProfileSettingsSync.remoteForTest = null
+            ProviderCredentialSync.remoteForTest = null
+            HomeCatalogSettingsSyncService.remoteForTest = null
+            TrackingSourceSettingsSyncService.remoteForTest = null
+            SyncPlatformProvider.legacySettingsPlatforms = savedLegacyPlatforms
+            SettingsSyncTestHooks.resetForTest()
+        } finally {
+            try {
+                // The selects above fan out onProfileChanged on the repositories' own scopes; a
+                // Trakt load still running here would read the NEXT class's seeded sign-in and
+                // refresh it (TraktRefusedHeadersProgressTest saw a second /oauth/token).
+                drainTraktAuthLaunches()
+            } finally {
+                PersistedSignInKeys.blank("ComposeSelectionWriteTest")
+            }
+        }
     }
 
     private fun resetStores() {

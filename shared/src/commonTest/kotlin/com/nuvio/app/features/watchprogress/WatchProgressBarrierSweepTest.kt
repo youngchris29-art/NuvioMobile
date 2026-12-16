@@ -1,5 +1,7 @@
 package com.nuvio.app.features.watchprogress
 
+import com.nuvio.app.testing.withLockDiagnosis
+import com.nuvio.app.testing.PersistedSignInKeys
 import co.touchlab.kermit.LogWriter
 import co.touchlab.kermit.Logger
 import co.touchlab.kermit.Severity
@@ -204,6 +206,7 @@ class WatchProgressBarrierSweepTest {
 
     @BeforeTest
     fun setUp() {
+        PersistedSignInKeys.blank("WatchProgressBarrierSweepTest")
         originalAdapter = WatchProgressRepository.syncAdapter
         WatchProgressRepository.syncAdapter = adapter
         ref = OwnerFixture.enter(entries = listOf(sweepEntry("tt-a"), sweepEntry("tt-b")))
@@ -218,8 +221,12 @@ class WatchProgressBarrierSweepTest {
             TraktProgressRepository.resetStateForTest()
             TraktProgressRepository.resetSeamsForTest()
         } finally {
-            WatchProgressRepository.syncAdapter = originalAdapter
-            OwnerFixture.exit()
+            try {
+                WatchProgressRepository.syncAdapter = originalAdapter
+                OwnerFixture.exit()
+            } finally {
+                PersistedSignInKeys.blank("WatchProgressBarrierSweepTest")
+            }
         }
     }
 
@@ -550,8 +557,10 @@ class WatchProgressBarrierSweepTest {
         TraktProgressRepository.seedRemoteForTest(listOf(trakt))
 
         val published = withContext(Dispatchers.Default) {
-            withTimeout(PersistWatcher.AWAIT_MS) {
-                WatchStateOwner.view.first { view -> view.progress.entries.any { it.videoId == "tt-trakt" } }
+            withLockDiagnosis {
+                withTimeout(PersistWatcher.AWAIT_MS) {
+                    WatchStateOwner.view.first { view -> view.progress.entries.any { it.videoId == "tt-trakt" } }
+                }
             }
         }
         assertEquals(ref, published.ref)
@@ -629,7 +638,7 @@ class WatchProgressBarrierSweepTest {
     )
 
     private suspend fun awaitView(predicate: (WatchView) -> Boolean): WatchView =
-        withContext(Dispatchers.Default) { withTimeout(PersistWatcher.AWAIT_MS) { WatchStateOwner.view.first(predicate) } }
+        withContext(Dispatchers.Default) { withLockDiagnosis { withTimeout(PersistWatcher.AWAIT_MS) { WatchStateOwner.view.first(predicate) } } }
 
     private suspend fun refreshNuvio(force: Boolean) = WatchProgressRepository.refreshForSource(
         profileId = 1,

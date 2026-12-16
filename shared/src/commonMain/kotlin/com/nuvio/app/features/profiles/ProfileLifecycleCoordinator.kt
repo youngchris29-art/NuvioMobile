@@ -1,5 +1,7 @@
 package com.nuvio.app.features.profiles
 
+import com.nuvio.app.core.identity.CredentialContext
+
 /**
  * Seam that lets the shared (UI-free) [ProfileRepository] fan out profile-lifecycle events
  * to the ~24 feature repositories — most of which still live in composeApp — without
@@ -22,6 +24,10 @@ interface ProfileLifecycleCoordinator {
         onProfileSelected(profileIndex)
         return emptyList()
     }
+
+    /** Spec 2.6.2 (O1a r5): the barrier's fan-out, with the context its credential steps load under. */
+    fun onProfileSelectedChecked(profileIndex: Int, credentials: CredentialContext): List<String> =
+        onProfileSelectedChecked(profileIndex)
 
     /** Cached profiles were loaded from disk before any network pull. */
     fun onProfilesCached()

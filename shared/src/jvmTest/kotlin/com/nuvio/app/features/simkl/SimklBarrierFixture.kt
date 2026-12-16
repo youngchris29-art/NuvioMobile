@@ -1,5 +1,6 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.core.identity.BarrierState
 import com.nuvio.app.core.identity.IdentityEpoch
@@ -42,6 +43,7 @@ internal class SimklBarrierFixture {
     private var savedProvider: ActiveProfileIdProvider = ActiveProfileProvider.provider
 
     fun setUp(barrier: Boolean = true) {
+        PersistedSignInKeys.blank("SimklBarrierFixture")
         SimklTestHooks.resetForTest()
         savedProvider = ActiveProfileProvider.provider
         ActiveProfileProvider.provider = ActiveProfileIdProvider { ProfileRepository.activeProfileId }
@@ -56,13 +58,18 @@ internal class SimklBarrierFixture {
     }
 
     fun tearDown() {
-        SimklTestHooks.resetForTest()
-        IdentityGate.barrierMode = false
-        resetIdentityForTest()
-        wipeAll()
-        ProfileRepository.clearInMemory()
-        ActiveProfileProvider.provider = savedProvider
-        resetIdentityForTest()
+        try {
+            SimklTestHooks.resetForTest()
+            IdentityGate.barrierMode = false
+            resetIdentityForTest()
+            wipeAll()
+            ProfileRepository.clearInMemory()
+            ActiveProfileProvider.provider = savedProvider
+            resetIdentityForTest()
+        } finally {
+            IdentityGate.barrierMode = false
+            PersistedSignInKeys.blank("SimklBarrierFixture")
+        }
     }
 
     /**
@@ -90,7 +97,6 @@ internal class SimklBarrierFixture {
         for (profile in listOf(B, A)) {
             ProfileRepository.selectProfile(profile)
             SimklSyncRepository.clearLocalState()
-            SimklAuthStorage.removeProfile(profile)
             SimklSyncStorage.removeProfile(profile)
         }
         SimklAuthRepository.clearLocalState()

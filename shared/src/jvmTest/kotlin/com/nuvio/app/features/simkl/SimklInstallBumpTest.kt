@@ -23,7 +23,6 @@ import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
-import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -51,7 +50,6 @@ class SimklInstallBumpTest {
         fx.load(A, TOKEN_X)
         fx.storeSnapshot(A, seeded(showId = 101))
         fx.loadSync()
-        val aFile = fx.snapshotFile(A)
         fx.engine.respond = { call -> if (call.path == "/sync/add-to-list") ok(acceptedBody) else ok(activitiesJson(all = W1)) }
         kit.pin.poll = { c -> authorized(c) }
 
@@ -77,10 +75,16 @@ class SimklInstallBumpTest {
         worker.join(15_000)
         assertFalse(worker.isAlive)
 
-        assertEquals(aFile, fx.snapshotFile(A), "X's save refused")
-        assertFalse(movieKey in fx.syncState().snapshot.keys(), "nothing published")
+        // X's contribution is the movie it added (MOVIE_IMDB / movieKey). Y's refresh may legitimately
+        // rewrite the snapshot file (fresh lastCheckedAt), so assert on the item, not the file bytes.
+        fun assertXNeverLanded(stage: String) {
+            assertFalse(MOVIE_IMDB in (fx.snapshotFile(A) ?: ""), "X's save refused: movie not in the stored snapshot ($stage)")
+            assertFalse(movieKey in fx.syncState().snapshot.keys(), "nothing published ($stage)")
+        }
+        assertXNeverLanded("after release")
         kit.awaitUntil("Y's refresh ran") {
             fx.engine.calls.any { it.authorization == "Bearer $yToken" && it.path != "/users/settings" }
         }
+        assertXNeverLanded("after Y's refresh")
     }
 }

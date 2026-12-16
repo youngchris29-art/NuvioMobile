@@ -2095,21 +2095,24 @@ object WatchProgressRepository {
 
     private fun pushScrobbleToServer(entry: WatchProgressEntry, profileId: Int, isRetry: Boolean = false) {
         val operationGeneration = profileGeneration.takeIf { profileId == currentProfileId }
+        // Round 5 #2: the account's scope is captured with the work; a wipe cancels it before the next account's scope exists.
+        val scope = accountScopeSnapshot()
         if (IdentityGate.barrierMode && IdentityLocks.commitDepth > 0) {
             // 2.14 O1a: the legacy push with the section's slot, launched after the outermost unlock.
-            IdentityLocks.afterCommitUnlock { launchScrobblePush(entry, profileId, isRetry, operationGeneration) }
+            IdentityLocks.afterCommitUnlock { launchScrobblePush(scope, entry, profileId, isRetry, operationGeneration) }
             return
         }
-        launchScrobblePush(entry, profileId, isRetry, operationGeneration)
+        launchScrobblePush(scope, entry, profileId, isRetry, operationGeneration)
     }
 
     private fun launchScrobblePush(
+        scope: CoroutineScope,
         entry: WatchProgressEntry,
         profileId: Int,
         isRetry: Boolean,
         operationGeneration: Long?,
     ) {
-        accountScopeSnapshot().launch {
+        scope.launch {
             runCatching {
                 syncAdapter.push(profileId = profileId, entries = listOf(entry))
                 recordSuccessfulPush(
@@ -2161,8 +2164,9 @@ object WatchProgressRepository {
         if (activeSource.providerId != null) return
         // 2.14 O1a: the section's slot, explicit, and the launch after the outermost unlock.
         val profileId = if (IdentityGate.barrierMode) WatchStateOwner.loadedTxnLocked()?.ref?.slot ?: return else currentProfileId
+        val scope = accountScopeSnapshot() // Round 5 #2, as the scrobble push.
         afterOwnedUnlock {
-            accountScopeSnapshot().launch {
+            scope.launch {
                 runCatching {
                     if (entries.isEmpty()) return@runCatching
                     syncAdapter.delete(profileId = profileId, entries = entries)
@@ -2386,7 +2390,9 @@ object WatchProgressRepository {
         loadSeq: Long?,
     ): Boolean {
         ensureTrackingProvidersRegistered()
-        TrackingProviderRegistry.ensureLoaded(profileId)
+        // Round 5 #1: only the active profile's tracker credentials are loaded here. A per-slot load
+        // for a stale refresh would swap the live credentials under the active profile's sends.
+        TrackingProviderRegistry.ensureLoaded()
         // Round 4 #5: a transition refreshes only the load it was built for, never a newer one.
         val seq = loadSeq ?: WatchStateOwner.loadedSeq()
         if (seq == null || currentProfileId != profileId) {
@@ -2535,16 +2541,20 @@ object WatchProgressRepository {
 
     /** The account wipe in barrier mode: the owner's clear step (2.6) plus today's non-owned resets. */
     private fun clearLocalStateOwned() {
-        val previousAccountJob = synchronized(accountScopeLock) {
-            accountScopeJob.also {
+        // Round 5 #2: the old account's scope is cancelled first and the next one is created only
+        // after the owner's clear step, so a section admitted for the old load can only capture a
+        // cancelled scope, never the next account's.
+        synchronized(accountScopeLock) { accountScopeJob }.cancel()
+        try {
+            WatchStateOwner.clear()
+        } finally {
+            synchronized(accountScopeLock) {
                 accountScopeJob = SupervisorJob()
                 accountScope = CoroutineScope(
                     accountScopeJob + Dispatchers.Default + uncaughtCoroutineLogger("WatchProgressRepository"),
                 )
             }
         }
-        previousAccountJob.cancel()
-        WatchStateOwner.clear()
         remoteWriteDeduplicator.clear()
         TrackingProviderRegistry.progressProviders().forEach(TrackingProgressProvider::clearLocalState)
         TrackingSettingsRepository.clearLocalState()

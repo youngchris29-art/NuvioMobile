@@ -1,5 +1,6 @@
 package com.nuvio.app.features.tracking
 
+import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.auth.LaneSession
 import com.nuvio.app.core.auth.PushEndpoint
@@ -119,6 +120,7 @@ class TrackingGuardedSettleLockTest {
 
     @BeforeTest
     fun setUp() {
+        PersistedSignInKeys.blank("TrackingGuardedSettleLockTest")
         SettingsSyncTestHooks.activeSlotForTest = null
         slot = settingsSyncActiveSlot()
         resetIdentityForTest(slot = slot, serial = 1)
@@ -140,14 +142,19 @@ class TrackingGuardedSettleLockTest {
 
     @AfterTest
     fun tearDown() {
-        TrackingSourceSettingsSyncService.guardedSettleHoldForTest = null
-        TrackingSourceSettingsSyncService.clearAccountState()
-        IdentityGate.barrierMode = false
-        resetSelection()
-        TrackingSourceSettingsSyncService.remoteForTest = null
-        TrackingSourceSettingsSyncService.sessionRpcForTest = null
-        SettingsSyncTestHooks.resetForTest()
-        resetIdentityForTest()
+        try {
+            TrackingSourceSettingsSyncService.guardedSettleHoldForTest = null
+            TrackingSourceSettingsSyncService.clearAccountState()
+            IdentityGate.barrierMode = false
+            resetSelection()
+            TrackingSourceSettingsSyncService.remoteForTest = null
+            TrackingSourceSettingsSyncService.sessionRpcForTest = null
+            SettingsSyncTestHooks.resetForTest()
+            resetIdentityForTest()
+        } finally {
+            IdentityGate.barrierMode = false
+            PersistedSignInKeys.blank("TrackingGuardedSettleLockTest")
+        }
     }
 
     /** The runtime and the active slot move to [target] for account A, with a new epoch. */

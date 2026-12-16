@@ -19,6 +19,9 @@ import kotlinx.coroutines.CancellationException
 
 private val bridgingLog = Logger.withTag("MdbListAccountBridging")
 
+/** Spec 2.6.2 (O1a r5): the gate refused the active profile's credentials, so the action did not run. */
+private const val REFUSED = "MDBList account action refused"
+
 /**
  * Starts (or resumes a still-valid) device authorization and begins polling in the background.
  * Returns the verification URL (for the QR code), or null when already connected or when the
@@ -26,7 +29,10 @@ private val bridgingLog = Logger.withTag("MdbListAccountBridging")
  * [MdbListTracker.accountUiState]. Throws only when the account changed mid-call.
  */
 @Throws(Throwable::class)
-suspend fun MdbListAccountController.connectChecked(): String? = connect()
+suspend fun MdbListAccountController.connectChecked(): String? {
+    if (!MdbListTracker.admitsAccountAction()) throw CancellationException(REFUSED)
+    return connect()
+}
 
 /**
  * Revokes the tokens and clears this profile's MDBList account. A failed revoke still disconnects
@@ -34,6 +40,7 @@ suspend fun MdbListAccountController.connectChecked(): String? = connect()
  */
 @Throws(Throwable::class)
 suspend fun MdbListAccountController.disconnectChecked() {
+    if (!MdbListTracker.admitsAccountAction()) throw CancellationException(REFUSED)
     disconnect()
 }
 
@@ -47,7 +54,7 @@ suspend fun MdbListAccountController.disconnectChecked() {
  * is only ever the store's stale-scope signal.
  */
 fun MdbListAccountController.resumePollingSafely(): String? = try {
-    resumePolling()
+    if (MdbListTracker.admitsAccountAction()) resumePolling() else null
 } catch (_: CancellationException) {
     null
 } catch (error: Exception) {
@@ -63,8 +70,7 @@ fun MdbListAccountController.resumePollingSafely(): String? = try {
  * Never throws.
  */
 fun MdbListAccountController.cancelSafely(): Boolean = try {
-    cancel()
-    true
+    MdbListTracker.admitsAccountAction() && run { cancel(); true }
 } catch (_: CancellationException) {
     false
 } catch (error: Exception) {
@@ -78,4 +84,7 @@ fun MdbListAccountController.cancelSafely(): Boolean = try {
  * the account changed mid-call.
  */
 @Throws(Throwable::class)
-suspend fun MdbListTracker.refreshUserChecked(): MdbListUser = api.refreshUser()
+suspend fun MdbListTracker.refreshUserChecked(): MdbListUser {
+    if (!admitsAccountAction()) throw CancellationException(REFUSED)
+    return api.refreshUser()
+}

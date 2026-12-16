@@ -1,5 +1,7 @@
 package com.nuvio.app.features.watchprogress
 
+import com.nuvio.app.testing.withLockDiagnosis
+import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
 import com.nuvio.app.features.trakt.TraktProgressRepository
@@ -19,6 +21,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -80,10 +83,17 @@ class FollowedShowsOwnershipTest {
     private fun shows(): Set<String> = WatchProgressRepository.followedShows.value.mapTo(mutableSetOf()) { it.parentMetaId }
 
     private suspend fun awaitShows(predicate: (Set<String>) -> Boolean): Set<String> = withContext(Dispatchers.Default) {
-        withTimeout(10_000) {
-            WatchProgressRepository.followedShows.first { list -> predicate(list.mapTo(mutableSetOf()) { it.parentMetaId }) }
-                .mapTo(mutableSetOf()) { it.parentMetaId }
+        withLockDiagnosis {
+            withTimeout(10_000) {
+                WatchProgressRepository.followedShows.first { list -> predicate(list.mapTo(mutableSetOf()) { it.parentMetaId }) }
+                    .mapTo(mutableSetOf()) { it.parentMetaId }
+            }
         }
+    }
+
+    @BeforeTest
+    fun setUp() {
+        PersistedSignInKeys.blank("FollowedShowsOwnershipTest")
     }
 
     @AfterTest

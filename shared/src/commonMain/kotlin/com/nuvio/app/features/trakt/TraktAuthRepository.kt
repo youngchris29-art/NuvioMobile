@@ -1,5 +1,9 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.core.identity.CredentialContext
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.features.watchstate.CredentialLoadGate
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.core.i18n.StringKey
 import com.nuvio.app.core.i18n.resourceString
@@ -78,6 +82,9 @@ object TraktAuthRepository : TrackingAuthProvider {
     private var hasLoaded = false
     private var currentProfileId: Int = 1
     private var profileGeneration: Long = 0L
+
+    /** A refresh's [FlowOwner]: identified by its refresh token instead (see [holds]). */
+    private val ANY_GENERATION = -1L
     private var authState = TraktAuthState()
 
     private var deviceFlowJob: Job? = null
@@ -99,21 +106,40 @@ object TraktAuthRepository : TrackingAuthProvider {
     }
 
     override fun ensureLoaded(profileId: Int) {
-        if (hasLoaded && currentProfileId == profileId) return
-        loadFromDisk(profileId)
+        admit(profileId)
     }
 
-    fun onProfileChanged(profileId: Int) {
+    /**
+     * Spec 2.6.2 (O1a r5): only the active profile's credentials, or the fan-out's step, load. False
+     * when refused: an action that writes the store or a slot's storage then does nothing.
+     */
+    private fun admit(profileId: Int): Boolean {
+        if (IdentityGate.barrierMode) {
+            return CredentialLoadGate.load("trakt", profileId, null, loaded = { hasLoaded && currentProfileId == profileId }) { loadFromDisk(profileId) }
+        }
+        if (!(hasLoaded && currentProfileId == profileId)) loadFromDisk(profileId)
+        return true
+    }
+
+    fun onProfileChanged(profileId: Int, credentials: CredentialContext? = null) {
+        if (IdentityGate.barrierMode) {
+            CredentialLoadGate.load("trakt", profileId, credentials, loaded = { false }) { loadFromDisk(profileId) }
+            return
+        }
         loadFromDisk(profileId)
     }
 
     override fun clearLocalState() {
         TraktWatchedShowSnapshotRepository.clear()
         cancelDeviceFlowInternal()
-        hasLoaded = false
-        currentProfileId = 1
-        profileGeneration += 1L
-        authState = TraktAuthState()
+        // Spec 2.6.2 (O1a r5): under the commit lock, so a flow's write (checked there) sees either
+        // the old generation and lands before the wipe erases storage, or the new one and drops.
+        IdentityLocks.withCommit {
+            hasLoaded = false
+            currentProfileId = 1
+            profileGeneration += 1L
+            authState = TraktAuthState()
+        }
         publish()
     }
 
@@ -144,18 +170,18 @@ object TraktAuthRepository : TrackingAuthProvider {
         TraktConfig.CLIENT_ID.isNotBlank() && TraktConfig.CLIENT_SECRET.isNotBlank()
 
     fun onConnectRequested(profileId: Int = ProfileRepository.activeProfileId): String? {
-        ensureLoaded(profileId)
+        if (!admit(profileId)) return null
         if (!hasRequiredCredentials()) {
             publish(errorMessage = resourceString("Missing Trakt credentials", StringKey.trakt_missing_credentials))
             return null
         }
 
         val oauthState = generateOauthState()
+        if (!writeFor(ownerOf(profileId), "connect") {
         authState = authState.copy(
             pendingAuthorizationState = oauthState,
             pendingAuthorizationStartedAtMillis = TraktPlatformClock.nowEpochMs(),
-        )
-        persist(profileId)
+        ) }) return null
         publish(
             statusMessage = resourceString("Complete Trakt sign in in your browser", StringKey.trakt_complete_sign_in_browser),
             errorMessage = null,
@@ -171,13 +197,13 @@ object TraktAuthRepository : TrackingAuthProvider {
     }
 
     fun onCancelAuthorization(profileId: Int = ProfileRepository.activeProfileId) {
-        ensureLoaded(profileId)
-        clearPendingAuthorization()
-        persist(profileId)
+        if (!admit(profileId)) return
+        clearPendingAuthorization(ownerOf(profileId))
         publish(statusMessage = null, errorMessage = null)
     }
 
     fun onCancelDeviceFlow(profileId: Int = ProfileRepository.activeProfileId) {
+        if (!admit(profileId)) return
         cancelDeviceFlowInternal()
         onCancelAuthorization(profileId)
     }
@@ -189,18 +215,22 @@ object TraktAuthRepository : TrackingAuthProvider {
      * until approved, denied, or expired.
      */
     fun onStartDeviceFlow(profileId: Int = ProfileRepository.activeProfileId) {
-        ensureLoaded(profileId)
+        if (!admit(profileId)) return
         if (!hasRequiredCredentials()) {
             publish(errorMessage = resourceString("Missing Trakt credentials", StringKey.trakt_missing_credentials))
             return
         }
         if (deviceFlowJob?.isActive == true) return
+        val owner = ownerOf(profileId)
         deviceFlowJob = scope.launch {
-            runDeviceFlow(profileId)
+            runDeviceFlow(owner)
         }
     }
 
-    private suspend fun runDeviceFlow(profileId: Int = currentProfileId) {
+    /** Test seam: runs between an approved poll and its write (a completion past its last suspension). */
+    internal var beforeDeviceTokenApply: suspend () -> Unit = {}
+
+    private suspend fun runDeviceFlow(owner: FlowOwner) {
         publish(isLoading = true, errorMessage = null)
 
         val jsonHeaders = mapOf(
@@ -278,7 +308,8 @@ object TraktAuthRepository : TrackingAuthProvider {
                         )
                         return
                     }
-                    applyTokenResponse(token, profileId)
+                    beforeDeviceTokenApply()
+                    applyTokenResponse(token, owner)
                     return
                 }
                 400 -> Unit // Pending — user hasn't approved yet; keep polling.
@@ -316,7 +347,8 @@ object TraktAuthRepository : TrackingAuthProvider {
         deviceExpiresAtMillis = null
     }
 
-    private suspend fun applyTokenResponse(parsed: TraktTokenResponse, profileId: Int = currentProfileId) {
+    private suspend fun applyTokenResponse(parsed: TraktTokenResponse, owner: FlowOwner) {
+        if (!writeFor(owner, "deviceToken") {
         authState = authState.copy(
             accessToken = parsed.accessToken,
             refreshToken = parsed.refreshToken,
@@ -325,9 +357,8 @@ object TraktAuthRepository : TrackingAuthProvider {
             expiresIn = parsed.expiresIn,
             pendingAuthorizationState = null,
             pendingAuthorizationStartedAtMillis = null,
-        )
-        persist(profileId)
-        refreshUserSettings(profileId)
+        ) }) return
+        refreshUserSettings(owner)
         publish(
             isLoading = false,
             statusMessage = resourceString("Connected to Trakt", StringKey.trakt_connected_status),
@@ -341,15 +372,16 @@ object TraktAuthRepository : TrackingAuthProvider {
 
     fun onAuthCallbackReceived(callbackUrl: String) {
         val profileId = ProfileRepository.activeProfileId
-        ensureLoaded(profileId)
+        if (!admit(profileId)) return
         if (!callbackUrl.startsWith("${TraktConfig.REDIRECT_URI}?", ignoreCase = true) &&
             !callbackUrl.equals(TraktConfig.REDIRECT_URI, ignoreCase = true)
         ) {
             return
         }
 
+        val owner = ownerOf(profileId)
         scope.launch {
-            completeAuthorizationFromCallback(callbackUrl, profileId)
+            completeAuthorizationFromCallback(callbackUrl, owner)
         }
     }
 
@@ -362,8 +394,15 @@ object TraktAuthRepository : TrackingAuthProvider {
     private fun isTraktAuthCallback(url: String): Boolean =
         url == TraktConfig.REDIRECT_URI || url.startsWith("${TraktConfig.REDIRECT_URI}?")
 
-    suspend fun authorizedHeaders(profileId: Int = currentProfileId): Map<String, String>? {
-        ensureLoaded(profileId)
+    suspend fun authorizedHeaders(profileId: Int = currentProfileId): Map<String, String>? =
+        try { authorizedHeadersChecked(profileId) } catch (_: TraktHeadersRefused) { null }
+
+    /**
+     * Spec 2.6.2 (O1a r5): as [authorizedHeaders], but a lookup the gate refused throws
+     * [TraktHeadersRefused] instead of returning null, so a caller keeps what it has.
+     */
+    internal suspend fun authorizedHeadersChecked(profileId: Int = currentProfileId): Map<String, String>? {
+        if (!admit(profileId) && (currentProfileId != profileId || isTokenExpiredOrExpiring(authState))) throw TraktHeadersRefused()
         if (!authState.isAuthenticated) return null
 
         val hasValidToken = refreshTokenIfNeeded(force = false, profileId = profileId)
@@ -380,8 +419,13 @@ object TraktAuthRepository : TrackingAuthProvider {
     }
 
     suspend fun refreshUserSettings(profileId: Int = currentProfileId): String? {
-        ensureLoaded(profileId)
-        val headers = authorizedHeaders(profileId) ?: return null
+        if (!admit(profileId)) return null
+        return refreshUserSettings(ownerOf(profileId))
+    }
+
+    private suspend fun refreshUserSettings(owner: FlowOwner): String? {
+        if (!owns(owner, "userSettingsSend")) return null
+        val headers = authorizedHeaders(owner.slot) ?: return null
         val response = runCatching {
             httpGetTextWithHeaders(
                 url = "$BASE_URL/users/settings",
@@ -396,23 +440,26 @@ object TraktAuthRepository : TrackingAuthProvider {
             json.decodeFromString<TraktUserSettingsResponse>(response)
         }.getOrNull() ?: return null
 
+        if (!writeFor(owner, "userSettings") {
         authState = authState.copy(
             username = parsed.user?.username,
             userSlug = parsed.user?.ids?.slug,
-        )
-        persist(profileId)
+        ) }) return null
         publish()
         return authState.username
     }
 
     fun onDisconnectRequested(profileId: Int = currentProfileId) {
-        ensureLoaded(profileId)
+        if (!admit(profileId)) return
+        val owner = ownerOf(profileId)
         scope.launch {
-            disconnect(profileId)
+            disconnect(owner)
         }
     }
 
-    private suspend fun completeAuthorizationFromCallback(callbackUrl: String, profileId: Int = currentProfileId) {
+    private suspend fun completeAuthorizationFromCallback(callbackUrl: String, owner: FlowOwner) {
+        // The launch suspended: the pending state read below must still be this sign-in's.
+        if (!owns(owner, "callback")) return
         publish(isLoading = true, errorMessage = null)
 
         val parsedUrl = runCatching { Url(callbackUrl) }
@@ -422,8 +469,7 @@ object TraktAuthRepository : TrackingAuthProvider {
             .getOrNull()
 
         if (parsedUrl == null) {
-            clearPendingAuthorization()
-            persist(profileId)
+            clearPendingAuthorization(owner)
             publish(
                 isLoading = false,
                 errorMessage = resourceString("Invalid Trakt callback", StringKey.trakt_invalid_callback),
@@ -435,8 +481,7 @@ object TraktAuthRepository : TrackingAuthProvider {
         if (!errorCode.isNullOrBlank()) {
             val errorDescription = parsedUrl.parameters["error_description"]
                 ?: resourceString("Authorization denied", StringKey.trakt_authorization_denied)
-            clearPendingAuthorization()
-            persist(profileId)
+            clearPendingAuthorization(owner)
             publish(
                 isLoading = false,
                 errorMessage = errorDescription,
@@ -446,8 +491,7 @@ object TraktAuthRepository : TrackingAuthProvider {
 
         val code = parsedUrl.parameters["code"].orEmpty().trim()
         if (code.isBlank()) {
-            clearPendingAuthorization()
-            persist(profileId)
+            clearPendingAuthorization(owner)
             publish(
                 isLoading = false,
                 errorMessage = resourceString("Trakt did not return an authorization code", StringKey.trakt_missing_auth_code),
@@ -458,8 +502,7 @@ object TraktAuthRepository : TrackingAuthProvider {
         val expectedState = authState.pendingAuthorizationState
         val callbackState = parsedUrl.parameters["state"].orEmpty().trim()
         if (!expectedState.isNullOrBlank() && callbackState != expectedState) {
-            clearPendingAuthorization()
-            persist(profileId)
+            clearPendingAuthorization(owner)
             publish(
                 isLoading = false,
                 errorMessage = resourceString("Invalid Trakt callback state", StringKey.trakt_invalid_callback_state),
@@ -467,10 +510,10 @@ object TraktAuthRepository : TrackingAuthProvider {
             return
         }
 
-        exchangeAuthorizationCode(code, profileId)
+        exchangeAuthorizationCode(code, owner)
     }
 
-    private suspend fun exchangeAuthorizationCode(code: String, profileId: Int = currentProfileId) {
+    private suspend fun exchangeAuthorizationCode(code: String, owner: FlowOwner) {
         val body = json.encodeToString(
             TraktAuthorizationCodeRequest(
                 code = code,
@@ -480,6 +523,7 @@ object TraktAuthRepository : TrackingAuthProvider {
             ),
         )
 
+        if (!owns(owner, "codeExchangeSend")) return
         val response = runCatching {
             httpPostJsonWithHeaders(
                 url = "$BASE_URL/oauth/token",
@@ -492,8 +536,7 @@ object TraktAuthRepository : TrackingAuthProvider {
         }.getOrNull()
 
         if (response == null) {
-            clearPendingAuthorization()
-            persist(profileId)
+            clearPendingAuthorization(owner)
             publish(isLoading = false, errorMessage = resourceString("Failed to complete Trakt sign in", StringKey.trakt_sign_in_complete_failed))
             return
         }
@@ -503,12 +546,12 @@ object TraktAuthRepository : TrackingAuthProvider {
         }.getOrNull()
 
         if (parsed == null) {
-            clearPendingAuthorization()
-            persist(profileId)
+            clearPendingAuthorization(owner)
             publish(isLoading = false, errorMessage = resourceString("Invalid Trakt token response", StringKey.trakt_invalid_token_response))
             return
         }
 
+        if (!writeFor(owner, "codeExchange") {
         authState = authState.copy(
             accessToken = parsed.accessToken,
             refreshToken = parsed.refreshToken,
@@ -517,9 +560,8 @@ object TraktAuthRepository : TrackingAuthProvider {
             expiresIn = parsed.expiresIn,
             pendingAuthorizationState = null,
             pendingAuthorizationStartedAtMillis = null,
-        )
-        persist(profileId)
-        refreshUserSettings(profileId)
+        ) }) return
+        refreshUserSettings(owner)
         publish(
             isLoading = false,
             statusMessage = resourceString("Connected to Trakt", StringKey.trakt_connected_status),
@@ -527,11 +569,12 @@ object TraktAuthRepository : TrackingAuthProvider {
         )
     }
 
-    private suspend fun disconnect(profileId: Int = currentProfileId) {
+    private suspend fun disconnect(owner: FlowOwner) {
+        // Spec 2.6.2 (O1a r5): the revoke sends the store's token, which must be this sign-in's.
+        val token = IdentityLocks.withCommit { if (holds(owner, "disconnect")) authState.accessToken.orEmpty() else null } ?: return
         publish(isLoading = true, errorMessage = null)
 
-        val token = authState.accessToken?.takeIf { it.isNotBlank() }
-        if (!token.isNullOrBlank() && hasRequiredCredentials()) {
+        if (token.isNotBlank() && hasRequiredCredentials()) {
             val body = json.encodeToString(
                 TraktRevokeRequest(
                     token = token,
@@ -551,12 +594,13 @@ object TraktAuthRepository : TrackingAuthProvider {
             }
         }
 
-        TraktCredentialSync.deleteRemote(profileId)
+        // The revoke suspended: the remote delete and the stop clear go out for this sign-in only.
+        if (!owns(owner, "disconnectRemote")) { publish(isLoading = false); return }
+        TraktCredentialSync.deleteRemote(owner.slot)
         // BUG-220: a stop queued for this account must never replay into the next one connected
         // (cleared under the queue lock, so an in-flight drain cannot write it back).
-        TraktScrobbleRepository.clearPendingStops(profileId)
-        authState = TraktAuthState()
-        persist(profileId)
+        TraktScrobbleRepository.clearPendingStops(owner.slot)
+        if (!writeFor(owner, "disconnect") { authState = TraktAuthState() }) return
         publish(
             isLoading = false,
             statusMessage = resourceString("Disconnected from Trakt", StringKey.trakt_disconnected_status),
@@ -566,12 +610,18 @@ object TraktAuthRepository : TrackingAuthProvider {
 
     private suspend fun refreshTokenIfNeeded(force: Boolean, profileId: Int = currentProfileId): Boolean = refreshMutex.withLock {
         if (!hasRequiredCredentials()) return@withLock false
-        val refreshToken = authState.refreshToken?.takeIf { it.isNotBlank() }
-            ?: return@withLock false
-
-        if (!force && !isTokenExpiredOrExpiring(authState)) {
-            return@withLock true
-        }
+        // Spec 2.6.2 (d): admitted again in the section that reads the token sent (the entry's check
+        // may predate a wait on this mutex), so a switch cannot land between the check and the read.
+        var fresh = false
+        val refreshToken = IdentityLocks.withCommit {
+            val held = authState.refreshToken?.takeIf { it.isNotBlank() }
+            when {
+                held == null -> null
+                !force && !isTokenExpiredOrExpiring(authState) -> { fresh = true; null }
+                !admit(profileId) -> throw TraktHeadersRefused()
+                else -> authState.refreshToken?.takeIf { it.isNotBlank() }
+            }
+        } ?: return@withLock fresh
 
         val body = json.encodeToString(
             TraktRefreshTokenRequest(
@@ -597,14 +647,14 @@ object TraktAuthRepository : TrackingAuthProvider {
             log.w { "Trakt token refresh transport failure: ${error.message}" }
         }.getOrNull() ?: return@withLock false
 
-        if (ProfileRepository.activeProfileId != profileId || authState.refreshToken != refreshToken) {
+        if (!IdentityGate.barrierMode && (ProfileRepository.activeProfileId != profileId || authState.refreshToken != refreshToken)) {
             return@withLock false
         }
 
         when (traktTokenRefreshResponseAction(response.status)) {
             TraktTokenRefreshResponseAction.INVALIDATE -> {
                 log.w { "Trakt rejected the refresh token with HTTP 400; clearing local credentials" }
-                invalidateCredentials(profileId)
+                invalidateCredentials(profileId, refreshToken)
                 return@withLock false
             }
 
@@ -620,21 +670,20 @@ object TraktAuthRepository : TrackingAuthProvider {
             json.decodeFromString<TraktTokenResponse>(response.body)
         }.getOrNull() ?: return@withLock false
 
+        if (!writeFor(FlowOwner(profileId, ANY_GENERATION), "tokenRefresh", refreshToken) {
         authState = authState.copy(
             accessToken = parsed.accessToken,
             refreshToken = parsed.refreshToken,
             tokenType = parsed.tokenType,
             createdAt = parsed.createdAt,
             expiresIn = parsed.expiresIn,
-        )
-        persist(profileId)
+        ) }) return@withLock false
         publish()
         true
     }
 
-    private suspend fun invalidateCredentials(profileId: Int) {
-        authState = TraktAuthState()
-        persist(profileId)
+    private suspend fun invalidateCredentials(profileId: Int, refreshToken: String) {
+        if (!writeFor(FlowOwner(profileId, ANY_GENERATION), "invalidate", refreshToken) { authState = TraktAuthState() }) return
         publish(
             isLoading = false,
             statusMessage = null,
@@ -664,11 +713,58 @@ object TraktAuthRepository : TrackingAuthProvider {
         publish(statusMessage = null, errorMessage = null)
     }
 
-    private fun clearPendingAuthorization() {
-        authState = authState.copy(
-            pendingAuthorizationState = null,
-            pendingAuthorizationStartedAtMillis = null,
-        )
+    private fun clearPendingAuthorization(owner: FlowOwner) {
+        writeFor(owner, "clearPending") {
+            authState = authState.copy(
+                pendingAuthorizationState = null,
+                pendingAuthorizationStartedAtMillis = null,
+            )
+        }
+    }
+
+    /**
+     * Spec 2.6.2 (O1a r5): who started a flow, taken right after [admit]: the slot and the store's
+     * generation, which every load and every clear bumps. Every write, every send after a suspension
+     * and every side effect of the flow carries it, and none re-reads the slot or the generation.
+     */
+    private data class FlowOwner(val slot: Int, val generation: Long)
+
+    private fun ownerOf(profileId: Int): FlowOwner = IdentityLocks.withCommit { FlowOwner(profileId, profileGeneration) }
+
+    /**
+     * Spec 2.6.2 (O1a r5): false (logged) when the store no longer holds [owner]'s sign-in: another
+     * slot, or the same slot after a wipe or a reload (a new generation). Called under the commit lock.
+     *
+     * The one exception: a token refresh passes the refresh token it spent and is identified by that
+     * token instead of the generation. Trakt rotates refresh tokens, so a same-slot reload while the
+     * call is out (a switch away and back) must keep the rotated token, or the slot is left with a
+     * consumed token and signed out at its next refresh; no other sign-in can hold that token.
+     */
+    private fun holds(owner: FlowOwner, site: String, refreshToken: String? = null): Boolean {
+        if (!IdentityGate.barrierMode) return true
+        val same = currentProfileId == owner.slot &&
+            if (refreshToken != null) authState.refreshToken == refreshToken else profileGeneration == owner.generation
+        if (!same) log.i { "[WatchState] credential write dropped provider=trakt slot=${owner.slot} held=$currentProfileId site=$site" }
+        return same
+    }
+
+    /** [holds] under the commit lock: the check before a send or side effect that follows a suspension. */
+    private fun owns(owner: FlowOwner, site: String): Boolean = IdentityLocks.withCommit { holds(owner, site) }
+
+    /**
+     * Spec 2.6.2 (O1a r5): the one way the sign-in (memory and storage) is written for a slot captured
+     * when its flow started. The check and the write share the guarded loads' commit section, so a
+     * completion that lands after a switch changes nothing.
+     */
+    private fun writeFor(owner: FlowOwner, site: String, refreshToken: String? = null, change: () -> Unit): Boolean {
+        if (!IdentityGate.barrierMode) {
+            change()
+            persist(owner.slot)
+            return true
+        }
+        return IdentityLocks.withCommit {
+            holds(owner, site, refreshToken).also { if (it) { change(); persist(owner.slot) } }
+        }
     }
 
     private fun publish(
@@ -707,6 +803,8 @@ object TraktAuthRepository : TrackingAuthProvider {
     }
 
     private fun persist(profileId: Int = currentProfileId) {
+        // Spec 2.6.2 (O1a r5): a write that lands after the store moved to another slot is dropped.
+        if (IdentityGate.barrierMode && currentProfileId != profileId) return
         TraktAuthStorage.savePayload(profileId, json.encodeToString(authState))
     }
 
@@ -818,3 +916,6 @@ private data class TraktUserDto(
 private data class TraktUserIdsDto(
     val slug: String? = null,
 )
+
+/** Spec 2.6.2 (O1a r5): "the guard said not now", never a failed refresh or a sign-out. Not a cancellation. */
+internal class TraktHeadersRefused : IllegalStateException("Trakt headers refused by the identity gate")

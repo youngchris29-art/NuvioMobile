@@ -1,5 +1,6 @@
 package com.nuvio.app.features.profiles
 
+import com.nuvio.app.core.identity.CredentialContext
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import kotlin.concurrent.Volatile
 import com.nuvio.app.core.profile.ActiveProfileProvider
@@ -189,7 +190,7 @@ object ProfileRepository {
      */
     internal fun applySelectionChecked(profileIndex: Int): List<String> {
         writeSelection(profileIndex)
-        return afterSelectionChecked(profileIndex)
+        return CredentialContext.during(profileIndex) { afterSelectionChecked(profileIndex, it) }
     }
 
     /** Rule G: the slot and active-profile state write only (one state write, run inside the admission's commit section). */
@@ -203,10 +204,10 @@ object ProfileRepository {
     }
 
     /** After [writeSelection], outside the commit section: a best-effort persist, then the checked fan-out. */
-    internal fun afterSelectionChecked(profileIndex: Int): List<String> {
+    internal fun afterSelectionChecked(profileIndex: Int, credentials: CredentialContext): List<String> {
         runCatching { persist() }
             .onFailure { log.e(it) { "Failed to persist profile selection $profileIndex" } }
-        return ProfileLifecycleProvider.coordinator.onProfileSelectedChecked(profileIndex)
+        return ProfileLifecycleProvider.coordinator.onProfileSelectedChecked(profileIndex, credentials)
     }
 
     /**

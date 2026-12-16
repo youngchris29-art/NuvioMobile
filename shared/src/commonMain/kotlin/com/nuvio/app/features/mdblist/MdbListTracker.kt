@@ -1,5 +1,8 @@
 package com.nuvio.app.features.mdblist
 
+import com.nuvio.app.core.identity.CredentialContext
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.features.watchstate.CredentialLoadGate
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppVersionConfig
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
@@ -193,23 +196,47 @@ object MdbListTracker : TrackingAuthProvider {
      */
     override fun ensureLoaded(profileId: Int) {
         if (activeProfile.value != profileId || store.scope().profileId != profileId) {
-            selectProfile(profileId)
+            selectProfile(profileId, null)
         }
         retryFailedRead()
         authenticated.value = isActiveAndAuthenticated(store.state.value)
     }
 
     override fun onProfileChanged() {
-        selectProfile(ProfileRepository.activeProfileId)
+        selectProfile(ProfileRepository.activeProfileId, null)
     }
 
-    private fun selectProfile(profileId: Int) {
+    /** Spec 2.6.2 (O1a r5): the fan-out's `mdbListAccount` step, with the barrier's context. */
+    fun onProfileChanged(slot: Int, credentials: CredentialContext?) = selectProfile(slot, credentials)
+
+    private fun selectProfile(profileId: Int, credentials: CredentialContext?) {
+        // Spec 2.6.2 (O1a r5): every entry (ensureLoaded, onProfileChanged) goes through the rule.
+        if (IdentityGate.barrierMode) {
+            CredentialLoadGate.load("mdblist", profileId, credentials, loaded = { false }) { selectProfileNow(profileId) }
+            return
+        }
+        selectProfileNow(profileId)
+    }
+
+    private fun selectProfileNow(profileId: Int) {
         account.stopPolling()
         activeProfile.value = profileId
         store.selectProfile(profileId)
         // Another profile may read the same show from other add-ons (Codex r1 #3).
         episodeMappings.clearCache()
         authenticated.value = isActiveAndAuthenticated(store.state.value)
+    }
+
+    /**
+     * Spec 2.6.2 (O1a r5): an account action (connect, cancel, disconnect, polling, user refresh)
+     * runs only when the active profile's credentials may be the store's now; a refused load
+     * refuses the action.
+     */
+    internal fun admitsAccountAction(): Boolean {
+        if (!IdentityGate.barrierMode) return true
+        val active = ProfileRepository.activeProfileId
+        val held = activeProfile.value == active && store.scope().profileId == active
+        return CredentialLoadGate.load("mdblist", active, null, loaded = { held }) { selectProfileNow(active) }
     }
 
     /** Memory-only (fork contract, see [TrackerAuthPersistence]); the account wipe erases disk. */

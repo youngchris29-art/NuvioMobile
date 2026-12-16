@@ -1,5 +1,6 @@
 package com.nuvio.app.core.bootstrap
 
+import com.nuvio.app.core.identity.CredentialContext
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.core.account.AccountDataCleanerProvider
 import com.nuvio.app.core.account.AccountDataStores
@@ -506,12 +507,15 @@ internal object TvOsProfileLifecycleCoordinator : ProfileLifecycleCoordinator {
      * logged so a crash report or console log names the culprit.
      */
     override fun onProfileSelected(profileIndex: Int) {
-        runFanOut(profileIndex)
+        runFanOut(profileIndex, null)
     }
 
-    override fun onProfileSelectedChecked(profileIndex: Int): List<String> = runFanOut(profileIndex)
+    override fun onProfileSelectedChecked(profileIndex: Int): List<String> = runFanOut(profileIndex, null)
 
-    private fun runFanOut(profileIndex: Int): List<String> {
+    override fun onProfileSelectedChecked(profileIndex: Int, credentials: CredentialContext): List<String> =
+        runFanOut(profileIndex, credentials)
+
+    private fun runFanOut(profileIndex: Int, credentials: CredentialContext?): List<String> {
         log.i { "Profile selected: $profileIndex — running fan-out" }
         val fanOut = CheckedFanOut { name, bestEffort, error ->
             log.e(error) { "Profile-select step '$name' failed${if (bestEffort) " (best-effort)" else ""}; continuing with the remaining steps" }
@@ -535,13 +539,13 @@ internal object TvOsProfileLifecycleCoordinator : ProfileLifecycleCoordinator {
         // W4 (spec 10.4, kept): the per-slot Trakt comments toggle reloads with its profile, so the
         // settings observer's signature and the export read the incoming profile's value.
         step("traktComments") { TraktCommentsSettings.onProfileChanged() }
-        step("traktAuth") { TraktAuthRepository.onProfileChanged(profileIndex) }
+        step("traktAuth") { TraktAuthRepository.onProfileChanged(profileIndex, credentials) }
         // BUG-220: replay the incoming profile's pending Trakt scrobble stops (needs traktAuth
         // loaded first) and arm the watcher that replays again when Trakt auth turns on later.
         step("traktPendingScrobbleStops", bestEffort = true) { TraktScrobbleRepository.onProfileChanged(profileIndex) }
         // MDBList account: stop the outgoing profile's device-flow poll and load the incoming
         // profile's Keychain tokens. Idempotent with the registry fan-out LibraryRepository runs.
-        step("mdbListAccount") { MdbListTracker.onProfileChanged() }
+        step("mdbListAccount") { MdbListTracker.onProfileChanged(profileIndex, credentials) }
         step("library") { LibraryRepository.onProfileChanged(profileIndex) }
         step("libraryDisplaySettings") { LibraryDisplaySettingsRepository.onProfileChanged() }
         // Ownership 2.6 / I2 (O1a round 3): every Up Next input is reloaded for the slot before the

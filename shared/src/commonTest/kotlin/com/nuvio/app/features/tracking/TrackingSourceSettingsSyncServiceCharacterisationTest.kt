@@ -1,5 +1,6 @@
 package com.nuvio.app.features.tracking
 
+import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.sync.SettingsSyncTestHooks
 import com.nuvio.app.core.sync.settingsSyncActiveSlot
@@ -76,6 +77,7 @@ class TrackingSourceSettingsSyncServiceCharacterisationTest {
 
     @BeforeTest
     fun setUp() {
+        PersistedSignInKeys.blank("TrackingSourceSettingsSyncServiceCharacterisationTest")
         SettingsSyncTestHooks.authStateForTest = { AuthState.Authenticated(userId = "user-a", email = null, isAnonymous = false) }
         SettingsSyncTestHooks.activeSlotForTest = null
         TrackingSourceSettingsSyncService.clearAccountState()
@@ -85,10 +87,14 @@ class TrackingSourceSettingsSyncServiceCharacterisationTest {
 
     @AfterTest
     fun tearDown() {
-        TrackingSourceSettingsSyncService.clearAccountState()
-        resetSelection()
-        TrackingSourceSettingsSyncService.remoteForTest = null
-        SettingsSyncTestHooks.resetForTest()
+        try {
+            TrackingSourceSettingsSyncService.clearAccountState()
+            resetSelection()
+            TrackingSourceSettingsSyncService.remoteForTest = null
+            SettingsSyncTestHooks.resetForTest()
+        } finally {
+            PersistedSignInKeys.blank("TrackingSourceSettingsSyncServiceCharacterisationTest")
+        }
     }
 
     /** Cap 60, Trakt, local library, persisted; no user edit recorded. */

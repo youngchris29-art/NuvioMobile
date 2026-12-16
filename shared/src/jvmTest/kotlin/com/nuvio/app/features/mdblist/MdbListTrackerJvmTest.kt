@@ -1,5 +1,6 @@
 package com.nuvio.app.features.mdblist
 
+import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.features.tracking.TrackingCapability
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingProviderRegistry
@@ -24,15 +25,20 @@ class MdbListTrackerJvmTest {
 
     @BeforeTest
     fun alignWithActiveProfile() {
+        PersistedSignInKeys.blank("MdbListTrackerJvmTest")
         // Other suites in this JVM may have moved ProfileRepository's active profile.
         MdbListTracker.ensureLoaded()
     }
 
     @AfterTest
     fun reset() {
-        PlatformMdbListAuthPersistence.clear()
-        PlatformMdbListSyncStorage.clearAll()
-        MdbListTracker.clearLocalState()
+        try {
+            PlatformMdbListAuthPersistence.clear()
+            PlatformMdbListSyncStorage.clearAll()
+            MdbListTracker.clearLocalState()
+        } finally {
+            PersistedSignInKeys.blank("MdbListTrackerJvmTest")
+        }
     }
 
     @Test

@@ -415,3 +415,27 @@ kotlin {
         }
     }
 }
+
+// O1a (test-only): ComposeSelectionWriteTest drives profile selections through the base-mode fan-out,
+// which starts process-wide observers with no stop (LibraryRepository's connection observer among
+// them), so it runs in its own JVM and no later class inherits them. `jvmTest` is finalized by it, so
+// the gate command is unchanged and a failure here fails the build; its JUnit XML is written under
+// jvmTest's results folder (subfolder `isolated`), which the gate script counts recursively.
+val composeIsolatedTestClass = "com.nuvio.app.core.sync.ComposeSelectionWriteTest"
+val jvmTestTask = tasks.named<Test>("jvmTest")
+val jvmTestComposeIsolated = tasks.register<Test>("jvmTestComposeIsolated") {
+    description = "Runs $composeIsolatedTestClass in its own JVM (O1a test isolation)."
+    group = "verification"
+    testClassesDirs = files(jvmTestTask.map { it.testClassesDirs })
+    classpath = files(jvmTestTask.map { it.classpath })
+    filter.includeTestsMatching(composeIsolatedTestClass)
+    // A subfolder: a Test task empties its own XML folder, so sharing jvmTest's would erase its results.
+    reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/jvmTest/isolated"))
+    reports.html.required.set(false)
+    outputs.upToDateWhen { false }
+    mustRunAfter(jvmTestTask)
+}
+jvmTestTask.configure {
+    filter.excludeTestsMatching(composeIsolatedTestClass)
+    finalizedBy(jvmTestComposeIsolated)
+}

@@ -1,5 +1,6 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.core.identity.BarrierState
 import com.nuvio.app.core.identity.IdentityEpoch
@@ -56,6 +57,7 @@ class SimklBarrierSmokeTest {
 
     @BeforeTest
     fun setUp() {
+        PersistedSignInKeys.blank("SimklBarrierSmokeTest")
         SimklTestHooks.resetForTest()
         savedProvider = ActiveProfileProvider.provider
         ActiveProfileProvider.provider = ActiveProfileIdProvider { ProfileRepository.activeProfileId }
@@ -71,15 +73,20 @@ class SimklBarrierSmokeTest {
 
     @AfterTest
     fun tearDown() {
-        // A failed case may have left a hold or an engine response waiting: free them first.
-        releases.forEach { it.cancel() }
-        SimklTestHooks.resetForTest()
-        IdentityGate.barrierMode = false
-        resetIdentityForTest()
-        wipeAll()
-        ProfileRepository.clearInMemory()
-        ActiveProfileProvider.provider = savedProvider
-        resetIdentityForTest()
+        try {
+            // A failed case may have left a hold or an engine response waiting: free them first.
+            releases.forEach { it.cancel() }
+            SimklTestHooks.resetForTest()
+            IdentityGate.barrierMode = false
+            resetIdentityForTest()
+            wipeAll()
+            ProfileRepository.clearInMemory()
+            ActiveProfileProvider.provider = savedProvider
+            resetIdentityForTest()
+        } finally {
+            IdentityGate.barrierMode = false
+            PersistedSignInKeys.blank("SimklBarrierSmokeTest")
+        }
     }
 
     // ---- fixture (ported from SimklBarrierFixture, multiplatform only)
@@ -102,7 +109,6 @@ class SimklBarrierSmokeTest {
         for (profile in listOf(B, A)) {
             ProfileRepository.selectProfile(profile)
             SimklSyncRepository.clearLocalState()
-            SimklAuthStorage.removeProfile(profile)
             SimklSyncStorage.removeProfile(profile)
         }
         SimklAuthRepository.clearLocalState()

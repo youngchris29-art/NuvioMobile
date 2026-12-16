@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player.external
 
+import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.features.player.PlayerPlaybackSnapshot
 import com.nuvio.app.features.tracking.TrackingScrobbleEvent
 import com.nuvio.app.features.watching.domain.isProgressComplete
@@ -14,6 +15,7 @@ import com.nuvio.app.features.watchprogress.toStoredStamp
 import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import kotlinx.coroutines.test.runTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -31,6 +33,11 @@ import kotlin.test.assertTrue
  * `android_system` player) is composeApp-only and has no `shared/` counterpart.
  */
 class ExternalPlaybackProgressTest {
+    @BeforeTest
+    fun setUp() {
+        PersistedSignInKeys.blank("ExternalPlaybackProgressTest")
+    }
+
     private val source = "https://example.com/movie.mkv"
     private val upserts = mutableListOf<Pair<WatchProgressPlaybackSession, PlayerPlaybackSnapshot>>()
     private val scrobbles = mutableListOf<Pair<Int, TrackingScrobbleEvent>>()

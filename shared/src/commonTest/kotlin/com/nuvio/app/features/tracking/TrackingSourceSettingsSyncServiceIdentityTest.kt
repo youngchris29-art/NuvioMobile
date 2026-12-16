@@ -1,5 +1,6 @@
 package com.nuvio.app.features.tracking
 
+import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.auth.LaneSession
 import com.nuvio.app.core.auth.PushEndpoint
@@ -126,6 +127,7 @@ class TrackingSourceSettingsSyncServiceIdentityTest {
 
     @BeforeTest
     fun setUp() {
+        PersistedSignInKeys.blank("TrackingSourceSettingsSyncServiceIdentityTest")
         SettingsSyncTestHooks.activeSlotForTest = null
         slot = settingsSyncActiveSlot()
         resetIdentityForTest(slot = slot, serial = 1)
@@ -145,14 +147,19 @@ class TrackingSourceSettingsSyncServiceIdentityTest {
 
     @AfterTest
     fun tearDown() {
-        TrackingSourceSettingsSyncService.clearAccountState()
-        TrackingSourceSettingsSyncService.gatePauseForTest = null
-        IdentityGate.barrierMode = false
-        resetSelection()
-        TrackingSourceSettingsSyncService.remoteForTest = null
-        TrackingSourceSettingsSyncService.sessionRpcForTest = null
-        SettingsSyncTestHooks.resetForTest()
-        resetIdentityForTest()
+        try {
+            TrackingSourceSettingsSyncService.clearAccountState()
+            TrackingSourceSettingsSyncService.gatePauseForTest = null
+            IdentityGate.barrierMode = false
+            resetSelection()
+            TrackingSourceSettingsSyncService.remoteForTest = null
+            TrackingSourceSettingsSyncService.sessionRpcForTest = null
+            SettingsSyncTestHooks.resetForTest()
+            resetIdentityForTest()
+        } finally {
+            IdentityGate.barrierMode = false
+            PersistedSignInKeys.blank("TrackingSourceSettingsSyncServiceIdentityTest")
+        }
     }
 
     private fun openAs(account: AccountKey.Account, serial: Long) {

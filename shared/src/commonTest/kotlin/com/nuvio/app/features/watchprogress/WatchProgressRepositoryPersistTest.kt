@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watchprogress
 
+import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.features.player.PlayerPlaybackSnapshot
 import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.WatchStateOwner
@@ -7,6 +8,7 @@ import com.nuvio.app.features.watchstate.rules.PersistDropReason
 import com.nuvio.app.features.watchstate.rules.PersistRequest
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -18,6 +20,10 @@ import kotlin.test.assertTrue
  * in-memory store ([WatchProgressRepository.persistQueue] is the seam).
  */
 class WatchProgressRepositoryPersistTest {
+    @BeforeTest
+    fun setUp() {
+        PersistedSignInKeys.blank("WatchProgressRepositoryPersistTest")
+    }
 
     @Test
     fun `a profile load prefers the in-flight snapshot over the stored file`() = runTest {

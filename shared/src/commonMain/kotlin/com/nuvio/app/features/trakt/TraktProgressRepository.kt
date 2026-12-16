@@ -129,10 +129,14 @@ object TraktProgressRepository {
         { url, headers -> httpGetTextWithHeaders(url = url, headers = headers) }
     internal var rawHook: suspend (String, String, Map<String, String>, String) -> RawHttpResponse =
         { method, url, headers, body -> httpRequestRaw(method = method, url = url, headers = headers, body = body) }
-    internal var headersProvider: suspend () -> Map<String, String>? = { TraktAuthRepository.authorizedHeaders() }
+    internal var headersProvider: suspend () -> Map<String, String>? = { TraktAuthRepository.authorizedHeadersChecked() }
     internal var authenticatedProvider: () -> Boolean = { TraktAuthRepository.isAuthenticated.value }
     internal var addonMetaFetcher: suspend (String, String) -> MetaDetails? =
         { type, id -> MetaDetailsRepository.fetch(type = type, id = id) }
+
+    /** Spec 2.6.2 (O1a r5): a refused lookup reads as no headers on the paths that only return. */
+    private suspend fun headersOrNull(): Map<String, String>? =
+        try { headersProvider() } catch (_: TraktHeadersRefused) { null }
 
     private suspend fun transportGet(url: String, headers: Map<String, String>): String = getHook(url, headers)
 
@@ -147,7 +151,7 @@ object TraktProgressRepository {
     internal fun resetSeamsForTest() {
         getHook = { url, headers -> httpGetTextWithHeaders(url = url, headers = headers) }
         rawHook = { method, url, headers, body -> httpRequestRaw(method = method, url = url, headers = headers, body = body) }
-        headersProvider = { TraktAuthRepository.authorizedHeaders() }
+        headersProvider = { TraktAuthRepository.authorizedHeadersChecked() }
         authenticatedProvider = { TraktAuthRepository.isAuthenticated.value }
         addonMetaFetcher = { type, id -> MetaDetailsRepository.fetch(type = type, id = id) }
     }
@@ -407,7 +411,7 @@ object TraktProgressRepository {
         val normalizedContentId = contentId.trim()
         if (normalizedContentId.isBlank()) return
         val captured = admit("episodeProgress") ?: return
-        val headers = headersProvider() ?: return
+        val headers = headersOrNull() ?: return
         val cacheKey = canonicalLookupKey(normalizedContentId)
         val now = TraktPlatformClock.nowEpochMs()
 
@@ -451,7 +455,7 @@ object TraktProgressRepository {
     }
 
     private suspend fun refreshIfActivityChanged(captured: Long) {
-        val headers = headersProvider() ?: return
+        val headers = headersOrNull() ?: return
         if (hasActivityChanged(headers, captured) || !_uiState.value.hasLoadedRemoteProgress) {
             refreshNow()
         }
@@ -530,7 +534,8 @@ object TraktProgressRepository {
     private suspend fun refreshNowInternal() {
         ensureLoaded()
         val requestId = admit("refresh", allocate = true) ?: return
-        val headers = headersProvider()
+        // Spec 2.6.2 (O1a r5): a refused lookup publishes nothing; a real failure still resets below.
+        val headers = try { headersProvider() } catch (_: TraktHeadersRefused) { return }
         if (headers == null) {
             publishIf(requestId, "refresh") {
                 remoteEntriesSnapshot = emptyList()
@@ -833,7 +838,7 @@ object TraktProgressRepository {
         val normalizedContentId = contentId.trim()
         if (normalizedContentId.isBlank()) return false
         if (!hasCompleteTraktEpisodeContext(seasonNumber, episodeNumber)) return false
-        val headers = headersProvider() ?: return false
+        val headers = headersOrNull() ?: return false
 
         if (captured == null) {
             applyOptimisticRemoval(
