@@ -186,7 +186,8 @@ class MdbListFailedReadRetryTest {
         // Move the store to slot 2 through the fan-out step (the control test's own route).
         applying()
         CredentialContext.during(2) { MdbListTracker.onProfileChanged(2, it) }
-        IdentityRuntime.setForTest(open)
+        // The phase stays refusing until the recovery step: in Open, a background collector's no-arg
+        // ensureLoaded() (tests' active profile is always 1) would select slot 1 itself and add a read.
         assertEquals(2, MdbListTracker.store.scope().profileId)
         assertEquals("access-2", heldToken())
 
