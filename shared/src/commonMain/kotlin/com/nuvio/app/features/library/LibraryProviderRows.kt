@@ -31,6 +31,10 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.features.watchstate.ProfileRef
+import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.WatchView
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
@@ -93,10 +97,19 @@ data class LibraryProviderWatchlist(
 data class LibraryProviderRows(
     val resumeWatching: List<WatchProgressEntry> = emptyList(),
     val watchlist: List<LibraryItem> = emptyList(),
+    /** The profile [resumeWatching] was built for (barrier mode); Swift shows it only beside that profile. */
+    val resumeRef: ProfileRef? = null,
 ) {
     val isEmpty: Boolean
         get() = resumeWatching.isEmpty() && watchlist.isEmpty()
 }
+
+/** Library's Resume Watching inputs; [ref] is the owner view's profile both halves were built for (null in base mode). */
+data class LibraryResumeInputs(
+    val inProgress: List<WatchProgressEntry>,
+    val nextUp: List<WatchProgressEntry>,
+    val ref: ProfileRef? = null,
+)
 
 /** The Home Watchlist row's length: the length of every other Home row (`CatalogRowView.homePreviewLimit`). */
 const val HomeWatchlistRowLimit = 18
@@ -319,7 +332,7 @@ internal const val LibraryRowsNextUpDebounceMs = 1_500L
 @OptIn(ExperimentalCoroutinesApi::class)
 internal fun libraryProviderRowsFlow(
     connectedProviderIds: Flow<Set<TrackingProviderId>>,
-    resumeInputs: () -> Flow<Pair<List<WatchProgressEntry>, List<WatchProgressEntry>>>,
+    resumeInputs: () -> Flow<LibraryResumeInputs>,
     watchlists: (Set<TrackingProviderId>) -> Flow<List<LibraryProviderWatchlist>>,
     onConnectedChanged: (Set<TrackingProviderId>) -> Unit = {},
 ): Flow<LibraryProviderRows> = connectedProviderIds
@@ -330,13 +343,13 @@ internal fun libraryProviderRowsFlow(
         if (connected.isEmpty()) {
             flowOf(LibraryProviderRows())
         } else {
-            combine(resumeInputs(), watchlists(connected)) { (inProgress, nextUp), lists ->
+            combine(resumeInputs(), watchlists(connected)) { resume, lists ->
                 buildLibraryProviderRows(
                     connectedProviderIds = connected,
-                    inProgress = inProgress,
-                    nextUp = nextUp,
+                    inProgress = resume.inProgress,
+                    nextUp = resume.nextUp,
                     watchlists = lists,
-                )
+                ).copy(resumeRef = resume.ref)
             }
         }
     }
@@ -548,23 +561,25 @@ object LibraryProviderRowsRepository {
 
     /** Home's Continue Watching inputs: the in-progress row and the Up Next entries. */
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
-    private fun resumeInputs(): Flow<Pair<List<WatchProgressEntry>, List<WatchProgressEntry>>> {
+    private fun resumeInputs(): Flow<LibraryResumeInputs> {
         // Everything Home re-reads the row on (`HomeViewModel.refreshContinueWatching` and its
         // Up Next triggers): progress, the active source, the Trakt days cap, history, preferences.
-        val triggers = combine(
+        // Round 4 #1: in barrier mode both halves come from the owner's view and are tagged with it.
+        val views: Flow<WatchView?> = if (IdentityGate.barrierMode) WatchStateOwner.view else flowOf(null)
+        val triggers = combine(views, combine(
             WatchProgressRepository.uiState,
             WatchProgressRepository.activeSourceState,
             TraktSettingsRepository.uiState.map { it.continueWatchingDaysCap }.distinctUntilChanged(),
             WatchedRepository.uiState,
             ContinueWatchingPreferencesRepository.uiState,
-        ) { _, _, _, _, _ -> Unit }
+        ) { _, _, _, _, _ -> Unit }) { view, _ -> view }
         val inProgress = triggers
-            .map { WatchProgressRepository.continueWatchingRow() }
+            .map { view -> view?.let { it.ref to it.ownContinueWatchingRow() } ?: (null to WatchProgressRepository.continueWatchingRow()) }
             .distinctUntilChanged()
         // The first resolution runs at once (the engine's cache makes a repeat cheap); later ones
         // wait for progress saves to settle, as Home's scheduler does.
         val nextUp = merge(triggers.take(1), triggers.drop(1).debounce(LibraryRowsNextUpDebounceMs))
-            .mapLatest {
+            .mapLatest { view ->
                 try {
                     // Review r1: run in the rows' own scope, so a newer trigger (or leaving the tab)
                     // cancels only this wait, never the engine's run, which keeps its fetches and
@@ -574,8 +589,10 @@ object LibraryProviderRowsRepository {
                     // really hops (from a Default context it would not, and the engine's seed work
                     // would then stay on main). Still a child of the rows' scope, not of this
                     // collector, so a cancel stops only the wait.
-                    refreshScope.async(Dispatchers.Main) {
-                        ContinueWatchingNextUp.resolveEntries(limit = ContinueWatchingNextUpResolveLimit)
+                    val base = WatchView(null, 0L, WatchProgressRepository.uiState.value, baseMode = true)
+                    val v = view ?: base
+                    v.ref to refreshScope.async(Dispatchers.Main) {
+                        ContinueWatchingNextUp.resolveEntries(ContinueWatchingNextUpResolveLimit, v, v.progress.entries)
                     }.await()
                 } catch (error: CancellationException) {
                     throw error
@@ -586,10 +603,11 @@ object LibraryProviderRowsRepository {
                 }
             }
             .filterNotNull()
-            .onStart { emit(emptyList()) }
+            .onStart { emit(null to emptyList()) }
         // A dismissal drops its card at once (Home does the same); the re-resolution confirms it.
-        return combine(inProgress, nextUp, ContinueWatchingPreferencesRepository.uiState) { rows, next, _ ->
-            rows to ContinueWatchingNextUp.withoutDismissed(next)
+        // Up Next resolved for another profile than the row's is not paired with it.
+        return combine(inProgress, nextUp, ContinueWatchingPreferencesRepository.uiState) { (ref, rows), (nextRef, next), _ ->
+            LibraryResumeInputs(rows, if (nextRef == ref) ContinueWatchingNextUp.withoutDismissed(next) else emptyList(), ref)
         }
     }
 

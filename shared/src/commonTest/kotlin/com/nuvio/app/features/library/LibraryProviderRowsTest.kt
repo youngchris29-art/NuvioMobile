@@ -4,7 +4,10 @@ import com.nuvio.app.features.home.canOpenCatalog
 import com.nuvio.app.features.tracking.TrackingLibrarySnapshot
 import com.nuvio.app.features.tracking.TrackingLibraryTab
 import com.nuvio.app.features.tracking.TrackingLibraryTabKind
+import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.features.tracking.TrackingProviderId
+import com.nuvio.app.features.watchstate.Incarnation
+import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressSourceNextUp
 import kotlinx.coroutines.CompletableDeferred
@@ -336,9 +339,9 @@ class LibraryProviderRowsTest {
         val connected = MutableStateFlow<Set<TrackingProviderId>>(setOf(TrackingProviderId.MDBLIST))
         var resumeSubscriptions = 0
         val watchlistRequests = mutableListOf<Set<TrackingProviderId>>()
-        val resume: () -> Flow<Pair<List<WatchProgressEntry>, List<WatchProgressEntry>>> = {
+        val resume: () -> Flow<LibraryResumeInputs> = {
             resumeSubscriptions += 1
-            flowOf(listOf(movieProgress("tt1", at = 10)) to emptyList())
+            flowOf(LibraryResumeInputs(listOf(movieProgress("tt1", at = 10)), emptyList()))
         }
         val lists: (Set<TrackingProviderId>) -> Flow<List<LibraryProviderWatchlist>> = { ids ->
             watchlistRequests += ids
@@ -364,7 +367,7 @@ class LibraryProviderRowsTest {
         val job = launch(UnconfinedTestDispatcher(testScheduler)) {
             libraryProviderRowsFlow(
                 connectedProviderIds = connected,
-                resumeInputs = { flowOf(listOf(movieProgress("tt1", at = 10)) to emptyList()) },
+                resumeInputs = { flowOf(LibraryResumeInputs(listOf(movieProgress("tt1", at = 10)), emptyList())) },
                 watchlists = { flowOf(listOf(watchlist(simkl, item("tt2", addedAt = 1)))) },
             ).toList(emissions)
         }
@@ -448,7 +451,7 @@ class LibraryProviderRowsTest {
         val job = launch(UnconfinedTestDispatcher(testScheduler)) {
             libraryProviderRowsFlow(
                 connectedProviderIds = connected,
-                resumeInputs = { flowOf(emptyList<WatchProgressEntry>() to emptyList()) },
+                resumeInputs = { flowOf(LibraryResumeInputs(emptyList(), emptyList())) },
                 watchlists = { flowOf(emptyList()) },
                 onConnectedChanged = { reported += it },
             ).collect {}
@@ -788,5 +791,22 @@ class LibraryProviderRowsTest {
         assertEquals(0, releasedCalls)
         assertEquals(0, deferred)
         job.cancel()
+    }
+
+    @Test
+    fun theFlowCopiesTheResumeInputsRefIntoTheRows() = runTest {
+        val ref = ProfileRef(AccountKey.Account("a"), 1, Incarnation.Server("a"))
+        val connected = MutableStateFlow<Set<TrackingProviderId>>(setOf(trakt))
+        val emissions = mutableListOf<LibraryProviderRows>()
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            libraryProviderRowsFlow(
+                connectedProviderIds = connected,
+                resumeInputs = { flowOf(LibraryResumeInputs(listOf(movieProgress("tt1", at = 10)), emptyList(), ref)) },
+                watchlists = { flowOf(emptyList()) },
+            ).toList(emissions)
+        }
+        job.cancel()
+        assertTrue(emissions.isNotEmpty())
+        assertEquals(ref, emissions.last().resumeRef)
     }
 }

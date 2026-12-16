@@ -58,14 +58,18 @@ data class WatchView(
      * pass `ContinueWatchingRowKt.ContinueWatchingRowScanLimit`. The provider gates (dropped shows,
      * recency window) are the active provider's, read live as the repository's own builder does.
      */
-    fun continueWatchingRow(displayed: DisplayedProfile?, limit: Int = ContinueWatchingRowScanLimit): List<WatchProgressEntry> {
+    fun continueWatchingRow(displayed: DisplayedProfile?, limit: Int = ContinueWatchingRowScanLimit): List<WatchProgressEntry> =
+        if (shows(displayed)) ownContinueWatchingRow(limit) else emptyList()
+
+    /** The row from this view's own rows, for a consumer that tags it with [ref] (Library, round 4 #1). */
+    internal fun ownContinueWatchingRow(limit: Int = ContinueWatchingRowScanLimit): List<WatchProgressEntry> {
         TraktSettingsRepository.ensureLoaded()
         val cutoffEpochMs = WatchProgressRepository.activeProviderContinueWatchingCutoffEpochMs(
             daysCap = TraktSettingsRepository.uiState.value.continueWatchingDaysCap,
             nowEpochMs = WatchProgressClock.nowEpochMs(),
         )
         return buildContinueWatchingRowEntries(
-            entries = progressRows(displayed).entries,
+            entries = progress.entries,
             isDroppedShow = WatchProgressRepository::isDroppedShow,
             recencyCutoffEpochMs = cutoffEpochMs,
             limit = limit,

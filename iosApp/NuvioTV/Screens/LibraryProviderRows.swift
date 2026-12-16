@@ -23,9 +23,19 @@ final class LibraryProviderRowsModel: ObservableObject {
     /// The last rows applied; the watchlist is compared through it. (`LibraryItem` is not named in
     /// this file: SwiftUI's import makes the bare name ambiguous here.)
     private var lastRows: LibraryProviderRows?
+    /// Round 4 #1: the frame the Resume Watching row is checked against (the shared one except in tests).
+    private let frameSource: ProfileFrameModel
+    private var profileContext: CurrentProfileContext?
+
+    init(frameSource: ProfileFrameModel = .shared) {
+        self.frameSource = frameSource
+    }
 
     func start() {
         guard watchers.isEmpty else { return }
+        let context = CurrentProfileContext(source: frameSource) { [weak self] frame in self?.publishResume(frame) }
+        context.start()
+        profileContext = context
         watchers.append(FlowWatcherKt.watchFlow(LibraryProviderRowsRepository.shared.observeRows()) { [weak self] emitted in
             guard let self, let rows = emitted as? LibraryProviderRows else { return }
             self.apply(rows)
@@ -49,21 +59,37 @@ final class LibraryProviderRowsModel: ObservableObject {
     func stop() {
         watchers.forEach { $0.cancel() }
         watchers.removeAll()
+        profileContext = nil
     }
 
     /// Assigned only on change: Kotlin data classes bridge `==` as a structural compare, and an
     /// unchanged row must not re-render (and disturb focus in) its shelf.
     private func apply(_ rows: LibraryProviderRows) {
-        if rows.resumeWatching != resumeWatching { resumeWatching = rows.resumeWatching }
-        if rows.watchlist != lastRows?.watchlist {
+        let previous = lastRows
+        lastRows = rows
+        publishResume(frameSource.frame)
+        if rows.watchlist != previous?.watchlist {
             watchlistSection = rows.watchlist.isEmpty ? nil : LibraryProviderRowsKt.libraryWatchlistRowSection(
                 title: String(localized: "Watchlist"),
                 items: rows.watchlist
             )
         }
-        lastRows = rows
+    }
+
+    /// Ownership 2.15 (round 4 #1): the row shows only beside the profile it was built for, and a
+    /// frame of another profile hides it in the frame's own turn, as Home's Up Next does.
+    func publishResume(_ frame: CurrentProfileFrame?) {
+        let rows = lastRows?.resumeWatching ?? []
+        let shown = frame?.shows(builtFor: lastRows?.resumeRef) ?? false
+        let next = shown ? rows : []
+        if next != resumeWatching { resumeWatching = next }
         refreshShuffleParentIds()
     }
+
+    #if DEBUG
+    /// Tests only: apply rows as the Kotlin flow's emission would.
+    func applyForTest(_ rows: LibraryProviderRows) { apply(rows) }
+    #endif
 
     private func refreshShuffleParentIds() {
         let shuffled = Set(resumeWatching.compactMap { entry -> String? in

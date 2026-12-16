@@ -28,6 +28,12 @@ struct CurrentProfileFrame {
     /// it; a playback save re-emitting the same profile does not.
     var identity: String? { displayed.map { "\($0.profile.profileIndex):\($0.profile.id)" } }
 
+    /// Round 4 #1/#4: whether a value derived for profile [ref] (Library's Resume Watching,
+    /// Upcoming) may show beside this frame: the frame shows its own rows and names that profile.
+    func shows(builtFor ref: ProfileRef?) -> Bool {
+        view.shows(displayed: displayed) && (view.baseMode || view.ref == ref)
+    }
+
     /// The profile the header renders its name and avatar from.
     var headerProfile: NuvioProfile? { state.activeProfile }
 
