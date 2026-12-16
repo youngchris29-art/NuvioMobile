@@ -1,9 +1,11 @@
 package com.nuvio.app.features.mdblist
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -31,6 +33,21 @@ class MdbListScopeBumpPinTest {
         intervalSeconds = 5,
         nextPollAtEpochMs = 0L,
     )
+
+    private val started = mutableListOf<MdbListAccountController>()
+
+    private fun TestScope.controller(h: MdbListTestHarness, onApproved: (MdbListAuthScope) -> Unit = {}): MdbListAccountController {
+        val controller = MdbListAccountController(h.auth, h.store, backgroundScope, { onApproved(it) }, { h.now })
+        started += controller
+        return controller
+    }
+
+    /** Stops every controller a test started, so no poll job outlives its test. */
+    @AfterTest
+    fun stopControllers() {
+        started.forEach { it.stopPolling() }
+        started.clear()
+    }
 
     @Test
     fun saveSessionAdvancesTheGenerationByExactlyOne() {
@@ -60,7 +77,7 @@ class MdbListScopeBumpPinTest {
     @Test
     fun connectEndsWithPollingRunningOnTheScopeTheStartProduced() = runTest {
         val h = MdbListTestHarness()
-        val controller = MdbListAccountController(h.auth, h.store, backgroundScope, {}, { h.now })
+        val controller = controller(h)
         val s = h.store.scope()
         h.reply(body = MdbListTestHarness.DEVICE_RESPONSE)
 
@@ -83,7 +100,7 @@ class MdbListScopeBumpPinTest {
     fun authorizedPollPublishesTheScopeAuthorizeProduced() = runTest {
         val h = MdbListTestHarness()
         var approved: MdbListAuthScope? = null
-        val controller = MdbListAccountController(h.auth, h.store, backgroundScope, { approved = it }, { h.now })
+        val controller = controller(h) { approved = it }
         val s = h.store.scope()
         h.reply(body = MdbListTestHarness.DEVICE_RESPONSE)
         controller.connect(s)
@@ -100,7 +117,7 @@ class MdbListScopeBumpPinTest {
     @Test
     fun cancelOfAStaleScopeDoesNotClearTheCurrentProfilesSession() = runTest {
         val h = MdbListTestHarness()
-        val controller = MdbListAccountController(h.auth, h.store, backgroundScope, {}, { h.now })
+        val controller = controller(h)
         val stale = h.store.scope()
         h.store.selectProfile(2)
         h.pending()

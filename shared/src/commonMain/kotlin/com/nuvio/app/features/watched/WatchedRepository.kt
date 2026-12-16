@@ -829,9 +829,18 @@ object WatchedRepository {
      * write (the series reconcile's), or null when the cascade is dropped.
      */
     internal fun markWatchedFromPlaybackCompletion(item: WatchedItem, syncRemote: Boolean, owner: WorkStamp?): WatchedScopeToken? {
-        ensureLoaded()
+        // O1a r7 (BK): only the load's inputs are read here. The store itself loads inside the
+        // owner's section below, so a wipe's memory clear can never be undone by a dropped cascade.
+        ensureTrackingProvidersRegistered()
+        TrackingProviderRegistry.ensureLoaded()
+        TrackingSettingsRepository.ensureLoaded()
+        val source = effectiveWatchedSource(TrackingSettingsRepository.uiState.value.watchProgressSource, connectedWatchedProviderIds())
         var push: (() -> Unit)? = null
         val result = IdentityGate.commitBound(owner, CommitKind.LocalWrite, "completionCascade") { bound ->
+            if (!hasLoaded) CredentialLoadGate.timed("watched", "completionLoad") {
+                loadFromDisk(bound.stamp.token.scope.slot)
+                if (activeSource != source) { activeSource = source; sourceGeneration += 1L }
+            }
             if (currentProfileId != bound.stamp.token.scope.slot) return@commitBound null
             CredentialLoadGate.timed("watched", "completionCascade") {
                 val (marked, source) = writeMarks(listOf(item))
@@ -846,6 +855,7 @@ object WatchedRepository {
             return null
         }
         publish()
+        startExtraKeysObserverIfNeeded()
         push?.invoke()
         return token
     }
