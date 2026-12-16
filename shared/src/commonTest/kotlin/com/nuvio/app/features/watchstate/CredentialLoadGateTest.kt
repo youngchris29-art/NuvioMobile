@@ -80,7 +80,7 @@ class CredentialLoadGateTest {
         val time = TestTimeSource()
         CredentialLoadGate.clock = time
         assertTrue(slowLoad(time, 51, "p-once"))
-        assertEquals(listOf("[WatchState] credential load slow provider=p-once ms=51"), slowLines())
+        assertEquals(listOf("[WatchState] credential load slow provider=p-once site=load ms=51"), slowLines())
     }
 
     @Test

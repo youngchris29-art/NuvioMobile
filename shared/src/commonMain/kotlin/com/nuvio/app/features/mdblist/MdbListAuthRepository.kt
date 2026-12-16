@@ -93,8 +93,9 @@ class MdbListAuthRepository(
         }
     }
 
-    fun cancelDeviceAuthorization() {
-        store.cancelSession()
+    // Fork (O1a r6): the scope the caller was admitted for; the default keeps upstream's call shape.
+    fun cancelDeviceAuthorization(scope: MdbListAuthScope = store.scope()) {
+        store.cancelSession(scope = scope)
     }
 
     suspend fun authorization(

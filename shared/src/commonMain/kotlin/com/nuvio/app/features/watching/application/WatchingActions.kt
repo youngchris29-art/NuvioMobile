@@ -1,6 +1,7 @@
 package com.nuvio.app.features.watching.application
 
 import com.nuvio.app.core.media.isEpisodicType
+import com.nuvio.app.core.identity.WorkStamp
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.features.cloud.CloudLibraryContentType
@@ -181,21 +182,22 @@ object WatchingActions {
         )
     }
 
-    fun onProgressEntryUpdated(entry: WatchProgressEntry, syncRemote: Boolean = true, slot: Int? = null) {
+    fun onProgressEntryUpdated(entry: WatchProgressEntry, syncRemote: Boolean = true, bound: Boolean = false, owner: WorkStamp? = null) {
         if (!entry.isCompleted) return
-        // Ownership spec 2.14, O1a interim (AO): the progress section's cascade runs after its unlock,
-        // bound to the section's slot; if the watched store has moved to another slot it is dropped.
-        if (slot != null && WatchedRepository.loadedProfileId != slot) {
-            log.i { "[WatchState] completion cascade dropped key=${entry.videoId} slot=$slot watched slot=${WatchedRepository.loadedProfileId}" }
-            return
-        }
 
         // Seeds the stamp from the entry; WatchedRepository restamps the mark time on write (review r2 #6).
         val watchedItem = watchedItemFromProgress(entry, markedAtEpochMs = entry.lastUpdatedEpochMs)
-        WatchedRepository.markWatchedFromPlaybackCompletion(watchedItem, syncRemote = syncRemote)
+        // Ownership spec 2.14, O1a r6 (finding 6): a bound cascade (barrier mode) is checked against the
+        // progress section's identity in the watched write's own section; a dropped mark ends it.
+        val markedFor = if (bound) {
+            WatchedRepository.markWatchedFromPlaybackCompletion(watchedItem, syncRemote, owner) ?: return
+        } else {
+            WatchedRepository.markWatchedFromPlaybackCompletion(watchedItem, syncRemote = syncRemote)
+            null
+        }
 
         if (!syncRemote || !entry.isEpisode) return
-        reconcileSeriesAfterMetaFetch(entry)
+        reconcileSeriesAfterMetaFetch(entry, markedFor)
     }
 
     /**
@@ -204,8 +206,8 @@ object WatchingActions {
      * pending, and the reconcile must then be dropped rather than read and write the other
      * profile's (or source's) watched state. Shared by playback completion and the manual mark.
      */
-    private fun reconcileSeriesAfterMetaFetch(entry: WatchProgressEntry) {
-        val startedFor = WatchedRepository.scopeToken()
+    private fun reconcileSeriesAfterMetaFetch(entry: WatchProgressEntry, markedFor: WatchedScopeToken? = null) {
+        val startedFor = markedFor ?: WatchedRepository.scopeToken()
         actionScope.launch {
             val meta = try {
                 MetaDetailsRepository.fetch(type = entry.parentMetaType, id = entry.parentMetaId)

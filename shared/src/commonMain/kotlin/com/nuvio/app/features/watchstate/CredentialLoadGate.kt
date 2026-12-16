@@ -51,12 +51,7 @@ internal object CredentialLoadGate {
             when (val decision = CredentialLoadDecision.decide(asked, active, model.latestAccount, phase, input, loaded())) {
                 CredentialLoad.Load -> {
                     // A stalled storage read (MDBList's Keychain) holds the commit lock: make it visible.
-                    val started = clock.markNow()
-                    load()
-                    val ms = started.elapsedNow().inWholeMilliseconds
-                    if (ms > SLOW_LOAD_MS && firstThisEpoch(model.epoch, "$provider|slow")) {
-                        log.i { "[WatchState] credential load slow provider=$provider ms=$ms" }
-                    }
+                    timed(provider, "load") { load() }
                     true
                 }
                 CredentialLoad.Keep -> true
@@ -68,6 +63,21 @@ internal object CredentialLoadGate {
                 }
             }
         }
+    }
+
+    /**
+     * Under the commit lock: runs [block] and logs, once per epoch and site, a run over 50 ms. Every
+     * storage read or write that runs under the identity lock goes through it (the credential load;
+     * O1a r6: a completion's watched save, a disconnect's stop clear).
+     */
+    fun <T> timed(provider: String, site: String, block: () -> T): T = IdentityLocks.withCommit {
+        val started = clock.markNow()
+        val result = block()
+        val ms = started.elapsedNow().inWholeMilliseconds
+        if (ms > SLOW_LOAD_MS && firstThisEpoch(IdentityRuntime.snapshot().epoch, "$provider|$site|slow")) {
+            log.i { "[WatchState] credential load slow provider=$provider site=$site ms=$ms" }
+        }
+        result
     }
 
     /** Under the commit lock: true the first time [key] is seen in [epoch] (the log lines' rate limit). */

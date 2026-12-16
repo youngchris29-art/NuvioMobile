@@ -308,6 +308,9 @@ object TraktScrobbleRepository : TrackingScrobbler {
     /** Trakt disconnect: never replay this profile's stops into the next account connected. */
     suspend fun clearPendingStops(profileId: Int) = engine.clearPendingStops(profileId)
 
+    /** O1a r6 (finding 2): clears only if [stillOwned], decided in the clear's own commit section. */
+    suspend fun clearPendingStops(profileId: Int, stillOwned: () -> Boolean) = engine.clearPendingStops(profileId, stillOwned)
+
     /** Profile removal (non-suspending caller). */
     fun clearPendingStopsAsync(profileId: Int) = engine.clearPendingStopsAsync(profileId)
 

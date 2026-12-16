@@ -294,6 +294,8 @@ class TraktScrobbleEngine(
     /** Trakt disconnect: drops [profileId]'s queue under the queue lock. */
     suspend fun clearPendingStops(profileId: Int) = queue.clearProfile(profileId)
 
+    suspend fun clearPendingStops(profileId: Int, stillOwned: () -> Boolean) = queue.clearProfile(profileId, stillOwned)
+
     /**
      * Non-suspending callers (profile removal): clears under the lock once any write already
      * holding it has finished, and bumps only that profile's generation.

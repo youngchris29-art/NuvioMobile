@@ -55,10 +55,16 @@ object TraktCredentialSync {
         return if (rowClientId == TraktConfig.CLIENT_ID) RemoteOwnership.Ours else RemoteOwnership.Foreign
     }
 
-    suspend fun deleteRemote(profileId: Int = ProfileRepository.activeProfileId): Boolean =
+    /**
+     * O1a r6 (finding 2): [stillOwned] is asked under this mutex before each remote call; false
+     * sends nothing. The last answer cannot be atomic with the request, which carries the client's
+     * live session (see the O1a batch doc's remaining-window line).
+     */
+    suspend fun deleteRemote(profileId: Int = ProfileRepository.activeProfileId, stillOwned: () -> Boolean = { true }): Boolean =
         mutex.withLock {
             val authState = AuthRepository.state.value
             if (authState !is AuthState.Authenticated || authState.isAnonymous) return@withLock false
+            if (!stillOwned()) return@withLock false
 
             runCatching {
                 // Fork guard: never delete a remote row minted by another Trakt API client.
@@ -66,6 +72,7 @@ object TraktCredentialSync {
                     log.i { "Skipping Trakt credential delete; remote row belongs to another API client" }
                     return@runCatching false
                 }
+                if (!stillOwned()) return@runCatching false
                 val params = buildJsonObject {
                     put("p_profile_id", profileId)
                     put("p_provider", TRAKT_PROVIDER)

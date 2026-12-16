@@ -1,5 +1,7 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.features.watchstate.CredentialLoadGate
 import kotlin.concurrent.Volatile
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
@@ -232,6 +234,22 @@ class TraktPendingScrobbleStopQueue(
     suspend fun clearProfile(profileId: Int) = mutex.withLock {
         profileGenerations[profileId] = (profileGenerations[profileId] ?: 0L) + 1
         clear(profileId)
+    }
+
+    /**
+     * O1a r6 (R2): [clearProfile] only if [stillOwned], asked in the same commit section as the clear
+     * (queue mutex, then commit; commit sections never suspend, so none waits on this mutex). The
+     * clear's storage write runs under the identity lock and is timed by the gate's slow-section log.
+     */
+    suspend fun clearProfile(profileId: Int, stillOwned: () -> Boolean): Boolean = mutex.withLock {
+        IdentityLocks.withCommit {
+            if (!stillOwned()) return@withCommit false
+            CredentialLoadGate.timed("trakt", "clearStops") {
+                profileGenerations[profileId] = (profileGenerations[profileId] ?: 0L) + 1
+                clear(profileId)
+            }
+            true
+        }
     }
 
     /** [clearProfile] for every profile slot (sign-out). */

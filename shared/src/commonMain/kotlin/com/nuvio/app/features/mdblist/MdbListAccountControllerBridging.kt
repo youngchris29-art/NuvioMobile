@@ -13,8 +13,8 @@ import kotlinx.coroutines.CancellationException
  * aborts the process (see `TmdbMetadataService.fetchPreviewEnrichmentChecked`), and the
  * controller's scope checks throw `CancellationException` whenever the account changed under the
  * caller (profile switch, a connect/disconnect that already bumped the generation). Every twin
- * acts on the store's CURRENT scope — the ObjC export drops Kotlin default arguments, so Swift
- * could not pass one anyway.
+ * acts on the scope its admission captured (O1a r6), passed explicitly to every controller and API
+ * call; the ObjC export drops Kotlin default arguments, so Swift passes none.
  */
 
 private val bridgingLog = Logger.withTag("MdbListAccountBridging")
@@ -30,8 +30,7 @@ private const val REFUSED = "MDBList account action refused"
  */
 @Throws(Throwable::class)
 suspend fun MdbListAccountController.connectChecked(): String? {
-    if (!MdbListTracker.admitsAccountAction()) throw CancellationException(REFUSED)
-    return connect()
+    return connect(MdbListTracker.admitScope() ?: throw CancellationException(REFUSED))
 }
 
 /**
@@ -40,8 +39,7 @@ suspend fun MdbListAccountController.connectChecked(): String? {
  */
 @Throws(Throwable::class)
 suspend fun MdbListAccountController.disconnectChecked() {
-    if (!MdbListTracker.admitsAccountAction()) throw CancellationException(REFUSED)
-    disconnect()
+    disconnect(MdbListTracker.admitScope() ?: throw CancellationException(REFUSED))
 }
 
 /**
@@ -54,7 +52,7 @@ suspend fun MdbListAccountController.disconnectChecked() {
  * is only ever the store's stale-scope signal.
  */
 fun MdbListAccountController.resumePollingSafely(): String? = try {
-    if (MdbListTracker.admitsAccountAction()) resumePolling() else null
+    MdbListTracker.admitScope()?.let { resumePolling(it) }
 } catch (_: CancellationException) {
     null
 } catch (error: Exception) {
@@ -70,7 +68,7 @@ fun MdbListAccountController.resumePollingSafely(): String? = try {
  * Never throws.
  */
 fun MdbListAccountController.cancelSafely(): Boolean = try {
-    MdbListTracker.admitsAccountAction() && run { cancel(); true }
+    MdbListTracker.admitScope()?.let { cancel(it); true } ?: false
 } catch (_: CancellationException) {
     false
 } catch (error: Exception) {
@@ -85,6 +83,5 @@ fun MdbListAccountController.cancelSafely(): Boolean = try {
  */
 @Throws(Throwable::class)
 suspend fun MdbListTracker.refreshUserChecked(): MdbListUser {
-    if (!admitsAccountAction()) throw CancellationException(REFUSED)
-    return api.refreshUser()
+    return api.refreshUser(admitScope() ?: throw CancellationException(REFUSED))
 }

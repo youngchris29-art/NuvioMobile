@@ -2,6 +2,11 @@ package com.nuvio.app.features.watched
 
 import com.nuvio.app.core.media.isEpisodicType
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
+import com.nuvio.app.core.identity.CommitKind
+import com.nuvio.app.core.identity.CommitResult
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.WorkStamp
+import com.nuvio.app.features.watchstate.CredentialLoadGate
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
@@ -816,6 +821,35 @@ object WatchedRepository {
         )
     }
 
+    /**
+     * Ownership spec 2.14, O1a r6 (finding 6, R1): barrier mode's completion cascade. The mark, its
+     * save and the push's inputs run in one section bound to the progress section's identity
+     * ([owner]) and this store's slot; this store switches or wipes only in the barrier's fan-out,
+     * outside phase Open, so nothing lands between them. Returns this store's scope token at the
+     * write (the series reconcile's), or null when the cascade is dropped.
+     */
+    internal fun markWatchedFromPlaybackCompletion(item: WatchedItem, syncRemote: Boolean, owner: WorkStamp?): WatchedScopeToken? {
+        ensureLoaded()
+        var push: (() -> Unit)? = null
+        val result = IdentityGate.commitBound(owner, CommitKind.LocalWrite, "completionCascade") { bound ->
+            if (currentProfileId != bound.stamp.token.scope.slot) return@commitBound null
+            CredentialLoadGate.timed("watched", "completionCascade") {
+                val (marked, source) = writeMarks(listOf(item))
+                persist()
+                if (syncRemote) push = marksPush(marked, WatchedTrackerHistorySync.Skip, source)
+            }
+            scopeToken()
+        }
+        val token = (result as? CommitResult.Committed)?.value
+        if (token == null) {
+            log.i { "[WatchState] completion cascade dropped key=${item.id} watched slot=$currentProfileId" }
+            return null
+        }
+        publish()
+        push?.invoke()
+        return token
+    }
+
     private fun markWatched(
         items: Collection<WatchedItem>,
         trackerHistorySync: WatchedTrackerHistorySync,
@@ -823,6 +857,20 @@ object WatchedRepository {
     ) {
         ensureLoaded()
         if (items.isEmpty()) return
+        val (timestampedItems, source) = writeMarks(items)
+        publish()
+        persist()
+        if (syncRemote) {
+            pushMarksToServer(
+                items = timestampedItems,
+                trackerHistorySync = trackerHistorySync,
+                source = source,
+            )
+        }
+    }
+
+    /** The in-memory mark of [items] in the active source, restamped now; returns them and the source. */
+    private fun writeMarks(items: Collection<WatchedItem>): Pair<List<WatchedItem>, WatchProgressSource> {
         val source = activeSource
         val markedAt = WatchedClock.nowEpochMs()
         val timestampedItems = items.map { watchedItem ->
@@ -841,15 +889,7 @@ object WatchedRepository {
                 dirtyKeys += key
             }
         }
-        publish()
-        persist()
-        if (syncRemote) {
-            pushMarksToServer(
-                items = timestampedItems,
-                trackerHistorySync = trackerHistorySync,
-                source = source,
-            )
-        }
+        return timestampedItems to source
     }
 
     fun unmarkWatched(item: WatchedItem) {
@@ -1057,10 +1097,29 @@ object WatchedRepository {
         items: Collection<WatchedItem>,
         trackerHistorySync: WatchedTrackerHistorySync,
         source: WatchProgressSource,
-    ) {
+    ) = marksPush(items, trackerHistorySync, source)()
+
+    /** O1a r6 (R1): the push's slot, generation and account scope captured now; the caller launches it. */
+    private fun marksPush(
+        items: Collection<WatchedItem>,
+        trackerHistorySync: WatchedTrackerHistorySync,
+        source: WatchProgressSource,
+    ): () -> Unit {
         val profileId = currentProfileId
         val operationGeneration = profileGeneration
-        accountScopeSnapshot().launch {
+        val accountScope = accountScopeSnapshot()
+        return { launchMarksPush(accountScope, profileId, operationGeneration, items, trackerHistorySync, source) }
+    }
+
+    private fun launchMarksPush(
+        accountScope: CoroutineScope,
+        profileId: Int,
+        operationGeneration: Long,
+        items: Collection<WatchedItem>,
+        trackerHistorySync: WatchedTrackerHistorySync,
+        source: WatchProgressSource,
+    ) {
+        accountScope.launch {
             runCatching {
                 if (items.isEmpty()) return@runCatching
                 val outcome = pushToTargetsForSource(

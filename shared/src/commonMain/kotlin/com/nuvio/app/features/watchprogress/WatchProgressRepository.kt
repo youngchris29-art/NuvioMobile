@@ -2042,9 +2042,10 @@ object WatchProgressRepository {
             )
         ) {
             if (IdentityGate.barrierMode) {
-                // 2.14, O1a interim (AO): after the outermost unlock, bound to this section's slot.
-                val slot = targetProfileId
-                afterOwnedUnlock { WatchingActions.onProgressEntryUpdated(entry, syncRemote = syncRemote, slot = slot) }
+                // 2.14, O1a r6 (finding 6): after the outermost unlock, bound to the identity this
+                // section ran under; the watched write checks it in its own section.
+                val owner = IdentityGate.stamp()
+                afterOwnedUnlock { WatchingActions.onProgressEntryUpdated(entry, syncRemote = syncRemote, bound = true, owner = owner) }
             } else {
                 WatchingActions.onProgressEntryUpdated(entry, syncRemote = syncRemote)
             }

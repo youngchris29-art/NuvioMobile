@@ -36,10 +36,13 @@ class MdbListAccountController(
             if (auth.state.value.isAuthenticated) return@withLock null
             mutableStatus.value = MdbListAccountStatus(requestedScope, isBusy = true)
             try {
-                val pending = auth.state.value.session?.takeIf { it.expiresAtEpochMs > now() }
-                    ?: auth.startDeviceAuthorization(requestedScope)
-                mutableStatus.value = MdbListAccountStatus(store.scope())
-                resumePolling()
+                val reused = auth.state.value.session?.takeIf { it.expiresAtEpochMs > now() }
+                val pending = reused ?: auth.startDeviceAuthorization(requestedScope)
+                // Fork (O1a r6): the scope the start produced (saveSession advances the generation by
+                // one), carried instead of re-read; a mismatch fails resumePolling's scope check.
+                val polled = if (reused != null) requestedScope else requestedScope.copy(generation = requestedScope.generation + 1)
+                mutableStatus.value = MdbListAccountStatus(polled)
+                resumePolling(polled)
                 pending.verificationUriComplete
             } catch (error: CancellationException) {
                 throw error
@@ -64,7 +67,8 @@ class MdbListAccountController(
                     when (auth.pollDeviceAuthorization(scope)) {
                         MdbListDevicePollResult.Pending -> Unit
                         MdbListDevicePollResult.Authorized -> {
-                            onConnected(store.scope())
+                            // Fork (O1a r6): authorize advances the generation by one; carried, not re-read.
+                            onConnected(scope.copy(generation = scope.generation + 1))
                             return@launch
                         }
                         MdbListDevicePollResult.Denied, MdbListDevicePollResult.Expired -> return@launch
@@ -73,8 +77,9 @@ class MdbListAccountController(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                if (store.scope().profileId == scope.profileId) {
-                    mutableStatus.value = MdbListAccountStatus(store.scope(), error = error.toMdbListSyncError(),
+                // Fork (O1a r6): the polled scope itself, not just its profile, must still be current.
+                if (store.isCurrent(scope)) {
+                    mutableStatus.value = MdbListAccountStatus(scope, error = error.toMdbListSyncError(),
                         authError = (error as? MdbListAuthException)?.error)
                 }
             }
@@ -85,8 +90,10 @@ class MdbListAccountController(
     fun cancel(scope: MdbListAuthScope = store.scope()) {
         store.checkScope(scope)
         stopPolling()
-        auth.cancelDeviceAuthorization()
-        mutableStatus.value = MdbListAccountStatus(store.scope())
+        // Fork (O1a r6): cancel the admitted scope's session only; cancelSession advances it by one.
+        auth.cancelDeviceAuthorization(scope)
+        val cancelled = scope.copy(generation = scope.generation + 1)
+        if (store.isCurrent(cancelled)) mutableStatus.value = MdbListAccountStatus(cancelled)
     }
 
     suspend fun disconnect(scope: MdbListAuthScope = store.scope()) = actions.withLock {

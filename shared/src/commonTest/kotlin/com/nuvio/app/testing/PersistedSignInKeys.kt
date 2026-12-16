@@ -54,8 +54,12 @@ object PersistedSignInKeys {
         } finally {
             ActiveProfileProvider.provider = saved
         }
+        forgetPersistedSignInKeys(slots)
         TraktAuthRepository.clearLocalState()
         TraktSettingsRepository.clearLocalState()
         SimklAuthRepository.clearLocalState()
     }
 }
+
+/** O1a r6: removes the keys [PersistedSignInKeys.blank] emptied and forces the write-back (Apple); no-op on the JVM. */
+expect fun forgetPersistedSignInKeys(slots: List<Int>)

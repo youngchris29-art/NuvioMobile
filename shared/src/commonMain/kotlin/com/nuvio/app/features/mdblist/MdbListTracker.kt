@@ -2,6 +2,7 @@ package com.nuvio.app.features.mdblist
 
 import com.nuvio.app.core.identity.CredentialContext
 import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.features.watchstate.CredentialLoadGate
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppVersionConfig
@@ -179,6 +180,7 @@ object MdbListTracker : TrackingAuthProvider {
     fun hasRequiredCredentials(): Boolean = auth.hasRequiredCredentials()
 
     override fun ensureLoaded() {
+        if (IdentityGate.barrierMode) return ensureLoaded(ProfileRepository.activeProfileId)
         if (activeProfile.value != ProfileRepository.activeProfileId) onProfileChanged()
         retryFailedRead()
         authenticated.value = isActiveAndAuthenticated(store.state.value)
@@ -195,10 +197,13 @@ object MdbListTracker : TrackingAuthProvider {
      * pulls.
      */
     override fun ensureLoaded(profileId: Int) {
-        if (activeProfile.value != profileId || store.scope().profileId != profileId) {
-            selectProfile(profileId, null)
+        if (IdentityGate.barrierMode) {
+            // O1a r6 (finding 1): the selection and the failed-read retry in one gate section.
+            admitScope(profileId)
+        } else {
+            if (activeProfile.value != profileId || store.scope().profileId != profileId) selectProfile(profileId, null)
+            retryFailedRead()
         }
-        retryFailedRead()
         authenticated.value = isActiveAndAuthenticated(store.state.value)
     }
 
@@ -228,15 +233,22 @@ object MdbListTracker : TrackingAuthProvider {
     }
 
     /**
-     * Spec 2.6.2 (O1a r5): an account action (connect, cancel, disconnect, polling, user refresh)
-     * runs only when the active profile's credentials may be the store's now; a refused load
-     * refuses the action.
+     * Spec 2.6.2 (O1a r5, r6 findings 1 and 5): [profileId]'s scope when its credentials may be the
+     * store's now, else null. One commit section decides, selects or re-reads a failed read, and
+     * captures the scope; an account action (connect, cancel, disconnect, polling, user refresh)
+     * carries that scope into every controller and API call, so a switch after admission fails the
+     * store's own scope check instead of acting for the next profile.
      */
-    internal fun admitsAccountAction(): Boolean {
-        if (!IdentityGate.barrierMode) return true
-        val active = ProfileRepository.activeProfileId
-        val held = activeProfile.value == active && store.scope().profileId == active
-        return CredentialLoadGate.load("mdblist", active, null, loaded = { held }) { selectProfileNow(active) }
+    internal fun admitScope(profileId: Int = ProfileRepository.activeProfileId): MdbListAuthScope? {
+        if (!IdentityGate.barrierMode) return store.scope()
+        return IdentityLocks.withCommit {
+            val held = activeProfile.value == profileId && store.scope().profileId == profileId
+            val failed = TrackerAuthPersistence.failedProfileId == profileId
+            val admitted = CredentialLoadGate.load("mdblist", profileId, null, loaded = { held && !failed }) {
+                if (held) retryFailedRead() else selectProfileNow(profileId)
+            }
+            if (admitted) store.scope() else null
+        }
     }
 
     /** Memory-only (fork contract, see [TrackerAuthPersistence]); the account wipe erases disk. */
