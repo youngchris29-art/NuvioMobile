@@ -129,11 +129,13 @@ class TraktActionGuardTest {
         }
     }
 
-    /** The flow owner the store captures right after admit (spec 2.6.2 (a)): taken while it holds [slot]. */
-    private fun ownerFor(slot: Int): Any = TraktAuthRepository::class.java.declaredMethods
-        .single { it.name == "ownerOf" }
-        .apply { isAccessible = true }
-        .invoke(TraktAuthRepository, slot)
+    /** The flow owner the store's admission captures (O1a r6: `admitOwner`, one section): taken while it holds [slot]. */
+    private fun ownerFor(slot: Int): Any = requireNotNull(
+        TraktAuthRepository::class.java.declaredMethods
+            .single { it.name == "admitOwner" }
+            .apply { isAccessible = true }
+            .invoke(TraktAuthRepository, slot),
+    ) { "admission refused slot $slot" }
 
     private suspend fun callPrivateSuspend(name: String, vararg args: Any?): Any? {
         val method = TraktAuthRepository::class.java.declaredMethods
