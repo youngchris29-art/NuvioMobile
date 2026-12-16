@@ -204,8 +204,19 @@ class WatchProgressBarrierSweepTest {
     private var originalAdapter: ProgressSyncAdapter = WatchProgressRepository.syncAdapter
     private lateinit var ref: ProfileRef
 
+    // Diagnosis only: counts providerChanged log lines since setUp (see stateDump).
+    private val providerLogLock = SynchronizedObject()
+    private val providerLogLines = mutableListOf<String>()
+    private val providerLogWriter = object : LogWriter() {
+        override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
+            if (message.contains("providerChanged")) synchronized(providerLogLock) { providerLogLines += message }
+        }
+    }
+
     @BeforeTest
     fun setUp() {
+        synchronized(providerLogLock) { providerLogLines.clear() }
+        Logger.addLogWriter(providerLogWriter)
         PersistedSignInKeys.blank("WatchProgressBarrierSweepTest")
         originalAdapter = WatchProgressRepository.syncAdapter
         WatchProgressRepository.syncAdapter = adapter
@@ -216,6 +227,7 @@ class WatchProgressBarrierSweepTest {
     @AfterTest
     fun tearDown() {
         try {
+            Logger.setLogWriters(Logger.config.logWriterList.filter { it !== providerLogWriter })
             watcher.detach()
             com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator.clearLocalState()
             TraktProgressRepository.resetStateForTest()
@@ -556,15 +568,39 @@ class WatchProgressBarrierSweepTest {
         // provider publishes in sectionCurrent("providerChanged") on its own scope.
         TraktProgressRepository.seedRemoteForTest(listOf(trakt))
 
-        val published = withContext(Dispatchers.Default) {
-            withLockDiagnosis {
-                withTimeout(PersistWatcher.AWAIT_MS) {
-                    WatchStateOwner.view.first { view -> view.progress.entries.any { it.videoId == "tt-trakt" } }
+        val published = try {
+            withContext(Dispatchers.Default) {
+                withLockDiagnosis {
+                    withTimeout(PersistWatcher.AWAIT_MS) {
+                        WatchStateOwner.view.first { view -> view.progress.entries.any { it.videoId == "tt-trakt" } }
+                    }
                 }
             }
+        } catch (original: AssertionError) {
+            throw AssertionError(original.message + "\n--- state at timeout ---\n" + stateDump(), original)
         }
         assertEquals(ref, published.ref)
         assertEquals(WatchProgressSource.TRAKT, published.progress.source)
+    }
+
+    /** One line per item; each read is guarded so one failing read does not hide the others. */
+    private fun stateDump(): String {
+        fun line(name: String, read: () -> Any?): String =
+            "$name: " + try { read().toString() } catch (t: Throwable) { "<read failed: $t>" }
+        return listOf(
+            line("barrier") { IdentityRuntime.snapshot() },
+            line("loadedSeq") { WatchStateOwner.loadedSeq() },
+            line("view.ref") { WatchStateOwner.view.value.ref },
+            line("activeSourceState") { WatchProgressRepository.activeSourceState.value },
+            line("trakt.videoIds") { TraktProgressRepository.uiState.value.entries.map { it.videoId } },
+            line("trakt.isLoading") { TraktProgressRepository.uiState.value.isLoading },
+            line("published.videoIds") { WatchStateOwner.view.value.progress.entries.map { it.videoId } },
+            line("published.source") { WatchStateOwner.view.value.progress.source },
+            line("rejected providerChanged sections (only rejections are logged)") {
+                val seen = synchronized(providerLogLock) { providerLogLines.toList() }
+                "${seen.size} since setUp; last 3: ${seen.takeLast(3)}"
+            },
+        ).joinToString("\n")
     }
 
     // ------------------------------------------------------------------ pulls
