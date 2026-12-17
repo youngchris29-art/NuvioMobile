@@ -23,6 +23,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
@@ -32,27 +33,25 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * CHARACTERISATION of a known, best-effort gap, not a regression test: after a reset the collector did not
- * observe, an identical provider value is not delivered, so `followedShows` is not recomputed until the
- * provider's next distinct state.
+ * O1s K2 (spec 2, K2; formerly the characterisation of the equality gap, now flipped into the fix's
+ * test): after a reset the collector did not observe, an identical provider value IS delivered, so
+ * `followedShows` IS recomputed without any further provider change.
  *
- * The inactive-provider collector in WatchProgressRepository's init reads Trakt's `uiState` StateFlow. A
- * StateFlow collector only emits a value that differs (by equals) from the last one IT saw. If Trakt goes
- * Y -> reset -> Y while the collector is not running, it resumes, sees Y == Y and emits nothing.
+ * The inactive-provider collector in WatchProgressRepository's init reads Trakt's `uiState` StateFlow. Before
+ * O1s, a StateFlow collector that missed Y -> reset -> Y resumed, saw Y == Y and emitted nothing. Now every
+ * write of `TraktProgressRepository._uiState` advances `TraktProgressUiState.version` (never reset), so the
+ * repeated Y is a value unequal to the one the collector last saw and the resumed collector delivers it.
  *
  * Determinism: `Dispatchers.Default` is starved (one blocked task per CPU worker) so the collector provably
  * cannot run during the reset and the repeated seed. A recompute is observed through the fake Trakt auth
- * provider's `ensureLoaded()` call count: `publishFollowedShows` reaches it through
- * `TrackingProviderRegistry.isAuthenticated`. (`providerAuthenticatedForTest` is not on that path: it only
- * feeds `isProgressProviderAvailable`.) After the release the pool is drained with a few rounds of no-op
- * tasks (not a timing wait) before the count is read; a distinct value Z then proves the collector is alive.
- *
- * If this test starts failing at the "no recompute" assertion, the gap has been closed (good): replace this
- * file with a regression test.
+ * provider's `ensureLoaded()` calls: `publishFollowedShows` reaches it through
+ * `TrackingProviderRegistry.isAuthenticated`. Each call releases a semaphore permit, so the recompute after
+ * the release is awaited (the timeout is only a safety net), not inferred from a drained pool.
  */
 class FollowedShowsEqualityGapCharacterisationTest {
     private class CountingTraktAuth : TrackingAuthProvider {
         val ensureLoadedCalls = AtomicInteger(0)
+        val recomputes = Semaphore(0)
         override val descriptor = TrackingProviderDescriptor(
             id = TrackingProviderId.TRAKT,
             displayName = "Trakt",
@@ -61,6 +60,7 @@ class FollowedShowsEqualityGapCharacterisationTest {
         override val isAuthenticated: StateFlow<Boolean> = MutableStateFlow(true)
         override fun ensureLoaded() {
             ensureLoadedCalls.incrementAndGet()
+            recomputes.release()
         }
         override fun onProfileChanged() = Unit
         override fun clearLocalState() = Unit
@@ -139,7 +139,7 @@ class FollowedShowsEqualityGapCharacterisationTest {
     }
 
     @Test
-    fun characterisation_aRepeatedProviderValueAfterAnUnobservedResetIsNotDeliveredSoFollowedShowsIsNotRecomputed() = runTest {
+    fun aRepeatedProviderValueAfterAnUnobservedResetIsDeliveredSoFollowedShowsIsRecomputed() = runTest {
         val fake = CountingTraktAuth()
         installTraktAuth(fake)
         OwnerFixture.enter(entries = listOf(series("tt-local")))
@@ -155,7 +155,7 @@ class FollowedShowsEqualityGapCharacterisationTest {
         TraktProgressRepository.seedRemoteForTest(listOf(series(y)))
         assertEquals(setOf("tt-local", y), awaitShows { y in it })
         drainDefault(rounds = 3)
-        val before = fake.ensureLoadedCalls.get()
+        val seenVersion = TraktProgressRepository.uiState.value.version
 
         // Starve Default: every worker runs a task that blocks until released. Waited on from this (non-Default) thread.
         val workers = defaultWorkers()
@@ -167,24 +167,27 @@ class FollowedShowsEqualityGapCharacterisationTest {
             }
         }
         assertTrue(started.await(10, TimeUnit.SECONDS), "could not occupy all $workers Default workers")
-        val duringStarve = fake.ensureLoadedCalls.get()
-        assertEquals(before, duringStarve, "no recompute ran before the reset")
+        fake.recomputes.drainPermits()
+        val before = fake.ensureLoadedCalls.get()
 
         // Reset (R) then the identical Y, while the collector cannot run.
         TraktProgressRepository.resetStateForTest()
         TraktProgressRepository.seedRemoteForTest(listOf(series(y)))
-        assertEquals(before, fake.ensureLoadedCalls.get(), "starved: still no recompute")
+        assertEquals(before, fake.ensureLoadedCalls.get(), "starved: no recompute yet")
+        val repeated = TraktProgressRepository.uiState.value
+        assertTrue(repeated.version > seenVersion, "the repeated Y carries a later version (${repeated.version} vs $seenVersion)")
+        assertEquals(listOf(y), repeated.entries.map { it.parentMetaId }, "the rows are the same Y")
 
         release.countDown()
-        drainDefault(rounds = 3)
 
-        // The characterised gap: the collector resumed, saw Y == Y, delivered nothing.
-        assertEquals(before, fake.ensureLoadedCalls.get(), "the repeated Y was not delivered, so followedShows was not recomputed")
+        // The fix: the resumed collector sees an unequal value and recomputes followedShows, with no further change.
+        assertTrue(fake.recomputes.tryAcquire(10, TimeUnit.SECONDS), "the repeated Y was delivered and followedShows recomputed")
+        assertTrue(fake.ensureLoadedCalls.get() > before, "recomputed (counter ${fake.ensureLoadedCalls.get()} vs $before)")
+        assertEquals(setOf("tt-local", y), awaitShows { y in it }, "followedShows still carries Y")
 
-        // Positive control: the collector is alive and a distinct value recomputes.
+        // The collector stays alive: a distinct value recomputes too.
         TraktProgressRepository.seedRemoteForTest(listOf(series(z)))
         assertEquals(setOf("tt-local", z), awaitShows { z in it })
-        assertTrue(fake.ensureLoadedCalls.get() > before, "a distinct value recomputes (counter ${fake.ensureLoadedCalls.get()} vs $before)")
     }
 
     private companion object {

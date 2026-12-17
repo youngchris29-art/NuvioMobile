@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -298,6 +299,8 @@ data class SimklProgressUiState(
     val isLoading: Boolean = false,
     val hasLoadedRemoteProgress: Boolean = false,
     val errorMessage: String? = null,
+    /** O1s R3-3: the sync state's version this projection was made from; it only moves forward. */
+    val sourceVersion: Long = -1L,
 )
 
 object SimklProgressRepository {
@@ -412,13 +415,18 @@ object SimklProgressRepository {
         SimklSyncRepository.commitPlaybackRemoval(removed, op)
     }
 
+    /** R3-3: one guard for the collector, `ensureLoaded` and `refresh`: an older sync state never replaces a newer one. */
     private fun publish(syncState: SimklSyncUiState) {
-        _uiState.value = SimklProgressUiState(
-            entries = syncState.snapshot.toSimklProgressEntries(),
-            isLoading = syncState.isLoading,
-            hasLoadedRemoteProgress = syncState.hasLoaded && syncState.errorMessage == null,
-            errorMessage = syncState.errorMessage,
-        )
+        _uiState.update { current ->
+            if (syncState.version < current.sourceVersion) return@update current
+            SimklProgressUiState(
+                entries = syncState.snapshot.toSimklProgressEntries(),
+                isLoading = syncState.isLoading,
+                hasLoadedRemoteProgress = syncState.hasLoaded && syncState.errorMessage == null,
+                errorMessage = syncState.errorMessage,
+                sourceVersion = syncState.version,
+            )
+        }
     }
 }
 

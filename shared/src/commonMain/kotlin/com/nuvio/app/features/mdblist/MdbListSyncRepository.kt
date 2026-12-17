@@ -1,5 +1,6 @@
 package com.nuvio.app.features.mdblist
 
+import com.nuvio.app.features.watchstate.rules.versionedRows
 import com.nuvio.app.features.tracking.TrackingRefreshGate
 import com.nuvio.app.features.tracking.TrackingRefreshIntent
 import kotlinx.coroutines.CancellationException
@@ -32,7 +33,7 @@ class MdbListSyncRepository(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val mutex = Mutex()
     private val gate = TrackingRefreshGate()
-    private val mutableState = MutableStateFlow(MdbListSyncState())
+    private val mutableState = versionedRows(MdbListSyncState())
     private val mutableProjection = MutableStateFlow(MdbListProgressState())
     val state = mutableState.asStateFlow()
     internal val progressState = mutableProjection.asStateFlow()

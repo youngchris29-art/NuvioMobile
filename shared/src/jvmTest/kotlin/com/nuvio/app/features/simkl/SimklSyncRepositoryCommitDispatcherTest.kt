@@ -194,14 +194,29 @@ class SimklSyncRepositoryCommitDispatcherTest {
         assertTrue(SimklSyncStorage.loadPayload().isNullOrBlank())
     }
 
+    /**
+     * O1s K2: every write now advances the version, the publish included, so "before + 1" no longer
+     * isolates the invalidation. The state is read inside the hook, right after the concurrent
+     * invalidation (between the write and the publish): the invalidation is visible there with the old
+     * snapshot, and the publish is exactly the one write after it, made on it, so its version is past
+     * the invalidated one. A projection cache keyed on the invalidated version therefore never sees a
+     * version at or below it again (the invalidation is not undone by the publish).
+     */
     @Test
     fun `publishing keeps changes made to the state while the commit was writing`() = runBlocking {
-        SimklSyncRepository.afterSaveHook = { SimklSyncRepository.invalidateProjections() }
-        val before = SimklSyncRepository.state.value.projectionVersion
+        var duringPublish: SimklSyncUiState? = null
+        SimklSyncRepository.afterSaveHook = {
+            SimklSyncRepository.invalidateProjections()
+            duringPublish = SimklSyncRepository.state.value
+        }
+        val before = SimklSyncRepository.state.value
         SimklSyncRepository.commitScrobble(pause(12))
         val after = SimklSyncRepository.state.value
+        val invalidated = checkNotNull(duringPublish) { "the hook ran" }
         assertEquals(listOf(12L), after.snapshot.playback.map { it.id })
-        assertEquals(before + 1, after.projectionVersion, "the concurrent projection bump survives the publish")
+        assertTrue(invalidated.snapshot.playback.none { it.id == 12L }, "the invalidation ran before the publish")
+        assertTrue(invalidated.projectionVersion > before.projectionVersion, "the invalidation advanced the version")
+        assertEquals(invalidated.projectionVersion + 1, after.projectionVersion, "the publish is the one write after the invalidation, made on it")
     }
 
     private fun holdSaveLock() = holdLock(SimklSyncRepository.saveLock)

@@ -135,7 +135,8 @@ class TraktProgressOwnershipTest {
         repo.seedRemoteForTest(listOf(movie("tt1")))
         assertEquals(1, repo.uiState.value.entries.size)
         bump()
-        assertEquals(TraktProgressUiState(), repo.uiState.value)
+        // O1s K2: the reset advances the never-reset version; everything else is the default state.
+        assertEquals(TraktProgressUiState(), repo.uiState.value.withVersion(0))
     }
 
     @Test
@@ -165,10 +166,12 @@ class TraktProgressOwnershipTest {
         hold.entered.await()
         assertTrue(repo.uiState.value.isLoading, "the refresh started publishing under the old id")
         bump()
-        assertEquals(TraktProgressUiState(), repo.uiState.value)
+        val reset = repo.uiState.value
+        assertEquals(TraktProgressUiState(), reset.withVersion(0))
         hold.release.complete(Unit)
         job.join()
-        assertEquals(TraktProgressUiState(), repo.uiState.value, "the stale refresh must publish nothing")
+        // O1s K2: every write advances the version, so an unchanged value (version included) means no write at all.
+        assertEquals(reset, repo.uiState.value, "the stale refresh must publish nothing")
     }
 
     private val progressBody = """{"seasons":[{"number":1,"episodes":[{"number":1,"completed":true,"last_watched_at":"2026-01-01T00:00:00.000Z"}]}]}"""
@@ -335,7 +338,7 @@ class TraktProgressOwnershipTest {
             assertEquals(0, headerCalls, "no credentials read in $phase")
             assertTrue(getUrls.isEmpty() && rawCalls.isEmpty(), "nothing fetched in $phase")
             assertEquals(before, repo.currentRequestId(), "a refused refresh must not move the id in $phase")
-            assertEquals(TraktProgressUiState(), repo.uiState.value)
+            assertEquals(TraktProgressUiState(), repo.uiState.value.withVersion(0))
         }
     }
 

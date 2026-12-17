@@ -1,5 +1,6 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.features.watchstate.rules.VersionedRows
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -188,8 +189,12 @@ data class SimklSyncUiState(
     val isLoading: Boolean = false,
     val hasLoaded: Boolean = false,
     val errorMessage: String? = null,
+    /** O1s K2: the never-reset version; advanced by every write ([versionedRows]). */
     val projectionVersion: Long = 0L,
-)
+) : VersionedRows<SimklSyncUiState> {
+    override val version: Long get() = projectionVersion
+    override fun withVersion(version: Long) = copy(projectionVersion = version)
+}
 
 internal fun Map<String, JsonElement>.idValue(key: String): String? =
     get(key)?.jsonPrimitive?.content?.trim()?.takeIf(String::isNotBlank)

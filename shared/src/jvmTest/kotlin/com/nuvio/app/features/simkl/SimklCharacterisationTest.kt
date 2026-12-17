@@ -309,7 +309,7 @@ class SimklCharacterisationTest {
         assertFalse(SimklAuthRepository.isAuthenticated.value)
         assertNull(storedAuth(A).accessToken, "A's stored token cleared")
         assertEquals("", SimklSyncStorage.loadPayload(A), "A's snapshot file written empty")
-        assertEquals(SimklSyncUiState(), SimklSyncRepository.state.value, "sync state reset")
+        assertEquals(SimklSyncUiState(), SimklSyncRepository.state.value.withVersion(0), "sync state reset")
         val ui = SimklAuthRepository.uiState.value
         assertEquals(SimklConnectionMode.DISCONNECTED, ui.mode)
         assertEquals("Simkl rejected the saved authorization. Connect Simkl again.", ui.errorMessage)
@@ -373,7 +373,7 @@ class SimklCharacterisationTest {
         assertNull(storedAuth(B).accessToken, "B's stored token cleared")
         assertEquals(TOKEN_X, storedAuth(A).accessToken, "A's stored token kept")
         assertEquals("", SimklSyncStorage.loadPayload(B), "B's snapshot file written empty")
-        assertEquals(SimklSyncUiState(), SimklSyncRepository.state.value, "B's sync state reset")
+        assertEquals(SimklSyncUiState(), SimklSyncRepository.state.value.withVersion(0), "B's sync state reset")
         assertEquals(
             "Simkl rejected the saved authorization. Connect Simkl again.",
             SimklAuthRepository.uiState.value.errorMessage,

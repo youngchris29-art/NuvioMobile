@@ -18,7 +18,8 @@ import kotlin.test.assertTrue
  * the CURRENT state. A's snapshot is loaded; an invalidation is held at
  * `beforeProjectionInvalidation`; a switch to B and B's load complete; released: the published
  * snapshot is still B's, B's claim stands (`snapshotIfLive(B)` returns B's), and the version moved
- * on B's state.
+ * on B's state: one past the version B's published state carried (O1s K2: versions never reset, so
+ * the expectation is relative to B's state, not an absolute count).
  * Break: today's read-then-write with the hold between the read and the write (A's state is written
  * back over B's).
  */
@@ -39,12 +40,14 @@ class SimklProjectionInvalidationSwitchTest {
         fx.loadSync()
         assertEquals(ofA, fx.syncState().snapshot)
 
+        var versionOfB = -1L
         val hold = fx.holdAt(SimklTestHooks.BEFORE_PROJECTION_INVALIDATION)
         val invalidation = thread(name = "simkl-test-invalidate", isDaemon = true) { SimklSyncRepository.invalidateProjections() }
         try {
             hold.awaitReached()
             fx.switchWithSync(B)
             assertEquals(ofB, fx.syncState().snapshot, "B's snapshot published")
+            versionOfB = fx.syncState().projectionVersion
         } finally {
             hold.release()
         }
@@ -54,7 +57,9 @@ class SimklProjectionInvalidationSwitchTest {
         val state = fx.syncState()
         assertEquals(ofB, state.snapshot, "still B's snapshot")
         assertTrue(state.hasLoaded)
-        assertEquals(1L, state.projectionVersion, "the bump landed on B's state")
+        // O1s K2: the version is process-wide and never resets, so the bump is read against B's own
+        // published state: exactly one write after it, made on it (A's state written back would carry A's snapshot).
+        assertEquals(versionOfB + 1, state.projectionVersion, "the bump landed on B's state")
         assertEquals(ofB, SimklSyncRepository.snapshotIfLive(fx.stamp(), B), "B's claim and publication stand")
     }
 }

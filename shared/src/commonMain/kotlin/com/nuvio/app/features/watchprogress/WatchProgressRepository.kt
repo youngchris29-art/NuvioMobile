@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watchprogress
 
+import com.nuvio.app.features.watchstate.rules.Publication
 import com.nuvio.app.features.watchstate.PersistWriter
 import com.nuvio.app.features.watchstate.StagedWrite
 import com.nuvio.app.features.tracking.TrackingProgressSnapshot
@@ -672,7 +673,7 @@ object WatchProgressRepository {
                 provider.changes.collectSurviving(provider.providerId.storageId, "providerChanged") {
                     if (activeSource.providerId == provider.providerId) {
                         if (IdentityGate.barrierMode) {
-                            WatchStateOwner.sectionCurrent("providerChanged") { publish() }
+                            WatchStateOwner.sectionCurrentOrOwe("providerChanged", Publication.Progress, ::publish)
                         } else {
                             publish()
                         }
@@ -2644,7 +2645,11 @@ object WatchProgressRepository {
      */
     /** Codex round 2 #2: barrier mode recomputes in a section bound to the current load, so a copy of one load's rows cannot publish after the next installs. */
     private fun publishFollowedShowsFromCollector() {
-        if (IdentityGate.barrierMode) WatchStateOwner.sectionCurrent("followedShows") { publishFollowedShows() } else publishFollowedShows()
+        if (IdentityGate.barrierMode) {
+            WatchStateOwner.sectionCurrentOrOwe("followedShows", Publication.FollowedShows, ::publishFollowedShows)
+        } else {
+            publishFollowedShows()
+        }
     }
 
     private fun publishFollowedShows() {

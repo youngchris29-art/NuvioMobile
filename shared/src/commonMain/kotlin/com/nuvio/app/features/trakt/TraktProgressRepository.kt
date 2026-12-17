@@ -1,5 +1,7 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.features.watchstate.rules.VersionedRows
+import com.nuvio.app.features.watchstate.rules.versionedRows
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityLocks
@@ -74,7 +76,11 @@ data class TraktProgressUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val hasLoadedRemoteProgress: Boolean = false,
-)
+    /** O1s K2: advanced by every write ([versionedRows]), never reset. */
+    override val version: Long = 0L,
+) : VersionedRows<TraktProgressUiState> {
+    override fun withVersion(version: Long) = copy(version = version)
+}
 
 private data class TraktMetadataHydrationResult(
     val entries: List<WatchProgressEntry>,
@@ -92,7 +98,7 @@ object TraktProgressRepository {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + uncaughtCoroutineLogger("TraktProgress"))
 
 
-    private val _uiState = MutableStateFlow(TraktProgressUiState())
+    private val _uiState = versionedRows(TraktProgressUiState())
     val uiState: StateFlow<TraktProgressUiState> = _uiState.asStateFlow()
 
     private val hiddenProgressShowIds = MutableStateFlow<Set<String>>(emptySet())

@@ -1,5 +1,6 @@
 package com.nuvio.app.features.profiles
 
+import com.nuvio.app.features.watchstate.rules.VersionedStateFlow
 import com.nuvio.app.core.identity.CredentialContext
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import kotlin.concurrent.Volatile
@@ -58,7 +59,8 @@ object ProfileRepository {
     private val log = Logger.withTag("ProfileRepository")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    private val _state = MutableStateFlow(ProfileState())
+    /** O1s R3-1: the one state writer; every write passes through [ActiveRowRevision]. */
+    private val _state = VersionedStateFlow(ProfileState(), ActiveRowRevision::next)
     val state: StateFlow<ProfileState> = _state.asStateFlow()
 
     // Review r10: read off the main thread by the source-search store when a request arrives.

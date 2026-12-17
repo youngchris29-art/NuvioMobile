@@ -1,5 +1,6 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.features.watchstate.rules.versionedRows
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.identity.CommitKind
 import com.nuvio.app.core.identity.CommitResult
@@ -51,7 +52,7 @@ object SimklSyncRepository : TrackingProfileStore {
         nowEpochMs = SimklPlatformClock::nowEpochMs,
     )
 
-    private val _state = MutableStateFlow(SimklSyncUiState())
+    private val _state = versionedRows(SimklSyncUiState())
     val state: StateFlow<SimklSyncUiState> = _state.asStateFlow()
 
     /**

@@ -88,7 +88,7 @@ class SimklUnauthorizedDecisionTest {
         assertEquals("", fx.snapshotFile(A), "A's file written empty")
         assertEquals("""{"lastSyncedAtEpochMs":8}""", fx.snapshotFile(B), "B's file untouched")
         assertEquals(TOKEN_Y, fx.storedAuth(B)?.accessToken)
-        assertEquals(SimklSyncUiState(), SimklSyncRepository.state.value)
+        assertEquals(SimklSyncUiState(), SimklSyncRepository.state.value.withVersion(0))
         assertEquals(
             "Simkl rejected the saved authorization. Connect Simkl again.",
             SimklAuthRepository.uiState.value.errorMessage,

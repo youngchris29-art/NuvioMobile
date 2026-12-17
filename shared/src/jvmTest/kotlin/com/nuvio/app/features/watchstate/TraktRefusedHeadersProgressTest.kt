@@ -284,7 +284,7 @@ class TraktRefusedHeadersProgressTest {
 
             repo.refreshNow()
 
-            assertEquals(TraktProgressUiState(), repo.uiState.value)
+            assertEquals(TraktProgressUiState(), repo.uiState.value.withVersion(0))
             assertNothingSent()
         }
     }
@@ -299,7 +299,7 @@ class TraktRefusedHeadersProgressTest {
             repo.refreshNow()
 
             assertEquals(1, fake.requestsTo("/oauth/token").size, "the refresh was really attempted")
-            assertEquals(TraktProgressUiState(), repo.uiState.value)
+            assertEquals(TraktProgressUiState(), repo.uiState.value.withVersion(0))
         }
     }
 

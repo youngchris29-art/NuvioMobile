@@ -41,24 +41,21 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * CHARACTERISATION (ownership spec O1a, 2026-12-16) of a known best-effort gap: a `providerChanged`
- * or `followedShows` publish whose owner section is rejected is dropped, and nothing retries it.
+ * O1s K-T3 (spec 2, K1; formerly the O1a characterisation of the dropped publish, now flipped into the
+ * fix's test): a `providerChanged` or `followedShows` publish whose owner section is refused is an
+ * owner-held debt, and the return to `Open` republishes it with NO further provider change.
  *
- * `WatchProgressRepository`'s provider collector runs `WatchStateOwner.sectionCurrent("providerChanged") { publish() }`
- * (active provider) or `sectionCurrent("followedShows") { ... }` (inactive provider) and ignores the
- * `SectionResult`. While the identity phase is Applying or Closed, `CommitDecision` rejects the
- * section (`PhaseRejected`). The published state then stays behind for the right profile until the
- * next provider change or install. This test pins that behaviour:
- *  1. with the phase held non-Open, a provider change produces a logged `PhaseRejected` section
- *     (the log line is the deterministic observation, not a sleep);
- *  2. reopening the phase with NO further provider change publishes nothing, and the dropped change
- *     appears only together with a later, distinct provider change (the positive control). "Never"
- *     is shown by the view history recorded from before the seed: no view before the control's
- *     contains the dropped entry.
- *
- * THIS IS THE TEST THAT FLIPS when the planned republish-owed fix lands: after reopening, the
- * rejected publish is republished without a further provider change, and the "stays behind"
- * assertions here are inverted.
+ * `WatchProgressRepository`'s provider collector runs `WatchStateOwner.sectionCurrentOrOwe` with
+ * `Publication.Progress` (active provider) or `Publication.FollowedShows` (inactive provider). While the
+ * identity phase is Applying or Closed, `CommitDecision` rejects the section (`PhaseRejected`), and the
+ * owner records the publication as owed in the same commit lock hold. The driver's `IdentityGate.state`
+ * collector drains it when the phase is `Open` again (trigger OpenReturned). This test pins:
+ *  1. with the phase held non-Open, a provider change produces a logged `PhaseRejected` section and an
+ *     `owed` line (the log lines are the deterministic observation, not a sleep), and nothing is published;
+ *  2. reopening the phase, with no further provider change (the provider's version is unchanged), drains
+ *     the debt: the `owed drained … by=OpenReturned` line is awaited, and then the view (active) or
+ *     `followedShows` (inactive) carries the entry that was refused. The view history recorded from before
+ *     the seed shows no value carried it before the reopen.
  *
  * Non-Open states are produced with `IdentityRuntime.setForTest`, the same hook `OwnerFixture.loadInApply`
  * uses (a drained Applying hold, and a window for Closed): a test hook, not a real apply/window path.
@@ -140,7 +137,7 @@ class ProviderChangedRefusalCharacterisationTest {
 
     private enum class Hold { Applying, Closed }
 
-    /** The runtime as it was Open, so [reopen] puts it back exactly. */
+    /** The runtime as it was Open, so [reopen] puts it back (with the next epoch). */
     private lateinit var openState: BarrierState
 
     private fun hold(kind: Hold) {
@@ -156,9 +153,22 @@ class ProviderChangedRefusalCharacterisationTest {
         )
     }
 
+    /**
+     * Back to Open as the barrier's own settle does it: the epoch moves on with the release of the last
+     * hold (BarrierModel `settle`), so the published Open state differs from the one before the hold and
+     * the driver's `IdentityGate.state` collector sees it even if it never ran during the hold.
+     */
     private fun reopen() {
-        IdentityRuntime.setForTest(openState)
+        IdentityRuntime.setForTest(openState.copy(epoch = openState.epoch.next()))
         assertTrue(IdentityRuntime.snapshot().allReleased)
+    }
+
+    /**
+     * An admitted section: drains (SectionAdmitted) any debt an earlier test left in the process-wide owner,
+     * so this test's refusal is the one that logs `owed` (the line is written only when the debt is new).
+     */
+    private fun settle() {
+        assertTrue(WatchStateOwner.sectionCurrent("settle") {} is com.nuvio.app.features.watchstate.SectionResult.Done)
     }
 
     private fun drainLogs() {
@@ -190,8 +200,8 @@ class ProviderChangedRefusalCharacterisationTest {
         OwnerFixture.enter(entries = listOf(series("tt-local")))
         val seq = checkNotNull(WatchStateOwner.loadedSeq())
         assertTrue(WatchProgressRepository.activateSourceFor(seq, WatchProgressSource.TRAKT))
+        settle()
         val dropped = "tt-dropped-$nonce"
-        val control = "tt-control-$nonce"
         val history = recordViewHistory()
         drainLogs()
 
@@ -199,36 +209,32 @@ class ProviderChangedRefusalCharacterisationTest {
         TraktProgressRepository.seedRemoteForTest(listOf(series(dropped)))
         val line = awaitLog("[WatchState] section providerChanged:")
         assertTrue("PhaseRejected" in line, "the collector's section was rejected, not run: $line")
+        val owed = awaitLog("[WatchState] owed Progress")
+        assertTrue("PhaseRejected" in owed, "the refusal was recorded as a debt: $owed")
         assertFalse(dropped in viewShows(), "nothing was published while the phase was closed")
+        assertTrue(history.none { dropped in it }, "no view carried the refused entry while the phase was closed: $history")
+        val providerVersion = TraktProgressRepository.uiState.value.version
 
         reopen()
-        // No further provider change. A rejected section is not retried: the view stays without the entry.
-        assertFalse(dropped in viewShows(), "reopening publishes nothing by itself")
-        assertTrue(history.none { dropped in it }, "no view ever carried the dropped entry before the control: $history")
-
-        // Positive control: a later distinct change. The seed carries both entries; a publish reads the
-        // provider's current snapshot, so the dropped one appears only now, with the control.
-        TraktProgressRepository.seedRemoteForTest(listOf(series(dropped), series(control)))
-        val published = within { WatchStateOwner.view.first { v -> v.progress.entries.any { it.parentMetaId == control } } }
-        val ids = published.progress.entries.mapTo(mutableSetOf()) { it.parentMetaId }
-        assertTrue(dropped in ids, "the dropped change is picked up by the next change: $ids")
-        val firstWithControl = history.indexOfFirst { control in it }
-        val firstWithDropped = history.indexOfFirst { dropped in it }
-        assertTrue(firstWithControl >= 0 && firstWithDropped >= firstWithControl, "dropped appears with or after the control: $history")
+        // No further provider change: the return to Open drains the debt and republishes.
+        val drained = awaitLog("[WatchState] owed drained Progress by=")
+        assertTrue(drained.endsWith("by=OpenReturned"), "the return to Open drained it: $drained")
+        assertTrue(dropped in viewShows(), "the refused entry is republished: ${viewShows()}")
+        assertEquals(providerVersion, TraktProgressRepository.uiState.value.version, "no further provider change was made")
     }
 
     @Test
-    fun `active provider change under an Applying phase is rejected and dropped until the next change`() = runTest {
+    fun `active provider change refused under an Applying phase is republished when the phase returns to Open`() = runTest {
         runActive(Hold.Applying)
     }
 
     @Test
-    fun `active provider change under a Closed phase is rejected and dropped until the next change`() = runTest {
+    fun `active provider change refused under a Closed phase is republished when the phase returns to Open`() = runTest {
         runActive(Hold.Closed)
     }
 
     @Test
-    fun `inactive provider change under an Applying phase drops the followedShows publish until the next change`() = runTest {
+    fun `inactive provider change refused under an Applying phase recomputes followedShows when the phase returns to Open`() = runTest {
         ensureTrackingProvidersRegistered()
         originalAuth = TrackingProviderRegistry.authProvider(TrackingProviderId.TRAKT)
         TrackingProviderRegistry.register(FakeTraktAuth())
@@ -236,10 +242,10 @@ class ProviderChangedRefusalCharacterisationTest {
         val seq = checkNotNull(WatchStateOwner.loadedSeq())
         assertTrue(WatchProgressRepository.activateSourceFor(seq, WatchProgressSource.MDBLIST))
         assertEquals(WatchProgressSource.MDBLIST, WatchProgressRepository.activeSourceState.value)
+        settle()
 
         val warm = "tt-warm-$nonce"
         val dropped = "tt-dropped-$nonce"
-        val control = "tt-control-$nonce"
         // Warm-up while Open: proves the inactive collector is subscribed and delivering, and lets the
         // connectedProviderIds collector's own followedShows publish (from the registration) settle.
         TraktProgressRepository.seedRemoteForTest(listOf(series(warm)))
@@ -255,15 +261,18 @@ class ProviderChangedRefusalCharacterisationTest {
         TraktProgressRepository.seedRemoteForTest(listOf(series(dropped)))
         val line = awaitLog("[WatchState] section followedShows:")
         assertTrue("PhaseRejected" in line, "the collector's followedShows section was rejected: $line")
+        val owed = awaitLog("[WatchState] owed FollowedShows")
+        assertTrue("PhaseRejected" in owed, "the refusal was recorded as a debt: $owed")
         assertFalse(dropped in followed(), "followedShows was not recomputed while the phase was closed")
+        assertTrue(history.none { dropped in it }, "no followedShows value carried the refused entry while closed: $history")
+        val providerVersion = TraktProgressRepository.uiState.value.version
 
         reopen()
-        assertFalse(dropped in followed(), "reopening publishes nothing by itself")
-        assertTrue(history.none { dropped in it }, "no followedShows value ever carried the dropped entry: $history")
-
-        TraktProgressRepository.seedRemoteForTest(listOf(series(dropped), series(control)))
-        val ids = within { WatchProgressRepository.followedShows.first { list -> list.any { it.parentMetaId == control } } }
+        val drained = awaitLog("[WatchState] owed drained FollowedShows by=")
+        assertTrue(drained.endsWith("by=OpenReturned"), "the return to Open drained it: $drained")
+        val ids = within { WatchProgressRepository.followedShows.first { list -> list.any { it.parentMetaId == dropped } } }
             .mapTo(mutableSetOf()) { it.parentMetaId }
-        assertTrue(dropped in ids, "the dropped change is picked up by the next change: $ids")
+        assertTrue(dropped in ids, "followedShows is recomputed with the refused entry: $ids")
+        assertEquals(providerVersion, TraktProgressRepository.uiState.value.version, "no further provider change was made")
     }
 }

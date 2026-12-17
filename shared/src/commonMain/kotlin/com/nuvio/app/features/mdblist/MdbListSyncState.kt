@@ -1,5 +1,7 @@
 package com.nuvio.app.features.mdblist
 
+import com.nuvio.app.features.watchstate.rules.VersionedRows
+
 enum class MdbListSyncError { UNAVAILABLE, INVALID_RESPONSE, RATE_LIMIT, AUTHORIZATION_REVOKED }
 
 internal data class MdbListProgressState(
@@ -13,10 +15,14 @@ data class MdbListSyncState(
     val isLoading: Boolean = false,
     val error: MdbListSyncError? = null,
     val retryAtEpochMs: Long? = null,
-    val attemptedAtEpochMs: Long? = null
-) {
+    val attemptedAtEpochMs: Long? = null,
+    /** O1s K2: advanced by every write ([versionedRows]), never reset. */
+    override val version: Long = 0L,
+) : VersionedRows<MdbListSyncState> {
     val hasLoaded: Boolean
         get() = snapshot?.isInitialized == true
+
+    override fun withVersion(version: Long) = copy(version = version)
 }
 
 fun Throwable.toMdbListSyncError(): MdbListSyncError = when {

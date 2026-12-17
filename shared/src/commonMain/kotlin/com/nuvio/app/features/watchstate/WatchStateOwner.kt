@@ -22,6 +22,7 @@ import com.nuvio.app.features.watchstate.rules.AdmissionChange
 import com.nuvio.app.features.watchstate.rules.AdmissionReason
 import com.nuvio.app.features.watchstate.rules.AdmissionVerdict
 import com.nuvio.app.features.watchstate.rules.AdmissionView
+import com.nuvio.app.features.watchstate.rules.DrainTrigger
 import com.nuvio.app.features.watchstate.rules.ApplyContext
 import com.nuvio.app.features.watchstate.rules.FileFound
 import com.nuvio.app.features.watchstate.rules.HoldExit
@@ -32,7 +33,10 @@ import com.nuvio.app.features.watchstate.rules.ListChangeDecision
 import com.nuvio.app.features.watchstate.rules.LoadDecision
 import com.nuvio.app.features.watchstate.rules.LoadOutcome
 import com.nuvio.app.features.watchstate.rules.LoadReservation
+import com.nuvio.app.features.watchstate.rules.OwedEvent
+import com.nuvio.app.features.watchstate.rules.OwedPublications
 import com.nuvio.app.features.watchstate.rules.OwnerAdmission
+import com.nuvio.app.features.watchstate.rules.Publication
 import com.nuvio.app.features.watchstate.rules.PullApplyDecision
 import com.nuvio.app.features.watchstate.rules.PullApplyOutcome
 import com.nuvio.app.features.watchstate.rules.PullApplyView
@@ -49,7 +53,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.concurrent.Volatile
 import kotlin.time.Clock
@@ -116,6 +122,11 @@ object WatchStateOwner {
     private var owedPullRunner: (suspend (Long) -> Unit)? = null
     private val owedPullLock = SynchronizedObject()
     private var owedPullJob: Pair<Long, Job>? = null
+
+    // ---- O1s K1: refused publications, read and written only under the commit lock.
+    private var owed: Set<Publication> = emptySet()
+    private val publishers = mutableMapOf<Publication, () -> Unit>()
+    private var draining = false
     private var driverJob: Job? = null
 
     /** Tests: runs inside the load step between the read and the install section (T16, T26). */
@@ -133,7 +144,16 @@ object WatchStateOwner {
         IdentityLocks.withCommit { _view.value = WatchView.empty(load.seq, baseMode = false) }
         driverJob?.cancel()
         driverJob = scope.launch {
-            IdentityGate.state.collect { state -> if (state.phase is IdentityPhase.Open) runOwedPullIfNeeded() }
+            launch {
+                ProfileRepository.state.map { it.activeRowRevision }.distinctUntilChanged()
+                    .collect { drainOwed(DrainTrigger.ActiveRowChanged) }
+            }
+            IdentityGate.state.collect { state ->
+                if (state.phase is IdentityPhase.Open) {
+                    runOwedPullIfNeeded()
+                    drainOwed(DrainTrigger.OpenReturned)
+                }
+            }
         }
     }
 
@@ -155,7 +175,7 @@ object WatchStateOwner {
         return when (result) {
             is CommitResult.Committed -> result.value
             is CommitResult.Rejected -> SectionResult.PhaseRejected(result.reason)
-        }.also { if (it !is SectionResult.Done) log.i { "[WatchState] section $site: $it" } }
+        }.also { if (it !is SectionResult.Done) log.i { "[WatchState] section $site: $it" } else drainOwed(DrainTrigger.SectionAdmitted) }
     }
 
     /**
@@ -166,7 +186,48 @@ object WatchStateOwner {
         site: String,
         kind: CommitKind = CommitKind.LocalWrite,
         block: (OwnerTxn) -> T,
-    ): SectionResult<T> {
+    ): SectionResult<T> = currentSection(site, kind, block).also {
+        if (it is SectionResult.Done && IdentityGate.barrierMode) drainOwed(DrainTrigger.SectionAdmitted)
+    }
+
+    /**
+     * O1s K1: a collector's [publication] in a `sectionCurrent`; refused, it is owed, in the same
+     * commit lock hold as the decision, and drained by the trigger its outcome meets.
+     */
+    fun sectionCurrentOrOwe(site: String, publication: Publication, publish: () -> Unit): SectionResult<Unit> {
+        val result = IdentityLocks.withCommit {
+            publishers[publication] = publish
+            currentSection(site, CommitKind.LocalWrite) { publish() }.also { recordLocked(publication, it) }
+        }
+        if (result is SectionResult.Done) drainOwed(DrainTrigger.SectionAdmitted)
+        return result
+    }
+
+    private fun recordLocked(publication: Publication, result: SectionResult<*>) {
+        val event = if (result is SectionResult.Done) OwedEvent.Done(publication) else OwedEvent.Refused(publication)
+        if (event is OwedEvent.Refused && publication !in owed) {
+            log.i { "[WatchState] owed $publication reason=$result triggers=${OwedPublications.trigger(result)}" }
+        }
+        owed = OwedPublications.next(owed, event).next
+    }
+
+    /** K1's drain, in its own commit lock hold: each owed publication through the same admission. */
+    private fun drainOwed(trigger: DrainTrigger) = IdentityLocks.withCommit {
+        if (draining || owed.isEmpty()) return@withCommit
+        draining = true
+        try {
+            for (publication in OwedPublications.next(owed, OwedEvent.Trigger(trigger)).drain) {
+                val publish = publishers[publication] ?: continue
+                val result = currentSection("owed$publication", CommitKind.LocalWrite) { publish() }
+                recordLocked(publication, result)
+                if (result is SectionResult.Done) log.i { "[WatchState] owed drained $publication by=$trigger" }
+            }
+        } finally {
+            draining = false
+        }
+    }
+
+    private fun <T> currentSection(site: String, kind: CommitKind, block: (OwnerTxn) -> T): SectionResult<T> {
         if (!IdentityGate.barrierMode) return baseSection(block)
         val result = IdentityGate.ownerSection(kind, site) { token ->
             val binding = (load as? LoadState.Loaded)?.let { Binding.Profile(it.ref) } ?: Binding.Load(load.seq)
@@ -494,6 +555,7 @@ object WatchStateOwner {
                 _view.value = WatchView(ref, reservation.seq, progress, baseMode = false)
                 _installedSeq.value = reservation.seq
                 log.i { "[WatchState] installed $ref seq=${reservation.seq}" }
+                IdentityLocks.afterCommitUnlock { drainOwed(DrainTrigger.Installed) }
             }
             is ReservationOutcome.Abandon -> {
                 log.i { "[WatchState] load abandoned (${outcome.reason}) for $ref" }
@@ -658,6 +720,9 @@ object WatchStateOwner {
             reloadRequestedFor = null
             _view.value = WatchView.empty(0, baseMode = true)
             _installedSeq.value = 0
+            owed = emptySet()
+            publishers.clear()
+            draining = false
         }
         progressStore = null
         owedPullRunner = null
