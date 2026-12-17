@@ -23,7 +23,7 @@ final class LibraryProviderRowsFrameTests: XCTestCase {
 
     private static func state(active: NuvioProfile) -> ProfileState {
         ProfileState(profiles: [a, b], activeProfile: active, isLoaded: true, hasEverSelectedProfile: true,
-                     rememberLastProfileEnabled: false, listToken: token)
+                     rememberLastProfileEnabled: false, listToken: token, activeRowRevision: 0)
     }
 
     private static func ref(of profile: NuvioProfile) -> ProfileRef {

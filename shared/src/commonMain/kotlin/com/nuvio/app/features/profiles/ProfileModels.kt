@@ -52,6 +52,8 @@ data class ProfileState(
      * its SelectRequest, so a row of A's list can never be admitted under B. Null: not stamped.
      */
     val listToken: com.nuvio.app.core.identity.AccountToken? = null,
+    /** O1s R3-1: moves on with every change of the active row; written only by [ActiveRowRevision]. */
+    val activeRowRevision: Long = 0L,
 ) {
     /**
      * Fork (W2 review r6 #1/#4): the displayed snapshot's rows, each bound to this list's token.

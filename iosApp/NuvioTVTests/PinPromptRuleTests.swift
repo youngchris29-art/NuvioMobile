@@ -15,7 +15,7 @@ private enum PinFixture {
 
     static func rows(_ profiles: [NuvioProfile], _ token: AccountToken?) -> [DisplayedProfile] {
         ProfileState(profiles: profiles, activeProfile: nil, isLoaded: true, hasEverSelectedProfile: false,
-                     rememberLastProfileEnabled: false, listToken: token).displayed
+                     rememberLastProfileEnabled: false, listToken: token, activeRowRevision: 0).displayed
     }
 
     /// A's list: slot 1 open, slot 2 locked, slot 3 locked.
@@ -349,10 +349,10 @@ final class PinPromptRuleTests: XCTestCase {
     func testListStateFromASnapshot() {
         XCTAssertEqual(Rule.listState(nil), .notLoaded)
         let unloaded = ProfileState(profiles: [], activeProfile: nil, isLoaded: false, hasEverSelectedProfile: false,
-                                    rememberLastProfileEnabled: false, listToken: F.tokenA)
+                                    rememberLastProfileEnabled: false, listToken: F.tokenA, activeRowRevision: 0)
         XCTAssertEqual(Rule.listState(unloaded), .notLoaded)
         let empty = ProfileState(profiles: [], activeProfile: nil, isLoaded: true, hasEverSelectedProfile: false,
-                                 rememberLastProfileEnabled: false, listToken: F.tokenA)
+                                 rememberLastProfileEnabled: false, listToken: F.tokenA, activeRowRevision: 0)
         XCTAssertEqual(Rule.listState(empty), .loaded(token: F.tokenA, rows: []), "an empty loaded list stays loaded")
     }
 

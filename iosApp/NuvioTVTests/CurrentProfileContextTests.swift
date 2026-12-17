@@ -17,7 +17,7 @@ final class CurrentProfileContextTests: XCTestCase {
     /// A list of `rows`, the one at `active` selected.
     private static func state(active: NuvioProfile, rows: [NuvioProfile]) -> ProfileState {
         ProfileState(profiles: rows, activeProfile: active, isLoaded: true, hasEverSelectedProfile: true,
-                     rememberLastProfileEnabled: false, listToken: token)
+                     rememberLastProfileEnabled: false, listToken: token, activeRowRevision: 0)
     }
 
     /// The row tag is the owning profile's id, carried in the entry title.

@@ -25,7 +25,7 @@ final class LibraryProfileFrameTests: XCTestCase {
 
     private static func state(active: NuvioProfile) -> ProfileState {
         ProfileState(profiles: [a, b], activeProfile: active, isLoaded: true, hasEverSelectedProfile: true,
-                     rememberLastProfileEnabled: false, listToken: token)
+                     rememberLastProfileEnabled: false, listToken: token, activeRowRevision: 0)
     }
 
     /// A row for `parentMetaId` at `positionMs` of a one-hour title.

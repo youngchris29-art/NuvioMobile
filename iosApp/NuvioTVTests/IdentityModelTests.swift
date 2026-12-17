@@ -484,7 +484,7 @@ final class EditorAuthorisationRuleTests: XCTestCase {
 
     private func rows(_ profiles: [NuvioProfile], _ token: AccountToken) -> [DisplayedProfile] {
         ProfileState(profiles: profiles, activeProfile: nil, isLoaded: true, hasEverSelectedProfile: false,
-                     rememberLastProfileEnabled: false, listToken: token).displayed
+                     rememberLastProfileEnabled: false, listToken: token, activeRowRevision: 0).displayed
     }
 
     private typealias Rule = EditorAuthorisationRule
