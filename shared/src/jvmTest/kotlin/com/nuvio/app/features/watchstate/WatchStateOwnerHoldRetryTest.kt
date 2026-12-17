@@ -239,4 +239,43 @@ class WatchStateOwnerHoldRetryTest {
         assertLeftLive("f episode 2 retry", retries = 1)
         assertEquals(2, h.reloads.size, "[Codex r8 P2 f] episode 2 is exhausted after its one retry")
     }
+
+    @Test
+    fun g_aRetryGetsPastTheDedupOfTheReloadThatLedToTheHold() {
+        h.start()
+        val refA = h.load()
+        store.seedFile(1, refA, listOf("a-1"))
+        // The list hook replaces the slot: markReplaced holds (List) and requests the reload for (slot, srv-b).
+        h.relist(1, "srv-b")
+        IdentityLocks.withCommit { WatchStateOwner.onListPublishedLocked() }
+        assertEquals(1, h.reloads.size, "[Codex r8 P2 g] markReplaced requested the reload that leads to the hold")
+        assertEquals("srv-b", h.reloads.single().row?.id, "[Codex r8 P2 g] for the new row")
+
+        store.quarantineFails = true
+        h.loadInApply(1) // that reload's load: the copy fails
+        assertLeftLive("g hold", retries = 0)
+        assertEquals(2, h.reloads.size, "[Codex r8 P2 g] the retry is a second request, not deduped against the reload that led to the hold")
+        assertEquals("srv-b", h.reloads.last().row?.id, "[Codex r8 P2 g] for the same row")
+        assertEquals(SelectOrigin.IncarnationChanged, h.reloads.last().origin, "[Codex r8 P2 g] an ordinary select")
+    }
+
+    @Test
+    fun h_anExhaustedHoldLeavesThroughTheSameRowsListExit() {
+        startWithStaleFile()
+        store.quarantineFails = true
+        h.loadInApply(1)
+        assertLeftLive("h first hold", retries = 0)
+        assertEquals(1, h.reloads.size, "[Codex r8 P2 h] one retry request")
+
+        h.loadInApply(1) // the retry, same row srv-b, the copy still fails
+        assertLeftLive("h exhausted", retries = 1)
+        assertEquals(1, h.reloads.size, "[Codex r8 P2 h] exhausted: no new request")
+
+        // The same list again: ListChange.None on a Held whose row has an id ("held slot gained an id").
+        IdentityLocks.withCommit { WatchStateOwner.onListPublishedLocked() }
+        assertEquals(2, h.reloads.size, "[Codex r8 P2 h] exactly one new request from the list exit; exhaustion cleared the dedup for the unchanged row")
+        assertEquals("srv-b", h.reloads.last().row?.id, "[Codex r8 P2 h] for the same row")
+        IdentityLocks.withCommit { WatchStateOwner.onListPublishedLocked() }
+        assertEquals(2, h.reloads.size, "[Codex r8 P2 h] a repeated publish of the same list is deduped again")
+    }
 }
