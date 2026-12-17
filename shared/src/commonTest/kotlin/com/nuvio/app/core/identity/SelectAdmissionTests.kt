@@ -66,6 +66,8 @@ class SelectAdmissionTest {
                     current != shown -> Admission.Reject(SelectRejection.AccountChanged)
                     isDelete && !deletingIsActive -> Admission.Reject(SelectRejection.SlotGone)
                     isDelete -> Admission.Admit(listed.map { it.profileIndex }.filter { it != 1 }.min())
+                    // delta-2 P3 1: an owner reload never undoes the user's later choice (activeSlot is 1 or 3 here, never 2).
+                    origin == SelectOrigin.IncarnationChanged -> Admission.Reject(SelectRejection.SlotGone)
                     !slotListed -> Admission.Reject(SelectRejection.SlotGone)
                     !rowSame -> Admission.Reject(SelectRejection.RowChanged)
                     else -> Admission.Admit(slot)
@@ -75,6 +77,51 @@ class SelectAdmissionTest {
         assertEquals(320, total)
         assertEquals(128, reachable)
         assertEquals(192, impossible)
+    }
+
+    private val rowOne = NuvioProfile(profileIndex = 1, name = "One")
+    private val rowTwo = NuvioProfile(profileIndex = 2, name = "Two")
+    private val bothRows = listOf(rowOne, rowTwo)
+
+    private fun decideSlotOne(origin: SelectOrigin, activeSlot: Int, current: AccountToken = shown, under: AccountToken = shown): Admission =
+        SelectAdmission.decide(SelectRequest(1, under, origin, rowOne), true, current, bothRows, null, activeSlot)
+
+    @Test
+    fun deltaTwoP3_1_anIncarnationChangedReloadOfAnotherSlotThanTheActiveOneIsRefused() {
+        assertEquals(
+            Admission.Reject(SelectRejection.SlotGone),
+            decideSlotOne(SelectOrigin.IncarnationChanged, activeSlot = 2),
+            "[delta-2 P3 1] IncarnationChanged for slot 1 while slot 2 is active",
+        )
+    }
+
+    @Test
+    fun deltaTwoP3_1_anIncarnationChangedReloadOfTheStillActiveSlotIsAdmitted() {
+        assertEquals(
+            Admission.Admit(1),
+            decideSlotOne(SelectOrigin.IncarnationChanged, activeSlot = 1),
+            "[delta-2 P3 1] IncarnationChanged for the slot that is still active",
+        )
+    }
+
+    @Test
+    fun deltaTwoP3_1_theOtherOriginsAreStillAdmittedForANonActiveSlot() {
+        for (origin in listOf(SelectOrigin.PickerTap, SelectOrigin.AutoEnter, SelectOrigin.Restore)) {
+            assertEquals(
+                Admission.Admit(1),
+                decideSlotOne(origin, activeSlot = 2),
+                "[delta-2 P3 1] $origin for slot 1 while slot 2 is active (the new row is IncarnationChanged-only)",
+            )
+        }
+    }
+
+    @Test
+    fun deltaTwoP3_1_accountChangedStillWinsOverTheNewRow() {
+        assertEquals(
+            Admission.Reject(SelectRejection.AccountChanged),
+            decideSlotOne(SelectOrigin.IncarnationChanged, activeSlot = 2, current = AccountToken(accountA, 6)),
+            "[delta-2 P3 1] a stale token with another active slot is AccountChanged, not SlotGone",
+        )
     }
 
     @Test

@@ -125,7 +125,8 @@ class WatchStateOwnerHoldRetryTest {
         assertLeftLive("b2 exhausted", retries = 1)
         assertEquals(1, h.reloads.size, "[Codex r8 P2 b2] no request while exhausted")
 
-        // Exhaustion clears the dedup, so the slot's row gaining a new id asks again through the list path.
+        // A new row id is a new dedup key, so this exit would ask again even without the Exhausted branch's
+        // dedup clear; h covers that clear on the same row.
         h.relist(1, "srv-c")
         IdentityLocks.withCommit { WatchStateOwner.onListPublishedLocked() }
         assertEquals(2, h.reloads.size, "[Codex r8 P2 b2] the held slot's list exit still requests its reload")

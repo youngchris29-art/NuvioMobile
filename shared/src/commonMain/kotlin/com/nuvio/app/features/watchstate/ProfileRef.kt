@@ -64,9 +64,9 @@ sealed interface LoadState {
     data class Unloaded(override val seq: Long) : LoadState
 
     /**
-     * Writes refused (A1), for one of two reasons (2.10). A signed-in row with no server id (the load
-     * step): nothing loaded or shown. A profile replaced while loaded (the list hook): the old memory
-     * and view stay under the old ref until the reload, and screens hide them (2.15, I2).
+     * Writes refused (A1) (2.10). A signed-in row with no server id, R-REC, or a quarantine that left the
+     * live file (the load step): nothing loaded or shown. A profile replaced while loaded (the list hook):
+     * the old memory and view stay under the old ref until the reload, and screens hide them (2.15, I2).
      * Spec r8: [cause] is set where the Held is installed; [retries] counts this episode's
      * quarantine retries (HoldExit), so any other install ends the episode.
      */

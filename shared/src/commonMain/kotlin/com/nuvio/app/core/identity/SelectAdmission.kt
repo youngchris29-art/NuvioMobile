@@ -70,6 +70,8 @@ object SelectAdmission {
         return when {
             !gated -> Admission.Reject(SelectRejection.Phase)
             current == null || current != request.displayedUnder -> Admission.Reject(SelectRejection.AccountChanged)
+            // An owner reload never undoes the user's later profile choice (O1a delta-2 P3 1).
+            request.origin == SelectOrigin.IncarnationChanged && activeSlot != request.slot -> Admission.Reject(SelectRejection.SlotGone)
             request.origin == SelectOrigin.DeleteFallback ->
                 if (deleting == null || activeSlot != deleting) {
                     Admission.Reject(SelectRejection.SlotGone) // the user moved on while the delete waited

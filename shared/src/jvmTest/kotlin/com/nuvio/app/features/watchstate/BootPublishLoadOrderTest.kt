@@ -14,6 +14,9 @@ import com.nuvio.app.core.identity.DrainedOp
 import com.nuvio.app.core.identity.DrainedStage
 import com.nuvio.app.core.identity.FanOutFailed
 import com.nuvio.app.core.identity.IdentityAccountHooks
+import com.nuvio.app.core.identity.IdentityBarrier
+import com.nuvio.app.core.identity.IdentityPhase
+import com.nuvio.app.core.identity.IdentityProfileOps
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityImmediate
 import com.nuvio.app.core.identity.IdentityLocks
@@ -41,6 +44,16 @@ import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
 import com.nuvio.app.testing.PersistedSignInKeys
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import com.nuvio.app.core.identity.TransitionResult
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -841,6 +854,245 @@ class BootPublishLoadOrderTest {
         val requestsAtEnd = synchronized(traceLock) { requests.size }
         if (requestsAtEnd != 1) problems += "$tag expected no second reload request, got $requestsAtEnd in total"
         assertTrue(problems.isEmpty(), report(problems))
+    }
+
+    /**
+     * Codex r8 P2, real seam (a): the default launchReload (a new coroutine calling IdentityBarrier.selectProfile,
+     * NOT replaced) with the real barrier, a real select and a real window. The left-live hold is installed inside
+     * the publish window; the retry select waits for the window to close (begin() waits on `state.first { free }`,
+     * IdentityBarrier.kt begin) and then runs. Event-driven: no sleep, no time advance; the 2 s drain deadline is
+     * never reached because the window closes at once (virtual time is not available, see the report).
+     */
+    @Test
+    fun codexR8P2RealSeam_a_aLeftLiveHoldInsideAWindowRetriesAfterTheCloseWithinTheDeadline() {
+        val tag = "[Codex r8 P2 real seam a]"
+        val problems = mutableListOf<String>()
+        WatchStateOwner.resetForTest()
+        val realLaunchReload = WatchStateOwner.launchReload // the production default, captured before prepareLaunch replaces it
+        seedStampedFor(guest, "tt-g1", "tt-g2")
+        prepareLaunch(signedIn)
+        WatchStateOwner.launchReload = realLaunchReload
+
+        val order = mutableListOf<String>()
+        val retryLoadFinished = CompletableDeferred<Unit>()
+        var closeBegun = false
+        var retryLoads = 0
+        // The hook's own load (inside the window) is recorded; the retry's load goes through the real select's fan-out.
+        IdentityAccountHooks.fanOut = { _ ->
+            synchronized(traceLock) { order += "hook-load window=${IdentityRuntime.snapshot().window != null}" }
+            WatchStateOwner.load()
+            emptyList()
+        }
+        IdentityBarrier.profileOps = object : IdentityProfileOps {
+            override fun listedRows() = profiles.profiles
+            override fun writeSelection(slot: Int) {}
+            override fun fanOut(slot: Int) {
+                synchronized(traceLock) {
+                    retryLoads++
+                    order += "retry-load-start closeBegun=$closeBegun window=${IdentityRuntime.snapshot().window != null}"
+                }
+                try {
+                    WatchStateOwner.load()
+                } finally {
+                    retryLoadFinished.complete(Unit)
+                }
+            }
+            override fun applyActiveRemoved() {}
+            override fun isListed(slot: Int) = true
+        }
+        var landed = false
+        WatchProgressQuarantine.faultForTest = { step ->
+            if (step == "beforeRemove" && !landed) {
+                landed = true
+                OwnerFixture.writeFile(slot, listOf(sweepEntry("tt-g1"), sweepEntry("tt-g2"), sweepEntry("tt-g3-late")), stampFor(guest))
+            }
+            false
+        }
+
+        // The window opens and the hook's load holds inside it.
+        IdentityImmediate.publishAuth(AuthState.Authenticated(signedIn.userId, null, false)) {}
+        assertTrue(landed, "$tag fixture: the beforeRemove seam never ran, so the load did not quarantine")
+        val held = WatchStateOwner.loadStateForTest()
+        if (held !is LoadState.Held || held.cause != HoldCause.QuarantineLeftLive || held.retries != 0) {
+            problems += "$tag inside the window the owner is $held, expected Held(QuarantineLeftLive, retries=0)"
+        }
+        if (IdentityRuntime.snapshot().window == null) problems += "$tag fixture: the window is not open after the publish"
+        val requestLines = synchronized(traceLock) { trace.count { it.contains("reload requested") } }
+        if (requestLines != 1) problems += "$tag expected exactly one reload request, got $requestLines"
+        if (synchronized(traceLock) { retryLoads } != 0) problems += "$tag the retry load ran while the window was open"
+        assertTrue(problems.isEmpty(), report(problems))
+
+        // Close the window; only now may the retry select begin.
+        synchronized(traceLock) { closeBegun = true; order += "window-close-begin" }
+        IdentityImmediate.chainEnded()
+        synchronized(traceLock) { order += "window-close-returned" }
+
+        val finished = runBlocking {
+            withTimeoutOrNull(PersistWatcher.AWAIT_MS) {
+                retryLoadFinished.await()
+                IdentityRuntime.state.first { it.phase == IdentityPhase.Open }
+                true
+            }
+        }
+        if (finished == null) problems += "$tag the retry select never ran its load after the window closed"
+        val orderSnapshot = synchronized(traceLock) { order.toList() }
+        val closeAt = orderSnapshot.indexOf("window-close-begin")
+        val retryAt = orderSnapshot.indexOfFirst { it.startsWith("retry-load-start") }
+        if (retryAt < 0 || closeAt < 0 || retryAt < closeAt) problems += "$tag the retry load did not start after the window close began: $orderSnapshot"
+        if (orderSnapshot.any { it.startsWith("retry-load-start") && !it.endsWith("window=false") }) {
+            problems += "$tag the retry load started with a window open: $orderSnapshot"
+        }
+        if (synchronized(traceLock) { retryLoads } != 1) problems += "$tag expected exactly one retry load, got $retryLoads: $orderSnapshot"
+        val state = WatchStateOwner.loadStateForTest()
+        if (state !is LoadState.Loaded || state.ref.account != signedIn.published) {
+            problems += "$tag after the retry the owner is $state, expected Loaded under the published account"
+        }
+        assertTrue(problems.isEmpty(), report(problems))
+
+        writeThroughRepository("$tag first save after the retry", "tt-after-retry", firstSaveAdmitted = true)?.let { problems += it }
+        val owner = readStoredFile(slot)?.owner
+        if (owner?.account != signedIn.published.storageKey()) {
+            problems += "$tag the live file's owner is ${stampKind(owner)}, expected the published account"
+        }
+        assertTrue(problems.isEmpty(), report(problems))
+    }
+
+    /**
+     * Delta-2 P3 1, barrier level: the owner's queued retry (origin IncarnationChanged, slot 1) must not undo
+     * the user's later choice of slot 2. Order, all event-driven:
+     *  1. a clean boot publish loads slot 1.
+     *  2. select 1 (PickerTap) runs; INSIDE its fan-out, before its load, select 2 is enqueued with an
+     *     UNDISPATCHED launch (the enqueue is synchronous in IdentityBarrier.run), so it is in the lane
+     *     before anything the load can request.
+     *  3. slot 1's load quarantines, the late write lands, Held(QuarantineLeftLive, 0) is installed, and the
+     *     retry is launched after that commit section releases: it is enqueued behind select 2 by construction.
+     *  4. select 2 applies (active slot 2); the retry is then rejected SlotGone (awaited through the barrier's own
+     *     "[Identity] IncarnationChanged of slot 1: SlotGone, nothing applied" log line).
+     *  5. an ordinary PickerTap select of slot 1 is admitted and loads.
+     */
+    @Test
+    fun codexR8P2RealSeam_c_aQueuedRetryDoesNotUndoALaterProfileChoice() {
+        val tag = "[delta-2 P3 1 barrier]"
+        val problems = mutableListOf<String>()
+        WatchStateOwner.resetForTest()
+        val realLaunchReload = WatchStateOwner.launchReload
+        prepareLaunch(signedIn)
+        WatchStateOwner.launchReload = realLaunchReload
+
+        val rowOne = NuvioProfile(id = signedIn.rowId, profileIndex = 1, name = "P1")
+        val rowTwo = NuvioProfile(id = "srv-boot-2", profileIndex = 2, name = "P2")
+        profiles = ProfileState(
+            profiles = listOf(rowOne, rowTwo),
+            activeProfile = rowOne,
+            isLoaded = true,
+            hasEverSelectedProfile = true,
+            listToken = AccountToken(signedIn.published, 1),
+        )
+        val activeSlotRef = java.util.concurrent.atomic.AtomicInteger(1)
+        IdentityRuntime.activeSlot = { activeSlotRef.get() }
+        IdentityAccountHooks.activeSlot = { activeSlotRef.get() }
+
+        val calls = mutableListOf<String>()
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val select2Result = CompletableDeferred<TransitionResult>()
+        val retryRejected = CompletableDeferred<Unit>()
+        var heldInsideFanOut1: LoadState? = null
+        var armed = false
+        var landed = false
+        val rejectionWriter = object : LogWriter() {
+            override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
+                if (message.startsWith("[Identity] IncarnationChanged of slot 1: SlotGone")) retryRejected.complete(Unit)
+            }
+        }
+        Logger.addLogWriter(rejectionWriter)
+        try {
+            IdentityBarrier.profileOps = object : IdentityProfileOps {
+                override fun listedRows() = profiles.profiles
+                override fun writeSelection(slot: Int) {
+                    synchronized(traceLock) { calls += "write $slot" }
+                    activeSlotRef.set(slot)
+                }
+                override fun fanOut(slot: Int) {
+                    synchronized(traceLock) { calls += "fanOut $slot" }
+                    if (slot == 1 && armed) {
+                        // Enqueue select 2 now, before the load can request the retry. UNDISPATCHED: the lane enqueue
+                        // (IdentityBarrier.run -> enqueue) happens synchronously on this thread, then the coroutine
+                        // suspends on its result.
+                        testScope.launch(start = CoroutineStart.UNDISPATCHED) { select2Result.complete(IdentityBarrier.selectProfile(2)) }
+                    }
+                    WatchStateOwner.load()
+                    if (slot == 1 && armed) heldInsideFanOut1 = WatchStateOwner.loadStateForTest()
+                }
+                override fun applyActiveRemoved() {}
+                override fun isListed(slot: Int) = true
+            }
+            WatchProgressQuarantine.faultForTest = { step ->
+                if (step == "beforeRemove" && armed && !landed) {
+                    landed = true
+                    OwnerFixture.writeFile(1, listOf(sweepEntry("tt-g1"), sweepEntry("tt-g3-late")), stampFor(guest))
+                }
+                false
+            }
+
+            // 1. Clean boot.
+            IdentityImmediate.publishAuth(AuthState.Authenticated(signedIn.userId, null, false)) {}
+            IdentityImmediate.chainEnded()
+            val boot = WatchStateOwner.loadStateForTest()
+            if (boot !is LoadState.Loaded || boot.ref.slot != 1) problems += "$tag fixture: after the boot publish the owner is $boot, expected Loaded slot 1"
+            assertTrue(problems.isEmpty(), report(problems))
+
+            // 2 to 4. A foreign-stamped file appears; select 1 quarantines and holds; select 2 is queued before the retry.
+            OwnerFixture.writeFile(1, listOf(sweepEntry("tt-g1")), stampFor(guest))
+            armed = true
+            val select1 = testScope.async { IdentityBarrier.selectProfile(1) }
+            val settled = runBlocking {
+                withTimeoutOrNull(PersistWatcher.AWAIT_MS) {
+                    val r1 = select1.await()
+                    val r2 = select2Result.await()
+                    retryRejected.await()
+                    IdentityRuntime.state.first { it.phase == IdentityPhase.Open }
+                    r1 to r2
+                }
+            }
+            if (settled == null) {
+                problems += "$tag the barrier never settled: select 2 result ${select2Result.isCompleted}, retry rejected ${retryRejected.isCompleted}"
+            } else {
+                if (settled.first !is TransitionResult.Done) problems += "$tag select of slot 1 ended ${settled.first}, expected Done"
+                if (settled.second !is TransitionResult.Done) problems += "$tag select of slot 2 ended ${settled.second}, expected Done"
+            }
+            if (!landed) problems += "$tag fixture: the beforeRemove seam never ran during select 1's load"
+            val held = heldInsideFanOut1
+            if (held !is LoadState.Held || held.cause != HoldCause.QuarantineLeftLive || held.retries != 0) {
+                problems += "$tag after select 1's load the owner was $held, expected Held(QuarantineLeftLive, 0)"
+            }
+            val requestLines = synchronized(traceLock) { trace.count { it.contains("reload requested") } }
+            if (requestLines != 1) problems += "$tag expected exactly one reload request, got $requestLines"
+            val callsAfter = synchronized(traceLock) { calls.toList() }
+            if (callsAfter != listOf("write 1", "fanOut 1", "write 2", "fanOut 2")) {
+                problems += "$tag the retry must cause no write and no load; calls were $callsAfter, expected [write 1, fanOut 1, write 2, fanOut 2]"
+            }
+            if (activeSlotRef.get() != 2) problems += "$tag the active slot is ${activeSlotRef.get()}, expected 2"
+            val after2 = WatchStateOwner.loadStateForTest()
+            if (after2 !is LoadState.Loaded || after2.ref.slot != 2) problems += "$tag after select 2 the owner is $after2, expected Loaded slot 2"
+            assertTrue(problems.isEmpty(), report(problems))
+
+            // 5. An ordinary select of slot 1 afterwards is admitted and loads.
+            armed = false // the fan-out hook must not queue select 2 again during this select
+            val ordinary = runBlocking { withTimeoutOrNull(PersistWatcher.AWAIT_MS) { IdentityBarrier.selectProfile(1) } }
+            if (ordinary !is TransitionResult.Done) problems += "$tag the ordinary PickerTap select of slot 1 ended $ordinary, expected Done"
+            val finalState = WatchStateOwner.loadStateForTest()
+            if (finalState !is LoadState.Loaded || finalState.ref.slot != 1 || finalState.ref.account != signedIn.published) {
+                problems += "$tag after the ordinary select the owner is $finalState, expected Loaded slot 1 under the published account"
+            }
+            if (activeSlotRef.get() != 1) problems += "$tag the active slot is ${activeSlotRef.get()} after the ordinary select, expected 1"
+            assertTrue(problems.isEmpty(), report(problems))
+            writeThroughRepository("$tag first save after the ordinary select", "tt-after-ordinary", firstSaveAdmitted = true)?.let { problems += it }
+            assertTrue(problems.isEmpty(), report(problems))
+        } finally {
+            Logger.setLogWriters(Logger.config.logWriterList.filter { it !== rejectionWriter })
+            testScope.cancel()
+            WatchProgressStorage.removeKey(watchProgressPayloadKey(2))
+        }
     }
 
     // ---------------------------------------------------------------- T64: a failed publish, R-REC
