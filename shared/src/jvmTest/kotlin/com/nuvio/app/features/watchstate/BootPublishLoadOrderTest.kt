@@ -8,6 +8,8 @@ import com.nuvio.app.core.account.AccountDataCleanerProvider
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.core.identity.AccountToken
+import com.nuvio.app.core.identity.BarrierEvent
+import com.nuvio.app.core.identity.IdentityEffects
 import com.nuvio.app.core.identity.DrainedOp
 import com.nuvio.app.core.identity.DrainedStage
 import com.nuvio.app.core.identity.FanOutFailed
@@ -46,6 +48,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -76,9 +79,17 @@ class BootPublishLoadOrderTest {
 
     private val traceLock = SynchronizedObject()
     private val trace = mutableListOf<String>()
+
+    /** The [WatchState] lines logged at ERROR severity (T68 asserts the severity, not only the text). */
+    private val errorTrace = mutableListOf<String>()
     private val traceWriter = object : LogWriter() {
         override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
-            if (message.startsWith("[WatchState]")) synchronized(traceLock) { trace += message }
+            if (message.startsWith("[WatchState]")) {
+                synchronized(traceLock) {
+                    trace += message
+                    if (severity == Severity.Error) errorTrace += message
+                }
+            }
         }
     }
 
@@ -98,7 +109,7 @@ class BootPublishLoadOrderTest {
         clearStore()
         originalAdapter = WatchProgressRepository.syncAdapter
         WatchProgressRepository.syncAdapter = adapter
-        synchronized(traceLock) { trace.clear() }
+        synchronized(traceLock) { trace.clear(); errorTrace.clear() }
         Logger.addLogWriter(traceWriter)
         watcher.attach()
     }
@@ -375,37 +386,196 @@ class BootPublishLoadOrderTest {
     fun signedInAccountKeepsItsProgressAcrossThreeColdLaunches() = threeLaunches(signedIn, withRestoreSelect = false)
 
     /**
-     * Direct A -> B publish with no Unauthenticated snap and no wipe in between. Production cannot reach
-     * this order: a different session is published as Unauthenticated first when an account is shown
-     * (AuthSessionModel.kt:841, `if (shown != null && shown != snap.userId) publish(AuthState.Unauthenticated)`),
-     * and the accept then runs its wipe (AfterWipe.Accept, AuthSessionModel.kt:421-425) before
-     * `ownerConfirmed` publishes B (AuthSessionModel.kt:543). Kept as a harsher variant of the order test;
-     * [accountSwitchInProductionOrderLoadsUnderB] drives the real order.
+     * T67 (N2), the direct A then B order: A boots, then B is published with no Unauthenticated snap and
+     * no wipe in between, B's profile list is stamped for B, and B's stamped file sits at the shared slot.
+     * NOT A PRODUCTION PATH (spec r8 section 0b: a different session is published as Unauthenticated
+     * first and the accept runs its wipe before B is published); kept as N2's test. The work account is
+     * forced to A by a test hook that restarts the window's hook as A (`HookStarted(A)`), so the load
+     * runs under A over B's list. N2 refuses that at reserve, before any read: `Unloaded`, a
+     * `ListOfOtherAccount` line, B's file live and byte-identical, nothing quarantined. A normal cold
+     * launch as B then loads B's file (L2).
      */
     @Test
     fun accountSwitchAToBDoesNotQuarantineBsStampedFile() {
-        val problems = mutableListOf<String>()
         val a = Who("user-switch-a", isAnonymous = false, rowId = "srv-switch-a")
         val b = Who("user-switch-b", isAnonymous = false, rowId = "srv-switch-b")
         seedUnstamped()
         launch(a)
         println("BOOT-ORDER switch: A published, ${observe("A").describe()}")
 
-        // B's file, stamped for B, sits at the shared slot; the hook's list load shows B's row.
-        val rowB = NuvioProfile(id = b.rowId, profileIndex = slot, name = "P$slot")
-        val refB = checkNotNull(ProfileRef.of(b.published, rowB))
-        OwnerFixture.writeFile(slot, listOf(sweepEntry("tt-b1"), sweepEntry("tt-b2")), refB.toStoredStamp())
+        // B's file, stamped for B, sits at the shared slot; the hook's list load shows B's row, stamped for B.
+        seedStampedFor(b, "tt-b1", "tt-b2")
+        val before = WatchProgressStorage.loadKey(watchProgressPayloadKey(slot))
+        assertNotNull(before, "T67 fixture: B's stamped file was not seeded")
 
-        IdentityImmediate.onAccountPublished = IdentityAccountHooks::accountPublished
         IdentityAccountHooks.ensureLoaded = { profiles = profileStateFor(b) }
+        // Force the work account to A: HookStarted inside the open window overrides the hook's account.
+        IdentityImmediate.onAccountPublished = { account ->
+            IdentityEffects.run(IdentityRuntime.reduceStep(BarrierEvent.HookStarted(a.published)))
+            IdentityAccountHooks.accountPublished(account)
+        }
         IdentityImmediate.publishAuth(AuthState.Authenticated(b.userId, null, false)) {}
         IdentityImmediate.chainEnded()
 
-        val observed = observe("switch A->B")
+        val observed = observe("switch A->B, work account forced to A")
         println("BOOT-ORDER ${observed.describe()}")
-        check(problems, observed, setOf("tt-b1", "tt-b2"), b.published)
+        val problems = mutableListOf<String>()
+        if (WatchStateOwner.loadStateForTest() is LoadState.Loaded) {
+            problems += "[T67 N2] ${observed.describe()}: the owner is Loaded; a load under A over B's stamped list must be refused at reserve"
+        }
+        if (traceSnapshot().none { it.contains("ListOfOtherAccount") }) {
+            problems += "[T67 N2] no trace line contains ListOfOtherAccount"
+        }
+        if (WatchProgressStorage.loadKey(watchProgressPayloadKey(slot)) != before) {
+            problems += "[T67 N2] B's stamped file is gone or changed (not byte-identical)"
+        }
+        if (quarantinedKeys().isNotEmpty()) problems += "[T67 N2] B's file was quarantined (index has ${quarantinedKeys().size} entry)"
+        assertTrue(problems.isEmpty(), report(problems))
+
+        // L2: a normal cold launch as B (no forcing) loads B's file.
+        launch(b)
+        val relaunched = observe("normal cold launch as B")
+        println("BOOT-ORDER ${relaunched.describe()}")
+        val after = mutableListOf<String>()
+        check(after, relaunched, setOf("tt-b1", "tt-b2"), b.published, rule = "T67 L2")
+        assertTrue(after.isEmpty(), report(after))
+    }
+
+    /**
+     * T67 (N2), the Held symptom: an account's work context over a profile list stamped for a guest
+     * (the hook's `ensureLoaded` did not swap the list). The guest's stamped file must stay live and
+     * untouched; the load is refused at reserve as `ListOfOtherAccount` (`Unloaded`, not `Held`), with
+     * no quarantine.
+     */
+    @Test
+    fun anAccountWorkContextOnAListStampedForAGuestIsRefusedAtReserve() {
+        seedStampedFor(guest, "tt-g1", "tt-g2")
+        launch(guest)
+        val bootObserved = observe("guest booted")
+        println("BOOT-ORDER guest list: ${bootObserved.describe()}")
+        val before = WatchProgressStorage.loadKey(watchProgressPayloadKey(slot))
+        assertNotNull(before, "T67 fixture: the guest's stamped file is missing")
+
+        // The account publishes; ensureLoaded does not swap the list, so it stays the guest's, stamped for the guest.
+        IdentityAccountHooks.ensureLoaded = {}
+        IdentityImmediate.publishAuth(AuthState.Authenticated(signedIn.userId, null, false)) {}
+        IdentityImmediate.chainEnded()
+
+        val observed = observe("account work context on the guest's list")
+        println("BOOT-ORDER ${observed.describe()}")
+        val state = WatchStateOwner.loadStateForTest()
+        val problems = mutableListOf<String>()
+        if (state !is LoadState.Unloaded) {
+            problems += "[T67 N2] ${observed.describe()}: the owner is ${state::class.simpleName}, expected Unloaded (not Held, not Loaded)"
+        }
+        if (traceSnapshot().none { it.contains("ListOfOtherAccount") }) {
+            problems += "[T67 N2] no trace line contains ListOfOtherAccount"
+        }
+        if (WatchProgressStorage.loadKey(watchProgressPayloadKey(slot)) != before) {
+            problems += "[T67 N2] the guest's stamped file is gone or changed (not byte-identical)"
+        }
+        if (quarantinedKeys().isNotEmpty()) problems += "[T67 N2] the guest's file was quarantined"
         assertTrue(problems.isEmpty(), report(problems))
     }
+
+    /**
+     * T67, an UNSTAMPED profile list (`listToken` null) with a file stamped for the published account:
+     * N2 does not apply and the load goes through as on the tip (L2).
+     */
+    @Test
+    fun anUnstampedListWithAStampedFileOfThePublishedAccountLoads() {
+        val problems = mutableListOf<String>()
+        seedStampedFor(signedIn, "tt-a", "tt-b")
+        launch(signedIn, ensureLoaded = { profiles = profileStateFor(signedIn).copy(listToken = null) })
+        val observed = observe("unstamped list, stamped file of the account")
+        println("BOOT-ORDER ${observed.describe()}")
+        check(problems, observed, setOf("tt-a", "tt-b"), signedIn.published, rule = "T67 L2")
+        assertTrue(problems.isEmpty(), report(problems))
+    }
+
+    /**
+     * T67, an UNSTAMPED profile list with an UNSTAMPED file: the file is adopted under the ref the load
+     * built (L4). This is the AF adoption residual (spec 2.10 "Legacy adoption residual"; r8 section 1b):
+     * N2 cannot see a list that carries no stamp, so a wrong ref here would adopt a file that belongs to
+     * someone else. Documented and best-effort, NOT prevented; this test pins today's behaviour so a later
+     * change to it is a decision, not an accident.
+     */
+    @Test
+    fun anUnstampedListWithAnUnstampedFileAdoptsTheFileUnderThatRef() {
+        val problems = mutableListOf<String>()
+        seedUnstamped()
+        launch(signedIn, ensureLoaded = { profiles = profileStateFor(signedIn).copy(listToken = null) })
+        val observed = observe("unstamped list, unstamped file (AF residual)")
+        println("BOOT-ORDER ${observed.describe()}")
+        check(problems, observed, setOf("tt-a", "tt-b"), signedIn.published, rule = "T67 L4 (AF residual)")
+        assertTrue(problems.isEmpty(), report(problems))
+    }
+
+    // ------------------------------------------------------------------ T68: N1, a load under None
+
+    /** Boots the owner like [launch] but publishes nothing: the barrier stays at its boot state (latestAccount None). */
+    private fun prepareOwnerUnderNone() {
+        resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
+        WatchStateOwner.resetForTest()
+        WatchProgressRepository.ownedPersistQueue.resetForTest()
+        profiles = profileStateFor(signedIn)
+        WatchStateOwner.profileState = { profiles }
+        WatchStateOwner.launchReload = { reloadPending = true }
+        WatchStateOwner.install(WatchProgressRepository.ownedProgressStore) {}
+        WatchStateOwner.applyStartTargets = progressApplyStartTargets
+        IdentityGate.barrierMode = true
+    }
+
+    /** One N1 run: a window with no hook account and latestAccount None, then a load inside it. */
+    private fun runLoadUnderNone(strict: Boolean) {
+        val savedStrict = IdentityLocks.strictLockOrder
+        val problems = mutableListOf<String>()
+        try {
+            seedStampedFor(signedIn, "tt-a", "tt-b")
+            val before = WatchProgressStorage.loadKey(watchProgressPayloadKey(slot))
+            assertNotNull(before, "T68 fixture: the stamped file is missing")
+            prepareOwnerUnderNone()
+            IdentityLocks.strictLockOrder = strict
+            IdentityEffects.run(IdentityRuntime.reduceStep(BarrierEvent.WindowOpened(TransitionKind.AccountPublished)))
+            check(IdentityRuntime.snapshot().workAccount == AccountKey.None) { "T68 fixture: the work account is not None" }
+
+            if (strict) {
+                assertFailsWith<IllegalStateException>("T68 N1: strict lock order must throw on a load under None") {
+                    IdentityLocks.withApply { WatchStateOwner.load() }
+                }
+            } else {
+                IdentityLocks.withApply { WatchStateOwner.load() } // no throw
+            }
+
+            val label = "load under None, strict=$strict"
+            val observed = observe(label)
+            println("BOOT-ORDER ${observed.describe()}")
+            if (WatchStateOwner.loadStateForTest() !is LoadState.Unloaded) {
+                problems += "[T68 N1] ${observed.describe()}: the owner is not Unloaded"
+            }
+            if (WatchProgressStorage.loadKey(watchProgressPayloadKey(slot)) != before) {
+                problems += "[T68 N1] the stored file changed (adopted, rewritten or removed) by a load under None"
+            }
+            if (quarantinedKeys().isNotEmpty()) problems += "[T68 N1] a file was quarantined by a load under None"
+            val errors = synchronized(traceLock) { errorTrace.toList() }
+            if (errors.none { it.startsWith("[WatchState] load under no account refused (N1)") }) {
+                problems += "[T68 N1] no ERROR-severity line starting \"[WatchState] load under no account refused (N1)\"; errors seen: $errors"
+            }
+            assertTrue(problems.isEmpty(), report(problems))
+        } finally {
+            IdentityLocks.strictLockOrder = savedStrict
+            // The window the test opened stays open after a throw; put the identity singletons back before tearDown.
+            resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
+        }
+    }
+
+    /** T68 (N1), strict lock order: the refusal throws (IllegalStateException) after installing `Unloaded` and logging. */
+    @Test
+    fun aLoadUnderNoAccountIsRefusedAndThrowsInStrictMode() = runLoadUnderNone(strict = true)
+
+    /** T68 (N1), lenient (release) mode: the same refusal and outcomes, without the throw. */
+    @Test
+    fun aLoadUnderNoAccountIsRefusedWithoutThrowingOutsideStrictMode() = runLoadUnderNone(strict = false)
 
     /**
      * The sequence a signed-in cold launch really has: the boot load, then the app's restore-select

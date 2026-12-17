@@ -2,6 +2,7 @@ package com.nuvio.app.features.watchstate
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
+import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.core.identity.CommitKind
 import com.nuvio.app.core.identity.CommitResult
 import com.nuvio.app.core.identity.IdentityBarrier
@@ -405,9 +406,23 @@ object WatchStateOwner {
             return null
         }
         val snapshot = IdentityRuntime.snapshot()
-        val context = ApplyContext(phase, snapshot.workAccount, IdentityRuntime.authSerial(), IdentityRuntime.activeSlot())
+        val state = profileState()
+        val context = ApplyContext(phase, snapshot.workAccount, IdentityRuntime.authSerial(), IdentityRuntime.activeSlot(), state.listToken?.account)
         val seq = load.seq + 1
-        val row = profileState().profiles.firstOrNull { it.profileIndex == context.slot }
+        if (context.account == AccountKey.None) {
+            // N1 (spec r8): no load runs under no account; nothing is read, adopted or quarantined.
+            val message = "[WatchState] load under no account refused (N1) slot=${context.slot}"
+            log.e { message }
+            setNotLoadedLocked(store, LoadState.Unloaded(seq))
+            if (IdentityLocks.strictLockOrder) error(message)
+            return null
+        }
+        if (LoadReservation.listOfOtherAccount(context.listAccount, context.account)) {
+            log.w { "[WatchState] load refused (ListOfOtherAccount): the profile list of slot ${context.slot} belongs to another account" }
+            setNotLoadedLocked(store, LoadState.Unloaded(seq))
+            return null
+        }
+        val row = state.profiles.firstOrNull { it.profileIndex == context.slot }
         if (row == null) {
             log.i { "[WatchState] load: slot ${context.slot} not listed, nothing loaded" }
             setNotLoadedLocked(store, LoadState.Unloaded(seq))
@@ -426,7 +441,8 @@ object WatchStateOwner {
     private fun installLocked(store: OwnedProgressStore, reservation: Reservation, staged: StagedLoad) {
         val snapshot = IdentityRuntime.snapshot()
         val slot = reservation.context.slot
-        val row = profileState().profiles.firstOrNull { it.profileIndex == slot }
+        val state = profileState()
+        val row = state.profiles.firstOrNull { it.profileIndex == slot }
         val now = InstallView(
             phase = snapshot.phase,
             account = snapshot.workAccount,
@@ -434,6 +450,7 @@ object WatchStateOwner {
             activeSlot = IdentityRuntime.activeSlot(),
             rowListed = row != null,
             rowIncarnation = row?.let { Incarnation.of(reservation.context.account, it) },
+            listAccount = state.listToken?.account,
         )
         val ref = reservation.ref
         when (val outcome = LoadReservation.decide(reservation, now)) {
