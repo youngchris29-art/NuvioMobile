@@ -24,6 +24,8 @@ import com.nuvio.app.features.watchstate.rules.AdmissionVerdict
 import com.nuvio.app.features.watchstate.rules.AdmissionView
 import com.nuvio.app.features.watchstate.rules.ApplyContext
 import com.nuvio.app.features.watchstate.rules.FileFound
+import com.nuvio.app.features.watchstate.rules.HoldExit
+import com.nuvio.app.features.watchstate.rules.HoldExitAction
 import com.nuvio.app.features.watchstate.rules.InstallView
 import com.nuvio.app.features.watchstate.rules.ListChange
 import com.nuvio.app.features.watchstate.rules.ListChangeDecision
@@ -385,10 +387,9 @@ object WatchStateOwner {
                     if (leftLive) "[WatchState] held: the quarantine left the live file in place slot=${ref.slot} (copy failed or the file changed)"
                     else "[WatchState] held under recovery (R-REC) slot=${ref.slot}: the live file is another owner's, left in place"
                 }
+                val cause = if (leftLive) HoldCause.QuarantineLeftLive else HoldCause.Recovery
                 IdentityLocks.withCommit {
-                    IdentityLocks.inOwnerSection {
-                        if (load.seq < reservation.seq) setNotLoadedLocked(store, LoadState.Held(ref.account, ref.slot, reservation.seq))
-                    }
+                    IdentityLocks.inOwnerSection { if (load.seq < reservation.seq) holdLocked(store, ref, reservation.seq, cause) }
                 }
                 installed = true
                 return
@@ -403,6 +404,24 @@ object WatchStateOwner {
                 IdentityLocks.withCommit {
                     IdentityLocks.inOwnerSection { if (load.seq < reservation.seq) setNotLoadedLocked(store, LoadState.Unloaded(reservation.seq)) }
                 }
+            }
+        }
+    }
+
+    /** Spec r8 (Codex r8 P2): installs the load step's Held and takes HoldExit's one retry per episode. */
+    private fun holdLocked(store: OwnedProgressStore, ref: ProfileRef, seq: Long, cause: HoldCause) {
+        val prev = load
+        val used = if (prev is LoadState.Held && prev.cause == cause && prev.account == ref.account && prev.slot == ref.slot) prev.retries + 1 else 0
+        setNotLoadedLocked(store, LoadState.Held(ref.account, ref.slot, seq, cause, used))
+        when (HoldExit.decide(cause, used)) {
+            HoldExitAction.Stay -> Unit
+            HoldExitAction.Retry -> {
+                reloadRequestedFor = null
+                requestReloadLocked(ref.slot, "the quarantine left the live file: one retry")
+            }
+            HoldExitAction.Exhausted -> {
+                reloadRequestedFor = null
+                log.e { "[WatchState] slot ${ref.slot} stays held: the quarantine retry is spent; saves are refused until a select, list event or launch" }
             }
         }
     }

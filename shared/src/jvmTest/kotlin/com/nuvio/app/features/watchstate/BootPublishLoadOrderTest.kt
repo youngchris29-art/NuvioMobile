@@ -27,6 +27,7 @@ import com.nuvio.app.features.trakt.TraktProgressRepository
 import com.nuvio.app.features.watchprogress.PersistWatcher
 import com.nuvio.app.features.watchprogress.RecordingSyncAdapter
 import com.nuvio.app.features.watchprogress.StoredOwnerStamp
+import com.nuvio.app.features.watchprogress.WatchProgressQuarantine
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator
 import com.nuvio.app.features.watchprogress.WatchProgressStorage
@@ -120,6 +121,7 @@ class BootPublishLoadOrderTest {
     @AfterTest
     fun tearDown() {
         try {
+            WatchProgressQuarantine.faultForTest = { false }
             AccountDataCleanerProvider.cleaner = originalCleaner
             Logger.setLogWriters(Logger.config.logWriterList.filter { it !== traceWriter })
             watcher.detach()
@@ -763,6 +765,81 @@ class BootPublishLoadOrderTest {
         val relaunched = observe("cold relaunch as the guest")
         println("BOOT-ORDER ${relaunched.describe()}")
         check(problems, relaunched, setOf("tt-g-new"), guest.published, rule = "T63")
+        assertTrue(problems.isEmpty(), report(problems))
+    }
+
+    // ------------------------------------------------------- Codex r8 P2: a write landing before the re-read
+
+    /**
+     * Codex r8 P2 retry. The boot load must quarantine a guest-stamped file (L1, published account). The "beforeRemove"
+     * seam writes NEWER bytes to the live key the first time only, so the quarantine's re-read sees a change, leaves the
+     * live file and the owner installs `Held(QuarantineLeftLive, retries = 0)` and requests ONE reload. The retry load
+     * then quarantines the newer bytes, installs Loaded, and no second request is made.
+     */
+    @Test
+    fun codexR8P2_aWriteLandingBeforeTheReReadHoldsThenOneRetryQuarantinesTheNewerBytes() {
+        val tag = "[Codex r8 P2 retry]"
+        val problems = mutableListOf<String>()
+        seedStampedFor(guest, "tt-g1", "tt-g2")
+        prepareLaunch(signedIn)
+        val requests = mutableListOf<Any>()
+        WatchStateOwner.launchReload = { request -> synchronized(traceLock) { requests += request } }
+        var landed = false
+        WatchProgressQuarantine.faultForTest = { step ->
+            if (step == "beforeRemove" && !landed) {
+                landed = true
+                OwnerFixture.writeFile(slot, listOf(sweepEntry("tt-g1"), sweepEntry("tt-g2"), sweepEntry("tt-g3-late")), stampFor(guest))
+            }
+            false
+        }
+
+        IdentityImmediate.publishAuth(AuthState.Authenticated(signedIn.userId, null, false)) {}
+        IdentityImmediate.chainEnded()
+
+        assertTrue(landed, "$tag fixture: the beforeRemove seam never ran, so the load did not quarantine")
+        val held = WatchStateOwner.loadStateForTest()
+        if (held !is LoadState.Held) {
+            problems += "$tag after the first load the owner is ${held::class.simpleName}, expected Held"
+        } else {
+            if (held.cause != HoldCause.QuarantineLeftLive) problems += "$tag Held cause is ${held.cause}, expected QuarantineLeftLive"
+            if (held.retries != 0) problems += "$tag Held retries is ${held.retries}, expected 0"
+        }
+        val requestsAfterFirst = synchronized(traceLock) { requests.size }
+        if (requestsAfterFirst != 1) problems += "$tag expected exactly one reload request after the first load, got $requestsAfterFirst"
+        if (readStoredFile(slot)?.entries?.any { it.videoId == "tt-g3-late" } != true) {
+            problems += "$tag the live file must still hold the newer bytes after the first load"
+        }
+        assertTrue(problems.isEmpty(), report(problems))
+
+        // The retry: the same apply the reload runs. The fault no longer lands anything.
+        restoreSelect()
+
+        val state = WatchStateOwner.loadStateForTest()
+        if (state !is LoadState.Loaded || state.ref.account != signedIn.published) {
+            problems += "$tag after the retry the owner is $state, expected Loaded under the published account"
+        }
+        val copies = quarantinedKeys().mapNotNull { key -> WatchProgressStorage.loadKey(key) }
+        if (quarantinedKeys().size != 2 || copies.size != 2) {
+            problems += "$tag expected two indexed copies on disk, got ${quarantinedKeys().size} keys, ${copies.size} readable"
+        } else {
+            if (copies.count { it.contains("tt-g1") && it.contains("tt-g2") && !it.contains("tt-g3-late") } != 1) {
+                problems += "$tag the older bytes' copy is missing or duplicated"
+            }
+            if (copies.count { it.contains("tt-g3-late") } != 1) problems += "$tag the newer bytes' copy is missing or duplicated"
+        }
+        if (WatchStateOwner.view.value.progress.entries.isNotEmpty()) {
+            problems += "$tag the view should be empty after the retry (L5), got ${WatchStateOwner.view.value.progress.entries.map { it.videoId }.sorted()}"
+        }
+        assertTrue(problems.isEmpty(), report(problems))
+
+        // The first save writes the live file stamped for the loading ref.
+        writeThroughRepository("$tag first save after the retry", "tt-after-retry", firstSaveAdmitted = true)?.let { problems += it }
+        val owner = readStoredFile(slot)?.owner
+        if (owner?.account != signedIn.published.storageKey()) {
+            problems += "$tag the live file's owner is ${stampKind(owner)}, expected the published account"
+        }
+        val requestsAtEnd = synchronized(traceLock) { requests.size }
+        if (requestsAtEnd != 1) problems += "$tag expected no second reload request, got $requestsAtEnd in total"
         assertTrue(problems.isEmpty(), report(problems))
     }
 

@@ -123,9 +123,11 @@ internal object WatchProgressQuarantine {
             return
         }
         log.e { "[WatchState] quarantine bound: slot $slot's oldest copy evicted (stamp ${old.stamp}, ${(nowEpochMs - old.writtenAt) / 86_400_000} d, ${old.entries} entries)" }
-        if (faultForTest("evictIndex")) return
         val rest = index - oldKey
-        saveIndex(rest)
+        if (!write("evictIndex", INDEX_KEY, json.encodeToString(rest))) {
+            log.e { "[WatchState] quarantine bound: slot $slot's index save failed; eviction stops (a stale entry stays)" }
+            return
+        }
         evictOldest(slot, rest, newKey, nowEpochMs)
     }
 

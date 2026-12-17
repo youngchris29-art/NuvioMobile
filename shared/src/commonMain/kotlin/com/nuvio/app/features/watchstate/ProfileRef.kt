@@ -51,6 +51,9 @@ data class ListedRow(val slot: Int, val incarnation: Incarnation?) {
     }
 }
 
+/** Why a load is Held (spec r8): a list event, R-REC, or a quarantine that left the live file (2.10). */
+enum class HoldCause { List, Recovery, QuarantineLeftLive }
+
 /**
  * The owner's load (2.2). `seq` grows at every load and every clear; work bound to `Load(seq)` is
  * admitted only while the load is `Loaded(_, seq)`.
@@ -64,8 +67,16 @@ sealed interface LoadState {
      * Writes refused (A1), for one of two reasons (2.10). A signed-in row with no server id (the load
      * step): nothing loaded or shown. A profile replaced while loaded (the list hook): the old memory
      * and view stay under the old ref until the reload, and screens hide them (2.15, I2).
+     * Spec r8: [cause] is set where the Held is installed; [retries] counts this episode's
+     * quarantine retries (HoldExit), so any other install ends the episode.
      */
-    data class Held(val account: AccountKey, val slot: Int, override val seq: Long) : LoadState
+    data class Held(
+        val account: AccountKey,
+        val slot: Int,
+        override val seq: Long,
+        val cause: HoldCause = HoldCause.List,
+        val retries: Int = 0,
+    ) : LoadState
 
     data class Loaded(val ref: ProfileRef, override val seq: Long) : LoadState
 }

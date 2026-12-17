@@ -392,6 +392,37 @@ class WatchProgressQuarantineKeepsCopiesTest {
         assertNull(live(1), fail("k/recover", "the live file is removed"))
     }
 
+    /**
+     * Codex r8 P3 addition: an index save that fails after a confirmed removal stops the eviction loop. The oldest copy's file is
+     * gone (step 3 ran) and its stale entry stays; the second-oldest copy is neither removed nor un-indexed. The "evictIndex"
+     * fault goes through the same write() as a real saveKey failure.
+     */
+    @Test
+    fun k_anIndexSaveFailureStopsTheEvictionLoop() {
+        accountErase()
+        (0 until 16).forEach { i -> assertTrue(quarantine(1, "s1-$i", 10_000L + i * 1_000L), fail("k/index-stop", "setup copy $i returned false")) }
+        val oldest = copyKey(1, stampA, 10_000)
+        val secondOldest = copyKey(1, stampA, 11_000)
+        val seventeenth = copyKey(1, stampA, 40_000)
+        val eighteenth = copyKey(1, stampA, 41_000)
+
+        // 17 counted entries: the 17th quarantine's eviction removal fails, so the oldest stays.
+        fault("evictRemove")
+        assertTrue(quarantine(1, "s1-17", 40_000), fail("k/index-stop", "the 17th quarantine must return true"))
+        assertEquals(17, index().values.count { it.slot == 1 }, fail("k/index-stop", "setup: 17 slot-1 entries"))
+
+        // The 18th: removal works, the index save after it fails, so the loop must stop after one eviction.
+        fault("evictIndex")
+        assertTrue(quarantine(1, "s1-18", 41_000), fail("k/index-stop", "the 18th quarantine must return true: the new copy is safe"))
+
+        assertNull(WatchProgressStorage.loadKey(oldest), fail("k/index-stop", "the oldest copy's file must be removed (step 3 ran)"))
+        assertEquals("s1-1", WatchProgressStorage.loadKey(secondOldest), fail("k/index-stop", "the second-oldest copy's file must still be on disk: the loop stopped at the index failure"))
+        assertTrue(secondOldest in index().keys, fail("k/index-stop", "the second-oldest entry must still be indexed"))
+        assertEquals("s1-17", WatchProgressStorage.loadKey(seventeenth), fail("k/index-stop", "the 17th copy is kept"))
+        assertEquals("s1-18", WatchProgressStorage.loadKey(eighteenth), fail("k/index-stop", "the 18th copy must be on disk"))
+        assertNull(live(1), fail("k/index-stop", "the live file is removed"))
+    }
+
     // ---------------------------------------------------------------------------------------- e
 
     @Test
