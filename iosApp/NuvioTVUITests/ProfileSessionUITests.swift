@@ -396,11 +396,12 @@ final class ProfileSessionUITests: XCTestCase {
 
         // The theme swatches are the pane's first row: walk to White, Select (the tree rebuilds).
         let white = app.buttons["White"]
-        let ocean = app.buttons["Ocean"]
+        // The fixture's theme is Crimson: no stored key loads as CRIMSON (TvOsThemeSettingsStore), and the
+        // other theme legs restore it. Crimson is the leftmost swatch, so walking left always reaches it.
+        let crimson = app.buttons["Crimson"]
         addTeardownBlock { [self] in
-            // Back to Ocean, the fixture's theme, from wherever the walk ended.
             continueAfterFailure = true
-            if ocean.exists, moveFocus(.left, until: ocean, max: 8) { remote.press(.select); pause(3) }
+            if crimson.exists, moveFocus(.left, until: crimson, max: 8) { remote.press(.select); pause(3) }
         }
         XCTAssertTrue(moveFocus(.right, until: white, max: 8), "the White swatch never read focused")
         remote.press(.select)
@@ -408,8 +409,8 @@ final class ProfileSessionUITests: XCTestCase {
         XCTAssertEqual(railToken(app, "tab"), "4", "the theme change dropped the Settings tab: \(railState(app))")
         XCTAssertTrue(pane.exists, "the theme change dropped the Appearance pane")
         shot("theme_changed")
-        // And again back to Ocean in-leg: the pane and the tab still hold.
-        XCTAssertTrue(moveFocus(.left, until: ocean, max: 8), "the Ocean swatch never read focused")
+        // And again back to Crimson in-leg: the pane and the tab still hold.
+        XCTAssertTrue(moveFocus(.left, until: crimson, max: 8), "the Crimson swatch never read focused")
         remote.press(.select)
         pause(3.0)
         XCTAssertEqual(railToken(app, "tab"), "4", "the second theme change dropped the Settings tab: \(railState(app))")
