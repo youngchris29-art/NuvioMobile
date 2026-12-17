@@ -231,7 +231,7 @@ extension EnvironmentValues {
 /// environment. Owned at the app root and injected via `.environment(\.posterStyle,)`; profile-scoped
 /// (the repo reloads on profile switch through the lifecycle coordinator).
 @MainActor
-final class PosterStyleModel: ObservableObject {
+final class PosterStyleModel: ObservableObject, SessionOwned {
     @Published private(set) var style = PosterStyle.default
 
     private var watcher: FlowWatcher?
@@ -249,6 +249,13 @@ final class PosterStyleModel: ObservableObject {
         watcher?.cancel()
         watcher = nil
     }
+
+    /// O1s S2: reseeds from the repository's current value (the chosen profile's), nothing at the end.
+    func sessionStarted(generation: Int) {
+        if let state = PosterCardStyleRepository.shared.uiState.value_ as? PosterCardStyleUiState { style = PosterStyle(from: state) }
+    }
+
+    func sessionEnded() {}
 
     deinit { watcher?.cancel() }
 }

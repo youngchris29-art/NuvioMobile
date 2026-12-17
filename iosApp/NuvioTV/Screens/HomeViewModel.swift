@@ -162,7 +162,7 @@ enum AddonBootstrapRoute: Equatable {
 }
 
 @MainActor
-final class HomeViewModel: ObservableObject {
+final class HomeViewModel: ObservableObject, SessionOwned {
     @Published private(set) var heroItems: [MetaPreview] = []
     @Published private(set) var sections: [HomeCatalogSection] = []
     @Published private(set) var rows: [HomeRow] = [] {
@@ -527,6 +527,18 @@ final class HomeViewModel: ObservableObject {
     /// "the view went away, so the watchers went away" teardown no longer happens on its own.
     /// The outstanding retains are remembered in `hardStopAbsorb` so the unmounting views'
     /// `release()` calls don't read as underflow.
+    /// O1s S2: armed only; HomeView's `acquire()` starts the pipeline, whose own `pipelineGeneration`
+    /// guards (bumped by `stop()`) drop every late delivery. The session end is the hard stop.
+    func sessionStarted(generation: Int) {}
+
+    func sessionEnded() {
+        stop()
+        // O1s 1.3 end-only resets: custom-poster failure verdicts, a pending hub request, the trailer cache.
+        ArtworkStore.clearFailedURLs()
+        AddonsHubRequests.pending = nil
+        TrailerResolutionCache.shared.sessionEnded()
+    }
+
     func stop() {
         hardStopAbsorb += retainCount
         retainCount = 0
@@ -560,8 +572,6 @@ final class HomeViewModel: ObservableObject {
         frameIdentity = nil
         nextUpScheduler.reset()
         continueWatchingPosterPattern = ""
-        // URLs embed the profile's custom-poster pattern/keys; drop failure verdicts with it.
-        ArtworkStore.clearFailedURLs()
         upcoming = []
         dropHeldWatchlist()
         watchlistSection = nil

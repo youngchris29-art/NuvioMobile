@@ -61,8 +61,18 @@ final class TrailerResolutionCache {
     /// language into every key (and every probe line), remember which language the whole map was
     /// built under and drop it wholesale when that changes — a language flip is rare and total.
     private var languageScope: String?
+    /// O1s D2 (M1): bumped by `sessionEnded()`. A resolution captures it when it begins and passes it
+    /// to `store`, which drops a store from an earlier session.
+    private(set) var epoch = 0
 
     private init() {}
+
+    /// O1s S2: the session end empties the cache and moves the epoch on.
+    func sessionEnded() {
+        entries.removeAll()
+        insertionOrder.removeAll()
+        epoch += 1
+    }
 
     private func reconcileLanguageScope() {
         let current = TmdbSettingsRepository.shared.snapshot().language
@@ -117,7 +127,8 @@ final class TrailerResolutionCache {
     /// `causeSite` is Phase 0 instrumentation only (nil for `.resolved` writes): which call site
     /// decided this title has nothing playable, so the `[TrailerPipeline] cache store` line reads
     /// as a diagnosis (e.g. "playbackFailed" vs "no trailer listed") instead of a bare kind flag.
-    func store(_ entry: Entry, for key: String, causeSite: String? = nil) {
+    func store(_ entry: Entry, for key: String, epoch: Int, causeSite: String? = nil) {
+        guard epoch == self.epoch else { return SessionLog.dropLate("trailerResolutionCache") }
         reconcileLanguageScope()
         if entries[key] == nil { insertionOrder.append(key) }
         entries[key] = entry
@@ -565,6 +576,8 @@ final class InlineTrailerCardModel: ObservableObject {
     /// One playback-failure retry per title per dwell — otherwise a title whose every remaining
     /// candidate fails to actually decode would retry without end.
     private var retriedAfterPlaybackFailureKey: String?
+    /// O1s M1: the cache epoch the current expansion began under (`playbackFailed` stores with it).
+    private var playbackEpoch = 0
 
     // MARK: Focus
 
@@ -767,6 +780,7 @@ final class InlineTrailerCardModel: ObservableObject {
                 TrailerResolutionCache.shared.store(
                     .transient(Date()),
                     for: activeKey,
+                    epoch: playbackEpoch,
                     causeSite: "playbackFailed:\(report.cause.tag)"
                 )
             }
@@ -1174,6 +1188,8 @@ final class InlineTrailerCardModel: ObservableObject {
 
     private func expand(_ item: MetaPreview) async {
         let key = TrailerResolutionCache.key(type: item.type, id: item.id)
+        let epoch = TrailerResolutionCache.shared.epoch   // O1s M1: every store below carries it
+        playbackEpoch = epoch
         // Every skip below must leave `.idle`, not the `.dwelling` the timer fired from: a parked
         // `.dwelling` renders identically to idle on the card, but `phase != .idle` is also the
         // hero carousel's "attempt in progress" hold (FEAT-25) — leaving it set would hold the
@@ -1263,7 +1279,7 @@ final class InlineTrailerCardModel: ObservableObject {
                         NSLog("[TrailerPipeline] expand branch=resolvedRebased key=%@ port=%d", key,
                               Int(TrailerLocalHLS.port(inPlaybackURL: servable) ?? 0))
                     }
-                    TrailerResolutionCache.shared.store(.resolved(servable, Date()), for: key)
+                    TrailerResolutionCache.shared.store(.resolved(servable, Date()), for: key, epoch: epoch)
                     url = servable
                 }
             }
@@ -1297,7 +1313,7 @@ final class InlineTrailerCardModel: ObservableObject {
                 let hasTrailer = !meta.trailers.isEmpty
                     && HeroTrailerSelectorKt.selectHeroTrailer(trailers: meta.trailers, preferredLanguage: language) != nil
                 if TrailerProbe.forceNoTrailer || !hasTrailer {
-                    TrailerResolutionCache.shared.store(.unavailable(Date()), for: key, causeSite: "noTrailerListedPeek")
+                    TrailerResolutionCache.shared.store(.unavailable(Date()), for: key, epoch: epoch, causeSite: "noTrailerListedPeek")
                     if TrailerProbe.enabled {
                         NSLog("[TrailerPipeline] expand skip=peekNoTrailer key=%@ listed=%d", key, meta.trailers.count)
                     }
@@ -1382,6 +1398,7 @@ final class InlineTrailerCardModel: ObservableObject {
         // clearing a key `retryNextCandidate` is still walking.
         var retryOwnsResolution = false
         defer { if !retryOwnsResolution, resolvingKey == key { resolvingKey = nil } }
+        let epoch = TrailerResolutionCache.shared.epoch   // O1s M1
 
         let type = item.type
         let id = item.id
@@ -1429,7 +1446,7 @@ final class InlineTrailerCardModel: ObservableObject {
                 NSLog("[TrailerPipeline] noTrailerListed key=%@ listed=%d language=%@",
                       key, trailers.count, languageAtStart)
             }
-            TrailerResolutionCache.shared.store(.unavailable(Date()), for: key, causeSite: "noTrailerListed")
+            TrailerResolutionCache.shared.store(.unavailable(Date()), for: key, epoch: epoch, causeSite: "noTrailerListed")
             abandonExpansion(key: key)
             return
         }
@@ -1514,7 +1531,7 @@ final class InlineTrailerCardModel: ObservableObject {
             switch InlineTrailerResolveOutcome.action(for: outcome) {
             case .storeResolvedAndPlay:
                 if let playable = InlineTrailerResolveOutcome.playbackURL(for: outcome) {
-                    TrailerResolutionCache.shared.store(.resolved(playable, Date()), for: key)
+                    TrailerResolutionCache.shared.store(.resolved(playable, Date()), for: key, epoch: epoch)
                     startPlayback(playable, key: key)
                 }
                 return
@@ -1526,7 +1543,7 @@ final class InlineTrailerCardModel: ObservableObject {
                 return
             case .storeTransient:
                 if TrailerProbe.enabled { NSLog("[TrailerPipeline] resolve outcome=timedOut fallback=none key=%@", key) }
-                TrailerResolutionCache.shared.store(.transient(Date()), for: key, causeSite: "playbackURLTimeout")
+                TrailerResolutionCache.shared.store(.transient(Date()), for: key, epoch: epoch, causeSite: "playbackURLTimeout")
                 abandonExpansion(key: key)
                 return
             case .tryNextCandidate:
@@ -1536,7 +1553,7 @@ final class InlineTrailerCardModel: ObservableObject {
         guard source != nil else {
             // No candidate's YouTube extraction produced anything at all — the budget is already
             // exhausted (`extractPlayableSource` walked every candidate up to the cap).
-            TrailerResolutionCache.shared.store(.unavailable(Date()), for: key, causeSite: "notPlayable")
+            TrailerResolutionCache.shared.store(.unavailable(Date()), for: key, epoch: epoch, causeSite: "notPlayable")
             abandonExpansion(key: key)
             return
         }
@@ -1632,6 +1649,7 @@ final class InlineTrailerCardModel: ObservableObject {
     private func retryNextCandidate(key: String, startIndex: Int) -> Bool {
         guard activeKey == key else { return false }
         resolvingKey = key
+        let epoch = TrailerResolutionCache.shared.epoch   // O1s M1
         Task { [weak self] in
             guard let self else { return }
             guard let extractionTicket = InlineTrailerCoordinator.shared.beginExtraction() else {
@@ -1665,7 +1683,7 @@ final class InlineTrailerCardModel: ObservableObject {
             case .storeResolvedAndPlay:
                 self.releaseResolutionOwnership(for: key)
                 if let playable = InlineTrailerResolveOutcome.playbackURL(for: outcome) {
-                    TrailerResolutionCache.shared.store(.resolved(playable, Date()), for: key)
+                    TrailerResolutionCache.shared.store(.resolved(playable, Date()), for: key, epoch: epoch)
                     self.startPlayback(playable, key: key)
                 }
                 return
@@ -1677,7 +1695,7 @@ final class InlineTrailerCardModel: ObservableObject {
                 return
             case .storeTransient:
                 self.releaseResolutionOwnership(for: key)
-                TrailerResolutionCache.shared.store(.transient(Date()), for: key, causeSite: "playbackURLTimeout")
+                TrailerResolutionCache.shared.store(.transient(Date()), for: key, epoch: epoch, causeSite: "playbackURLTimeout")
                 self.abandonExpansion(key: key)
                 return
             case .tryNextCandidate:

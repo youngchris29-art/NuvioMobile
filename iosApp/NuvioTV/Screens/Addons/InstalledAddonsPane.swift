@@ -179,7 +179,6 @@ struct InstalledAddonsPane: View {
             }
         }
         .accessibilityIdentifier("addons_installed_list")
-        .onAppear { AddonHealthStore.shared.start() }
     }
 }
 

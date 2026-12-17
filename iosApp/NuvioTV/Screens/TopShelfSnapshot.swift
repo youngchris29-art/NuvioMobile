@@ -60,7 +60,7 @@ struct TopShelfSnapshot: Codable {
 /// watch-progress state and rewrites the App Group snapshot on every change — including profile
 /// switches, since the repository re-emits for the newly scoped profile.
 @MainActor
-final class TopShelfUpdater: ObservableObject {
+final class TopShelfUpdater: ObservableObject, SessionOwned {
     private var watcher: FlowWatcher?
     private var sourceWatcher: FlowWatcher?
     private var traktSettingsWatcher: FlowWatcher?
@@ -69,25 +69,45 @@ final class TopShelfUpdater: ObservableObject {
     private var lastWrittenItems: [TopShelfItemSnapshot]?
     /// Coalesces a burst of emissions (progress save + source + settings) into one write.
     private var pendingWrite: Task<Void, Never>?
+    var generation = 0
+    /// Test seam: reports "snapshot" when a snapshot build starts and "write <n>" per file write.
+    var probe: ((String) -> Void)?
+
+    /// O1s S2: the session arms it and ends it (empty snapshot, pending write cancelled).
+    func sessionStarted(generation: Int) {
+        self.generation = generation
+        start()
+    }
+
+    func sessionEnded() { clearForSignOut() }
+
+    /// O1s S3: the hop's own check, inside the hop and right before its write.
+    func hop(_ gen: Int, _ work: () -> Void) {
+        guard ProfileSession.isCurrent(gen) else { return SessionLog.dropLate("topShelf") }
+        work()
+    }
 
     func start() {
         guard watcher == nil else { return }
+        let gen = generation
         WatchProgressRepository.shared.ensureLoaded()
         CustomPosterUrlRepository.shared.ensureLoaded()   // A7: the pattern the snapshot applies
         watcher = FlowWatcherKt.watch(WatchProgressRepository.shared.uiState) { [weak self] _ in
-            DispatchQueue.main.async { self?.scheduleWrite() }
+            DispatchQueue.main.async { self?.hop(gen) { self?.scheduleWrite() } }
         }
         // BUG-75: the row's gates (active provider's dropped-show filter + recency window) live
         // outside uiState — a source switch or days-cap edit must rewrite the snapshot too.
         sourceWatcher = FlowWatcherKt.watch(WatchProgressRepository.shared.activeSourceState) { [weak self] _ in
-            DispatchQueue.main.async { self?.scheduleWrite() }
+            DispatchQueue.main.async { self?.hop(gen) { self?.scheduleWrite() } }
         }
         traktSettingsWatcher = FlowWatcherKt.watch(TraktSettingsRepository.shared.uiState) { [weak self] emitted in
             guard let state = emitted as? TraktSettingsUiState else { return }
             DispatchQueue.main.async {
                 guard let self, self.lastDaysCap != state.continueWatchingDaysCap else { return }
-                self.lastDaysCap = state.continueWatchingDaysCap
-                self.scheduleWrite()
+                self.hop(gen) {
+                    self.lastDaysCap = state.continueWatchingDaysCap
+                    self.scheduleWrite()
+                }
             }
         }
     }
@@ -115,13 +135,16 @@ final class TopShelfUpdater: ObservableObject {
     /// Every watch-progress save emits (the players save every few seconds), and each used to
     /// rewrite the App Group file: ~3 writes per 11 s segment on device (2026-10-17). Writes now
     /// wait 0.5 s for the burst to settle and are skipped when nothing Top Shelf shows changed.
-    private func scheduleWrite() {
+    func scheduleWrite() {
         pendingWrite?.cancel()
+        let gen = generation
         pendingWrite = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            self?.pendingWrite = nil
-            self?.writeSnapshot()
+            self?.hop(gen) {
+                self?.pendingWrite = nil
+                self?.writeSnapshot()
+            }
         }
     }
 
@@ -139,6 +162,7 @@ final class TopShelfUpdater: ObservableObject {
     }
 
     private func writeSnapshot() {
+        probe?("snapshot")
         guard TopShelf.snapshotURL != nil else {
             print("[TopShelf] App Group container is nil — App Groups capability missing/unsigned on the app target")
             return
@@ -179,6 +203,7 @@ final class TopShelfUpdater: ObservableObject {
     }
 
     private func write(items: [TopShelfItemSnapshot]) {
+        probe?("write \(items.count)")
         guard let url = TopShelf.snapshotURL else { return }
         let snapshot = TopShelfSnapshot(
             generatedAtEpochMs: Int64(Date().timeIntervalSince1970 * 1000),

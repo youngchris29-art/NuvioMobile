@@ -79,12 +79,11 @@ struct WatchedBadgeSnapshot: Equatable {
 /// read only inside `WatchedBadgeReader`'s body, a leaf per card. A mark replaces it once; the rows
 /// around the cards never read it, so they never re-render for it.
 ///
-/// Profile switch and sign-out: the repository clears and republishes both flows
-/// (`onProfileChanged`, `clearLocalState`), so the index follows with no reset of its own; `reset()`
-/// is the same empty state for tests.
+/// Profile switch and sign-out: the session (O1s) empties it at its end and reseeds it at its start;
+/// the repository's own republish follows.
 @MainActor
 @Observable
-final class WatchedBadgeIndex {
+final class WatchedBadgeIndex: SessionOwned {
     static let shared = WatchedBadgeIndex()
 
     private(set) var snapshot = WatchedBadgeSnapshot.empty
@@ -92,27 +91,52 @@ final class WatchedBadgeIndex {
     @ObservationIgnored private var watchedKeys: Set<String> = []
     @ObservationIgnored private var fullyWatchedKeys: Set<String> = []
     @ObservationIgnored private var watchers: [FlowWatcher] = []
+    @ObservationIgnored var generation = 0
 
     init() {}
 
-    /// Subscribes to the repository's two flows. Idempotent; the root calls it once the profile is
-    /// entered.
+    /// Subscribes to the repository's two flows. Idempotent; the session starts it. O1s S3: each
+    /// delivery carries the generation captured here and is dropped unless that session is current.
     func start() {
         // Review r1 P3: every main-shell appearance re-arms the repository (idempotent), so a
         // sign-out → sign-in in the same process gets the provider's alternate keys back.
         WatchedRepository.shared.ensureLoaded()
         guard watchers.isEmpty else { return }
+        let gen = generation
         watchers.append(FlowWatcherKt.watch(WatchedRepository.shared.uiState) { [weak self] emitted in
             guard let self, let state = emitted as? WatchedUiState else { return }
-            self.receive(watchedKeys: state.watchedKeys, fullyWatchedSeriesKeys: nil)
+            self.receive(watchedKeys: state.watchedKeys, fullyWatchedSeriesKeys: nil, generation: gen)
         })
         watchers.append(FlowWatcherKt.watch(WatchedRepository.shared.fullyWatchedSeriesKeys) { [weak self] emitted in
-            // A Kotlin `Set<String>` arrives as an NSSet subclass; bridge either form.
-            let keys = (emitted as? Set<String>)
-                ?? (emitted as? NSSet).map { Set($0.compactMap { $0 as? String }) }
-            guard let self, let keys else { return }
-            self.receive(watchedKeys: nil, fullyWatchedSeriesKeys: keys)
+            guard let self, let keys = Self.keys(emitted) else { return }
+            self.receive(watchedKeys: nil, fullyWatchedSeriesKeys: keys, generation: gen)
         })
+    }
+
+    /// A Kotlin `Set<String>` arrives as an NSSet subclass; bridge either form.
+    private static func keys(_ emitted: Any?) -> Set<String>? {
+        (emitted as? Set<String>) ?? (emitted as? NSSet).map { Set($0.compactMap { $0 as? String }) }
+    }
+
+    /// O1s S2: starts empty, seeds synchronously from the flows' current values, then watches.
+    func sessionStarted(generation: Int) {
+        self.generation = generation
+        start()
+        if let state = WatchedRepository.shared.uiState.value_ as? WatchedUiState {
+            receive(watchedKeys: state.watchedKeys, fullyWatchedSeriesKeys: Self.keys(WatchedRepository.shared.fullyWatchedSeriesKeys.value_))
+        }
+    }
+
+    func sessionEnded() {
+        watchers.forEach { $0.cancel() }
+        watchers = []
+        reset()
+    }
+
+    /// The watcher entry: a delivery armed under an earlier session writes nothing.
+    func receive(watchedKeys: Set<String>?, fullyWatchedSeriesKeys: Set<String>?, generation gen: Int) {
+        guard ProfileSession.isCurrent(gen) else { return SessionLog.dropLate("watchedBadgeIndex") }
+        receive(watchedKeys: watchedKeys, fullyWatchedSeriesKeys: fullyWatchedSeriesKeys)
     }
 
     /// One flow emitted (nil = that side unchanged). Rebuilds the snapshot and publishes it only

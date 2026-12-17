@@ -74,20 +74,41 @@ nonisolated enum AddonHealthText {
 /// (the map is keyed by manifest URLs, which can carry debrid keys), and nothing can be filed
 /// under the wrong profile. Health shows from the first refresh after launch.
 @MainActor
-final class AddonHealthStore: ObservableObject {
+final class AddonHealthStore: ObservableObject, SessionOwned {
     static let shared = AddonHealthStore()
 
     @Published private(set) var snapshots: [String: AddonHealthSnapshot] = [:]
 
     private var watcher: FlowWatcher?
+    var generation = 0
 
-    /// Idempotent: follows the Kotlin flow.
+    /// Idempotent: follows the Kotlin flow. O1s S3: the hop to Main carries the generation captured
+    /// here and checks it inside the task, right before the write.
     func start() {
         guard watcher == nil else { return }
+        let gen = generation
         watcher = FlowWatcherKt.watch(AddonHealthTracker.shared.health) { [weak self] emitted in
             guard let map = emitted as? [String: AddonHealth] else { return }
-            Task { @MainActor in self?.receive(map) }
+            Task { @MainActor in self?.receive(map, generation: gen) }
         }
+    }
+
+    /// O1s S2: seeds from the tracker's current map, then watches; the end empties it and cancels.
+    func sessionStarted(generation: Int) {
+        self.generation = generation
+        receive(AddonHealthTracker.shared.health.value_ as? [String: AddonHealth] ?? [:])
+        start()
+    }
+
+    func sessionEnded() {
+        watcher?.cancel()
+        watcher = nil
+        receive([:])
+    }
+
+    func receive(_ map: [String: AddonHealth], generation gen: Int) {
+        guard ProfileSession.isCurrent(gen) else { return SessionLog.dropLate("addonHealth") }
+        receive(map)
     }
 
     func snapshot(for manifestUrl: String) -> AddonHealthSnapshot? { snapshots[manifestUrl] }

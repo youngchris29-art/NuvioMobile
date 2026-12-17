@@ -163,8 +163,9 @@ struct ContentView: View {
     /// O1s: the session starts before `entered`; BW: a profile is entered on Home, Settings at its top level.
     private func enterProfile(_ final: IdentityState, _ key: SessionKey, via: String) {
         startupUnlock.apply(.entered)
-        appTheme.reseedNow()
-        let next = ProfileSession(key: key, owned: [])
+        // S2: started in this order (the theme reseeds before `entered`), ended in reverse.
+        let next = ProfileSession(key: key, owned: [appTheme, posterStyle, cardDepth, WatchedBadgeIndex.shared,
+                                                    AddonHealthStore.shared, topShelf, home])
         session = next
         next.start()
         SessionLog.start(next, via: via)
@@ -250,9 +251,6 @@ struct ContentView: View {
                         rootCoverActive: deepLink != nil
                     )
                     .environmentObject(auth)
-                    // FEAT-64: once a profile is entered, like Library/Detail's own
-                    // `WatchedRepository.ensureLoaded()` (never before the profile is known).
-                    .onAppear { WatchedBadgeIndex.shared.start() }
                     #if DEBUG
                     // UI-leg teardown: the fixture size restore runs on the entered profile only.
                     .modifier(SubtitleSizeRestoreHook())
@@ -362,7 +360,6 @@ struct ContentView: View {
         .onChange(of: entered) { _, isEntered in
             identity.isEntered = isEntered && auth.gate == .main
             if isEntered {
-                topShelf.start()
                 if let url = pendingDeepLinkURL {
                     pendingDeepLinkURL = nil
                     deepLink = DeepLink.parse(url)
@@ -372,16 +369,7 @@ struct ContentView: View {
                     ExternalPlaybackReturnRouter.handle(url)
                 }
             } else {
-                // Sign-out wipes local progress first, so the watcher's final emission already
-                // rewrote the snapshot empty before we stop observing.
-                topShelf.stop()
-                // H-1B-ii: `entered == false` is BOTH "switch profile" (the MainTabView
-                // `onSwitchProfile` closure) and the sign-out path. Everything `home` observes is
-                // profile-scoped, and it now outlives `HomeView`, so the profile exit must tear it
-                // down explicitly — exactly what Home's view lifetime used to do implicitly. Hard
-                // stop, not `release()`: it must drop regardless of who still holds it, and the
-                // unmounting HomeView's own `release()` is absorbed by the model.
-                home.stop()
+                // O1s: Top Shelf and Home are ended by the session (`leaveProfile`), before this runs.
                 // Periodic activity polling is profile-scoped too, and "switch profile" keeps the
                 // selected profile active in the repository — without this the loop started at
                 // profile entry keeps pulling every 15 min while the picker is up. Idempotent

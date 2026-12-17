@@ -365,7 +365,7 @@ extension EnvironmentValues {
 /// environment. Owned at the app root and injected via `.environment(\.cardDepthStyle,)`; profile-scoped
 /// (the repo reloads on profile switch through the lifecycle coordinator). Mirrors `PosterStyleModel`.
 @MainActor
-final class CardDepthStyleModel: ObservableObject {
+final class CardDepthStyleModel: ObservableObject, SessionOwned {
     @Published private(set) var style = CardDepthStyle.default
 
     private var watcher: FlowWatcher?
@@ -393,6 +393,18 @@ final class CardDepthStyleModel: ObservableObject {
         watcher?.cancel()
         watcher = nil
     }
+
+    /// O1s S2: reseeds from the repository's current value (the chosen profile's), nothing at the end.
+    func sessionStarted(generation: Int) {
+        guard let state = CardDepthStyleRepository.shared.uiState.value_ as? CardDepthStyleUiState else { return }
+        var next = CardDepthStyle(from: state)
+        #if DEBUG
+        next = next.applyingDebugOverrides()
+        #endif
+        style = next
+    }
+
+    func sessionEnded() {}
 
     deinit { watcher?.cancel() }
 }

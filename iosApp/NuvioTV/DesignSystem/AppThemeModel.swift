@@ -7,7 +7,7 @@ import SharedCore
 /// palette. ContentView puts `.id(themeName)` on the root so a theme change rebuilds the tree,
 /// re-reading `Theme.Palette.accent`/`accentFocus` everywhere.
 @MainActor
-final class AppThemeModel: ObservableObject {
+final class AppThemeModel: ObservableObject, SessionOwned {
     @Published private(set) var themeName: String
     /// FEAT-38 (OLED True Black), seeded/watched the same way as `themeName`.
     @Published private(set) var oled: Bool
@@ -102,6 +102,11 @@ final class AppThemeModel: ObservableObject {
     /// ProfileSelectionView is mounted — the `.id` change is then nearly free. Logged as
     /// `themeSeed` (not `theme …`) so test31's boot-window remount tripwire doesn't fire on the
     /// legitimate pre-mount seed.
+    /// O1s S2: the session start is the entry-time reseed (nothing at the end).
+    func sessionStarted(generation: Int) { reseedNow() }
+
+    func sessionEnded() {}
+
     func reseedNow() {
         let name = ThemeSettingsRepository.shared.currentThemeName()
         // FEAT-38: same synchronous `.value_` read as `init` — `amoledEnabled` is profile-scoped
