@@ -37,6 +37,8 @@ struct ContentView: View {
     /// The identity (scope and epoch) the entered profile was entered under; `EnteredScopeRule`
     /// compares every later state with it.
     @State private var enteredIdentity: IdentityState?
+    /// O1s S1: the entered period; started in `enterProfile`, ended in `leaveProfile`, nowhere else.
+    @State private var session: ProfileSession?
     /// FEAT-65's once-per-process latch (8.2). Process-wide in effect: `ContentView` is the root and
     /// its `@State` lives for the process (the `.id()` rebuild below sits under it).
     @State private var autoEnterLatch = ProfileAutoEnterLatch()
@@ -151,23 +153,37 @@ struct ContentView: View {
         // Scope identity W2 (8.0.3): the same sequence as a picker tap; entered only once the
         // barrier opened on this profile.
         // Review r6: the remembered row and its list's token come from one snapshot.
-        Task { await profiles.selectAndEnter(row, origin: .autoenter) { final in enterProfile(final) } }
+        Task { await profiles.selectAndEnter(row, origin: .autoenter) { final, key in enterProfile(final, key, via: "autoenter") } }
     }
 
     /// The `enter` closure of `selectAndEnter` (synchronous on Main). `reseedNow()` before
     /// `entered = true`: the chosen profile's theme must be applied while only the picker is
     /// mounted, or MainTabView mounts under the boot-time theme and the async watcher delivery
     /// remounts the whole shell ~70ms later (see AppThemeModel.reseedNow).
-    private func enterProfile(_ final: IdentityState) {
+    /// O1s: the session starts before `entered`; BW: a profile is entered on Home, Settings at its top level.
+    private func enterProfile(_ final: IdentityState, _ key: SessionKey, via: String) {
         startupUnlock.apply(.entered)
         appTheme.reseedNow()
+        let next = ProfileSession(key: key, owned: [])
+        session = next
+        next.start()
+        SessionLog.start(next, via: via)
+        selectedTab = 0
+        settingsPath = []
+        settingsLastCategory = nil
         enteredIdentity = final
         identity.isEntered = true
         entered = true
     }
 
-    /// Leaves the entered profile: the shell and the root deep-link cover unmount.
-    private func leaveProfile() {
+    /// Leaves the entered profile: the session ends first, then the shell and the root deep-link
+    /// cover unmount.
+    private func leaveProfile(_ reason: SessionEndReason = .leave) {
+        if let ending = session {
+            session = nil
+            ending.end()
+            SessionLog.end(ending, reason: reason)
+        }
         entered = false
         deepLink = nil
         enteredIdentity = nil
@@ -180,9 +196,18 @@ struct ContentView: View {
         if EnteredScopeRule.shouldLeave(entered: enteredIdentity, state: state,
                                         localSelectInFlight: identity.localSelectInFlight) {
             print("[Identity] leaving the entered profile (\(state.kind.map { "\($0)" } ?? "open"))")
-            leaveProfile()
+            leaveProfile(.revoked)
         }
         if state.transitioning { deepLink = nil }
+    }
+
+    /// O1s S4: the displayed-profile rule, run by the frame model before it assigns a frame.
+    private func sessionPreflight(_ frame: CurrentProfileFrame) {
+        switch ProfileSessionRule.decide(session: session?.key, frame: frame) {
+        case .keep: break
+        case .unverified: SessionLog.unverified()
+        case .end(let reason): leaveProfile(reason)
+        }
     }
 
     /// What the root shows: the auth gate, unless the barrier is in Recovery (decision AA).
@@ -238,7 +263,7 @@ struct ContentView: View {
                 } else {
                     // Scope identity W2: entered only from `selectAndEnter` (see `enterProfile`).
                     ProfileSelectionView(model: profiles, startupUnlock: $startupUnlock,
-                                         onSelected: { final in enterProfile(final) })
+                                         onSelected: { final, key in enterProfile(final, key, via: "picker") })
                 }
             }
         }
@@ -281,6 +306,7 @@ struct ContentView: View {
         .onAppear {
             // Scope identity W2: before auth starts, so the first publish already finds them.
             identity.onRevoke = { state in applyIdentity(state) }
+            ProfileFrameModel.shared.preflight = { frame in sessionPreflight(frame) }
             auth.onUserStartedSignIn = { autoEnterLatch.apply(.userStartedSignIn) }
             identity.start()
             auth.start()
@@ -320,7 +346,7 @@ struct ContentView: View {
             // Signing out (or a remote session invalidation) tears the shell down to the gate.
             if newGate != .main {
                 startupUnlock.apply(.leftMain)
-                leaveProfile()
+                leaveProfile(.signout)
                 // Empty the Top Shelf now; don't rely on the wipe's emission racing `stop()`.
                 topShelf.clearForSignOut()
                 // H-1B-ii: hard teardown of Home's (profile-scoped) watchers. `home` now outlives

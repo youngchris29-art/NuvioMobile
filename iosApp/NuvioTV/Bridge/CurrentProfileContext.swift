@@ -99,7 +99,7 @@ final class ProfileFrameModel: ObservableObject {
     nonisolated(unsafe) private var stateWatcher: FlowWatcher?
     nonisolated(unsafe) private var viewWatcher: FlowWatcher?
     /// Guarded by `lock`: `unsubscribe` runs from screen models' nonisolated `deinit`.
-    nonisolated(unsafe) private var subscribers: [UUID: (CurrentProfileFrame) -> Void] = [:]
+    nonisolated(unsafe) private var subscribers: [UUID: (generation: Int, onChange: (CurrentProfileFrame) -> Void)] = [:]
     private nonisolated let lock = NSLock()
     private var started = false
     private let watchesKotlin: Bool
@@ -110,22 +110,27 @@ final class ProfileFrameModel: ObservableObject {
         pairing.displayedOf = displayedOf
     }
 
-    /// Idempotent. Seeds both halves from the flows' current values, then watches both.
+    /// Idempotent. Seeds both halves from the flows' current values, then watches both. O1s S5:
+    /// a delivery ignores the emitted value and re-reads both flows, so deliveries arriving out of
+    /// order can never put an older value in the frame.
     func ensureStarted() {
         guard !started, watchesKotlin else { return }
         started = true
+        resync()
+        stateWatcher = FlowWatcherKt.watch(ProfileRepository.shared.state) { [weak self] _ in self?.resync() }
+        viewWatcher = FlowWatcherKt.watch(WatchStateOwner.shared.view) { [weak self] _ in self?.resync() }
+    }
+
+    /// Both halves from the flows' current values, then one publish (entry admission calls it first).
+    func resync() {
+        guard watchesKotlin else { return }
         if let state = ProfileRepository.shared.state.value_ as? ProfileState { _ = pairing.receive(state: state) }
         if let view = WatchStateOwner.shared.view.value_ as? WatchView { _ = pairing.receive(view: view) }
         publish(pairing.frame)
-        stateWatcher = FlowWatcherKt.watch(ProfileRepository.shared.state) { [weak self] emitted in
-            guard let state = emitted as? ProfileState else { return }
-            self?.receive(state: state)
-        }
-        viewWatcher = FlowWatcherKt.watch(WatchStateOwner.shared.view) { [weak self] emitted in
-            guard let view = emitted as? WatchView else { return }
-            self?.receive(view: view)
-        }
     }
+
+    /// O1s S4: installed by `ContentView`; may end the session before a frame is assigned.
+    var preflight: ((CurrentProfileFrame) -> Void)?
 
     func receive(state: ProfileState) { publish(pairing.receive(state: state)) }
     func receive(view: WatchView) { publish(pairing.receive(view: view)) }
@@ -135,19 +140,26 @@ final class ProfileFrameModel: ObservableObject {
     func subscribe(_ onChange: @escaping (CurrentProfileFrame) -> Void) -> UUID {
         ensureStarted()
         let id = UUID()
-        lock.lock(); subscribers[id] = onChange; lock.unlock()
+        lock.lock(); subscribers[id] = (ProfileSession.currentGeneration, onChange); lock.unlock()
         if let frame { onChange(frame) }
         return id
     }
 
     nonisolated func unsubscribe(_ id: UUID) { lock.lock(); subscribers[id] = nil; lock.unlock() }
 
+    /// O1s S4: the preflight runs first (it may end the session); delivery then skips a subscription
+    /// that was removed meanwhile or that belongs to a session no longer current.
     private func publish(_ next: CurrentProfileFrame?) {
         guard let next else { return }
+        preflight?(next)
         frame = next
         if header != next.headerProfile { header = next.headerProfile }
-        lock.lock(); let current = Array(subscribers.values); lock.unlock()
-        for onChange in current { onChange(next) }
+        lock.lock(); let ids = Array(subscribers.keys); lock.unlock()
+        for id in ids {
+            lock.lock(); let subscription = subscribers[id]; lock.unlock()
+            guard let subscription, subscription.generation == 0 || ProfileSession.isCurrent(subscription.generation) else { continue }
+            subscription.onChange(next)
+        }
     }
 
     deinit {

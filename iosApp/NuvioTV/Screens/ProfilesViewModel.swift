@@ -87,7 +87,7 @@ final class ProfilesViewModel: ObservableObject {
     /// the only diagnostic for a crash we cannot reproduce).
     /// Review r6: the displayed row builds its own request (its list's token and the full row).
     @discardableResult
-    func selectAndEnter(_ row: DisplayedProfile, origin: SelectOrigin, enter: @escaping (IdentityState) -> Void) async -> Bool {
+    func selectAndEnter(_ row: DisplayedProfile, origin: SelectOrigin, enter: @escaping (IdentityState, SessionKey) -> Void) async -> Bool {
         print("[ProfileSelect] selecting profile \(row.profile.profileIndex)")
         let entered = await Self.selectAndEnter(request: row.selectRequest(origin: origin),
                                                 identity: IdentityModel.shared, ports: selectPorts, enter: enter)
@@ -111,7 +111,7 @@ final class ProfilesViewModel: ObservableObject {
     static func selectAndEnter(request: SelectRequest?,
                                identity: IdentityModel,
                                ports: ProfileSelectPorts,
-                               enter: (IdentityState) -> Void) async -> Bool {
+                               enter: (IdentityState, SessionKey) -> Void) async -> Bool {
         // 1. Tap (Main). The cover goes up first. Review r1 #4: the tap belongs to the identity it
         // was made under (TapBindingRule); while a window holds, wait (bounded 2 s) and decide
         // again; an identity that moved to another account sends the user back to the picker.
@@ -147,22 +147,27 @@ final class ProfilesViewModel: ObservableObject {
             return false // 4b: the cover hides while not entered → recoverToRoot
         }
         let final = done.final
-        guard final.phase is IdentityPhaseOpen,
-              final.scope.slot == request.slot,
-              IdentityValues.same(final.scope.account, accountAtTap),
-              IdentityValues.same(final, ports.currentState()) else {
-            print("[ProfileSelect] not entered: the identity moved on (\(final))")
-            return false
+        // O1s admission (E1 to E8): one decision on one read of the profile state, before and after
+        // the sync start; a refusal after it stops the sync it started.
+        func admitted(_ stage: EntryAdmission.Stage) -> SessionKey? {
+            let input = EntryAdmission.Input(stage: stage, final: final, current: ports.currentState(), tapSlot: request.slot,
+                                             tapAccount: accountAtTap, tappedProfileId: request.row?.id, profiles: ports.profileState())
+            switch EntryAdmission.decide(input) {
+            case .admit(let key): return key
+            case .refuse(let reason, let cleanup):
+                if cleanup == .stopSync { ports.stopSync() }
+                SessionLog.mountRefused(reason)
+                return nil
+            }
         }
+        ports.resyncFrame()
+        guard admitted(.beforeSync) != nil else { return false }
         // Full cloud pull and periodic polling for the selected profile (self-guarding: no-ops for
         // guests and signed-out sessions).
         ports.startSync(slot: final.scope.slot)
-        guard IdentityValues.same(final, ports.currentState()) else {
-            print("[ProfileSelect] not entered: a transition completed during the sync start")
-            return false
-        }
+        guard let key = admitted(.afterSync) else { return false }
         identity.isEntered = true
-        enter(final) // 4a: ContentView's closure, synchronous on Main
+        enter(final, key) // 4a: ContentView's closure, synchronous on Main
         return true
     }
 
@@ -291,6 +296,10 @@ protocol ProfileSelectPorts {
     func select(request: SelectRequest) async throws -> TransitionResult
     func currentState() -> IdentityState?
     func startSync(slot: Int32)
+    func stopSync()
+    /// One synchronous read of `ProfileRepository.state` (O1s admission).
+    func profileState() -> ProfileState
+    func resyncFrame()
     var failBeforeBegin: Bool { get }
     func reportImpossible(_ message: String)
 }
@@ -309,6 +318,14 @@ struct LiveProfileSelectPorts: ProfileSelectPorts {
         SyncManager.shared.pullAllForProfile(profileId: slot)
         SyncManager.shared.startPeriodicNuvioSyncPull(profileId: slot)
     }
+
+    func stopSync() { SyncManager.shared.stopPeriodicNuvioSyncPull() }
+
+    func profileState() -> ProfileState {
+        ProfileRepository.shared.state.value_ as! ProfileState // a StateFlow<ProfileState>: never nil
+    }
+
+    func resyncFrame() { ProfileFrameModel.shared.resync() }
 
     var failBeforeBegin: Bool {
         #if DEBUG

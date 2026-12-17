@@ -45,7 +45,7 @@ struct ProfileSelectionView: View {
     /// barrier opened on this profile.
     /// 9f: the remembered PIN-locked profile whose pad opens at cold launch (owned by `ContentView`).
     @Binding var startupUnlock: StartupUnlock
-    var onSelected: (IdentityState) -> Void
+    var onSelected: (IdentityState, SessionKey) -> Void
 
     /// 9f: `coverVisible` and `revision`, inputs of the PIN prompt's evaluation.
     @ObservedObject private var identity = IdentityModel.shared

@@ -10,7 +10,20 @@ enum IdentityFixture {
 
     /// A request as a displayed row would build it (nil token: an unbound row, no request).
     static func request(_ slot: Int32, _ token: AccountToken?) -> SelectRequest? {
-        token.map { SelectRequest(slot: slot, displayedUnder: $0, origin: .pickertap, row: nil) }
+        token.map { SelectRequest(slot: slot, displayedUnder: $0, origin: .pickertap, row: profile(slot)) }
+    }
+
+    /// A guest row (blank id, as guest rows are rebuilt).
+    static func profile(_ slot: Int32, id: String = "") -> NuvioProfile {
+        NuvioProfile(id: id, userId: "", profileIndex: slot, name: "P\(slot)", avatarColorHex: "#1E88E5",
+                     avatarId: nil, avatarUrl: nil, usesPrimaryAddons: false, usesPrimaryPlugins: false,
+                     pinEnabled: false, pinLockedUntil: nil, createdAt: "", updatedAt: "")
+    }
+
+    /// O1s: a stamped guest list of slots 1 to 3 with `active` selected (what admission reads).
+    static func profiles(active: Int32?, token: AccountToken? = token) -> ProfileState {
+        ProfileState(profiles: [profile(1), profile(2), profile(3)], activeProfile: active.map { profile($0) }, isLoaded: true,
+                     hasEverSelectedProfile: true, rememberLastProfileEnabled: false, listToken: token, activeRowRevision: 0)
     }
 
     static func state(account: AccountKey = guest,
@@ -82,6 +95,15 @@ final class FakeSelectPorts: ProfileSelectPorts {
     }
 
     func currentState() -> IdentityState? { current }
-    func startSync(slot: Int32) { syncs.append(slot) }
+    var duringStartSync: () -> Void = {}
+    func startSync(slot: Int32) { syncs.append(slot); duringStartSync() }
+
+    /// O1s: by default a stamped list whose active row is the current identity's slot.
+    var profiles: (() -> ProfileState)?
+    private(set) var stopSyncs = 0
+    private(set) var resyncs = 0
+    func profileState() -> ProfileState { profiles?() ?? IdentityFixture.profiles(active: current?.scope.slot) }
+    func stopSync() { stopSyncs += 1 }
+    func resyncFrame() { resyncs += 1 }
     func reportImpossible(_ message: String) { impossible.append(message) }
 }

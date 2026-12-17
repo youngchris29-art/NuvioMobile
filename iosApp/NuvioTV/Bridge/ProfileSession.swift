@@ -75,3 +75,16 @@ enum ProfileSessionRule {
         return same ? .keep : .end(.replaced)
     }
 }
+
+/// O1s logging: the `[Identity] session …` lines (Swift stdout, visible on the box's console in
+/// Debug). No title, URL or name; a profile id and slot at most.
+enum SessionLog {
+    static func start(_ session: ProfileSession, via: String) {
+        emit("start key=\(session.key.slot):\(session.key.profileId ?? "guest") gen=\(session.generation) via=\(via)")
+    }
+    static func end(_ session: ProfileSession, reason: SessionEndReason) { emit("end gen=\(session.generation) reason=\(reason.rawValue)") }
+    static func mountRefused(_ reason: EntryAdmission.Reason) { emit("mount refused reason=\(reason.rawValue)") }
+    static func unverified() { emit("unverified list (no token)") }
+    static func dropLate(_ object: String) { emit("drop late \(object)") }
+    private static func emit(_ line: String) { print("[Identity] session \(line)") }
+}
