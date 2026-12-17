@@ -391,6 +391,12 @@ class BootPublishLoadOrderTest {
             val problem = writeThroughRepository("T61 save after $label", id, firstSaveAdmitted = true)
             if (problem != null) problems += problem else expected += id
             println("BOOT-ORDER after save $n: fileStamp=${stampKind(readStoredFile(slot)?.owner)}")
+            // T61: the save is stamped for the published account, so no later launch adopts an unstamped write again.
+            val storedOwner = readStoredFile(slot)?.owner
+            if (problem == null && storedOwner?.account != who.published.storageKey()) {
+                problems += "[T61] STAMP after save $n ($kind$suffix): the live file's owner is ${stampKind(storedOwner)} (${storedOwner?.account}), " +
+                    "expected the published ${accountKind(who.published)} (${who.published.storageKey()}); an unstamped write would be adopted again at the next launch"
+            }
         }
 
         assertTrue(problems.isEmpty(), report(problems))
@@ -647,18 +653,25 @@ class BootPublishLoadOrderTest {
     private fun stampedFileLaunch(who: Who) {
         val problems = mutableListOf<String>()
         seedStampedFor(who, "tt-a", "tt-b")
-        launch(who)
-        val observed = observe("stamped file, ${accountKind(who.published)} at boot")
-        println("BOOT-ORDER ${observed.describe()}")
-        check(problems, observed, setOf("tt-a", "tt-b"), who.published, rule = "T61")
+        val expected = mutableSetOf("tt-a", "tt-b")
+        val kind = accountKind(who.published)
 
-        val saveProblem = writeThroughRepository("T61 save after the stamped-file launch", "tt-new-1", firstSaveAdmitted = true)
-        if (saveProblem != null) problems += saveProblem
+        // T61: three cold launches, a save after each; every launch loads every id saved before it.
+        for (n in 1..3) {
+            launch(who)
+            val label = "stamped-file launch$n ($kind at boot)"
+            val observed = observe(label)
+            println("BOOT-ORDER ${observed.describe()}")
+            check(problems, observed, expected.toSet(), who.published, rule = "T61")
 
-        launch(who)
-        val second = observe("second cold launch after the save, stamped file, ${accountKind(who.published)}")
-        println("BOOT-ORDER ${second.describe()}")
-        check(problems, second, setOf("tt-a", "tt-b", "tt-new-1"), who.published, rule = "T61")
+            val id = "tt-new-$n"
+            val saveProblem = writeThroughRepository("T61 save after $label", id, firstSaveAdmitted = true)
+            if (saveProblem != null) problems += saveProblem else expected += id
+            val storedOwner = readStoredFile(slot)?.owner
+            if (saveProblem == null && storedOwner?.account != who.published.storageKey()) {
+                problems += "[T61] STAMP after save $n ($label): the live file's owner is ${stampKind(storedOwner)} (${storedOwner?.account}), expected the published $kind"
+            }
+        }
         assertTrue(problems.isEmpty(), report(problems))
     }
 

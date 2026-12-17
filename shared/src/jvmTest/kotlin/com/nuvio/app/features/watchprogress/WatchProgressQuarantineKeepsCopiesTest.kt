@@ -15,6 +15,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -120,7 +121,10 @@ class WatchProgressQuarantineKeepsCopiesTest {
         assertEquals(indexBefore, rawIndex(), fail("b/$step", "no new index entry: the index must be byte-identical"))
         val newKey = copyKey(1, stampA, 2_000)
         assertFalse(newKey in index().keys, fail("b/$step", "the failed copy must not be indexed"))
-        if (step == "copy") assertNull(WatchProgressStorage.loadKey(newKey), fail("b/$step", "the copy never reached the disk"))
+        // "copy": the copy never reached the disk. "readBack": the copy was written but unconfirmed, so it is removed again
+        // (best-effort): no unindexed bad copy is left under this base or any collision suffix of it.
+        assertNull(WatchProgressStorage.loadKey(newKey), fail("b/$step", "no copy may be left on disk after a failed copy ($step)"))
+        assertNull(WatchProgressStorage.loadKey(copyKey(1, stampA, 2_000, 1)), fail("b/$step", "no suffixed copy may be left on disk after a failed copy ($step)"))
         assertEquals(firstRaw, WatchProgressStorage.loadKey(copyKey(1, stampA, 1_000)), fail("b/$step", "the earlier copy is untouched"))
     }
 
@@ -237,6 +241,7 @@ class WatchProgressQuarantineKeepsCopiesTest {
         assertEquals("s1-17", live(1), fail("d/readBack", "the live file stays"))
         assertEquals(before, rawIndex(), fail("d/readBack", "the index is untouched"))
         assertFalse(newKey in index().keys, fail("d/readBack", "the unconfirmed copy is not indexed"))
+        assertNull(WatchProgressStorage.loadKey(newKey), fail("d/readBack", "the unconfirmed copy is removed again, no unindexed bad copy is left"))
         assertNothingEvicted("d/readBack")
     }
 
@@ -259,10 +264,12 @@ class WatchProgressQuarantineKeepsCopiesTest {
     }
 
     @Test
-    fun d_evictRemoveFaultDropsTheIndexEntryButNeverLosesTheCopy() {
-        assertTrue(seventeenthWithFault("evictRemove"), fail("d/evictRemove", "must return true"))
+    fun d_evictRemoveFaultKeepsTheOldestFileAndItsIndexEntryNoOrphan() {
+        // P3 #5: an eviction drops the index entry only once the file is confirmed gone.
+        assertTrue(seventeenthWithFault("evictRemove"), fail("d/evictRemove", "must return true: the new copy is safe"))
+        assertNull(live(1), fail("d/evictRemove", "the live file is removed"))
         assertEquals("s1-1", WatchProgressStorage.loadKey(oldestKey), fail("d/evictRemove", "the oldest copy's file stays (the remove was skipped)"))
-        assertFalse(oldestKey in index().keys, fail("d/evictRemove", "its index entry is dropped"))
+        assertTrue(oldestKey in index().keys, fail("d/evictRemove", "its index entry stays: a file still on disk is never left unindexed (orphan)"))
         assertTrue(newKey in index().keys, fail("d/evictRemove", "the new copy is indexed"))
         assertEquals("s1-17", WatchProgressStorage.loadKey(newKey), fail("d/evictRemove", "the new copy is on disk"))
         (2..16).forEach { i -> assertEquals("s1-$i", WatchProgressStorage.loadKey(copyKey(1, stampA, 1_000L + i)), fail("d/evictRemove", "copy $i kept")) }
@@ -289,6 +296,74 @@ class WatchProgressQuarantineKeepsCopiesTest {
         WatchProgressQuarantine.sweep(1_001L + WatchProgressQuarantine.MAX_AGE_MS + 1)
         assertFalse(oldestKey in index().keys, fail("d/evictIndex+sweep", "the sweep drops the stale entry"))
         assertTrue(copyKey(1, stampA, 1_002) in index().keys, fail("d/evictIndex+sweep", "a copy written one ms later is not yet expired"))
+    }
+
+    /**
+     * P2 #1: a write landing between the copy and the removal. The "beforeRemove" seam writes a newer payload to the live key;
+     * the quarantine re-reads the live key, sees different bytes, keeps the live file and returns false.
+     *
+     * This proves only the window up to the re-read. A write that lands after the re-read and before the removal is the
+     * best-effort remainder (O1b); no test claims that window is closed.
+     */
+    @Test
+    fun d_aWriteLandingBeforeTheRemoveKeepsTheLiveFileAndTheCopy() {
+        val older = "OLDER-BYTES-COPIED"
+        val newer = "NEWER-BYTES-LANDED-LATE"
+        saveLive(1, older)
+        WatchProgressQuarantine.faultForTest = { step ->
+            if (step == "beforeRemove") WatchProgressStorage.saveKey(liveKey(1), newer)
+            false
+        }
+        val result = WatchProgressQuarantine.quarantine(1, stampA, refB, 3, 1_000)
+        assertFalse(result, fail("d/beforeRemove", "a write between the copy and the removal must return false (the owner holds the slot)"))
+        assertEquals(newer, live(1), fail("d/beforeRemove", "the live file must hold the NEWER bytes, never be removed"))
+        assertEquals(older, WatchProgressStorage.loadKey(copyKey(1, stampA, 1_000)), fail("d/beforeRemove", "the copy with the older bytes stays on disk"))
+        assertTrue(copyKey(1, stampA, 1_000) in index().keys, fail("d/beforeRemove", "the copy stays indexed"))
+    }
+
+    /** P2 #1, same seam answering true: the fault itself makes the quarantine keep the live file. */
+    @Test
+    fun d_aBeforeRemoveFaultKeepsTheLiveFileAndTheCopy() {
+        val raw = "SAME-BYTES"
+        saveLive(1, raw)
+        fault("beforeRemove")
+        assertFalse(WatchProgressQuarantine.quarantine(1, stampA, refB, 3, 1_000), fail("d/beforeRemove-fault", "must return false"))
+        assertEquals(raw, live(1), fail("d/beforeRemove-fault", "the live file stays"))
+        assertEquals(raw, WatchProgressStorage.loadKey(copyKey(1, stampA, 1_000)), fail("d/beforeRemove-fault", "the copy stays"))
+        assertTrue(copyKey(1, stampA, 1_000) in index().keys, fail("d/beforeRemove-fault", "the copy stays indexed"))
+    }
+
+    /** P2 #2: a clock that moved back must not make the copy just written the eviction candidate. */
+    @Test
+    fun d_aBackwardsClockNeverEvictsTheCopyJustWritten() {
+        accountErase()
+        (0 until 16).forEach { i -> assertTrue(quarantine(1, "s1-$i", 10_000L + i * 1_000L), fail("d/backwards", "setup copy $i")) }
+        assertEquals(16, index().values.count { it.slot == 1 }, fail("d/backwards", "setup: 16 slot-1 entries"))
+        val earliest = copyKey(1, stampA, 5_000)
+        assertTrue(quarantine(1, "s1-new", 5_000), fail("d/backwards", "the 17th quarantine at an earlier clock returned false"))
+        assertEquals("s1-new", WatchProgressStorage.loadKey(earliest), fail("d/backwards", "the new copy's file was evicted by a backwards clock"))
+        assertTrue(earliest in index().keys, fail("d/backwards", "the new copy's index entry was evicted by a backwards clock"))
+        val oldestOther = copyKey(1, stampA, 10_000)
+        assertNull(WatchProgressStorage.loadKey(oldestOther), fail("d/backwards", "the oldest OTHER copy's file must be evicted"))
+        assertFalse(oldestOther in index().keys, fail("d/backwards", "the oldest OTHER copy's entry must be dropped"))
+        (1 until 16).forEach { i -> assertEquals("s1-$i", WatchProgressStorage.loadKey(copyKey(1, stampA, 10_000L + i * 1_000L)), fail("d/backwards", "copy $i must be kept")) }
+        assertEquals(16, index().values.count { it.slot == 1 }, fail("d/backwards", "16 slot-1 entries remain"))
+        assertNull(live(1), fail("d/backwards", "the live file is removed, and only after the eviction"))
+    }
+
+    /** P2 #2, tie: the new copy's writtenAt equals the minimum; the other copy at that minimum goes, the new one stays. */
+    @Test
+    fun d_aTieWithTheOldestNeverEvictsTheCopyJustWritten() {
+        accountErase()
+        (0 until 16).forEach { i -> assertTrue(quarantine(1, "s1-$i", 10_000L + i * 1_000L), fail("d/tie", "setup copy $i")) }
+        val tied = copyKey(1, stampA, 10_000, 1) // 10_000 is taken, so the new copy gets the -1 suffix
+        assertTrue(quarantine(1, "s1-new", 10_000), fail("d/tie", "the 17th quarantine returned false"))
+        assertEquals("s1-new", WatchProgressStorage.loadKey(tied), fail("d/tie", "the tied new copy's file was evicted"))
+        assertTrue(tied in index().keys, fail("d/tie", "the tied new copy's entry was evicted"))
+        assertNull(WatchProgressStorage.loadKey(copyKey(1, stampA, 10_000)), fail("d/tie", "the other copy at the minimum must be evicted"))
+        assertFalse(copyKey(1, stampA, 10_000) in index().keys, fail("d/tie", "the other copy's entry at the minimum must be dropped"))
+        assertEquals(16, index().values.count { it.slot == 1 }, fail("d/tie", "16 slot-1 entries remain"))
+        assertNull(live(1), fail("d/tie", "the live file is removed"))
     }
 
     // ---------------------------------------------------------------------------------------- e
@@ -402,5 +477,17 @@ class WatchProgressQuarantineKeepsCopiesTest {
         assertEquals("L1", guest.rule, fail("i", "another guest account is L1"))
         assertEquals("guest/guest", guest.stamp, fail("i", "guest stamp kind"))
         assertEquals("guest", guest.forRef, fail("i", "guest forRef kind"))
+    }
+
+    // ---------------------------------------------------------------------------------------- j
+
+    /** P3 #8: `bytes` in the index is the UTF-8 byte count, not the char count. */
+    @Test
+    fun j_theIndexedBytesAreTheUtf8ByteCountForMultiByteCharacters() {
+        val raw = "{\"title\":\"caf\u00e9 \uD83C\uDFAC\"}"
+        assertNotEquals(raw.length, raw.encodeToByteArray().size, "test setup: the payload must contain multi-byte characters")
+        assertTrue(quarantine(1, raw, 1_000), fail("j", "quarantine returned false"))
+        assertEquals(raw, WatchProgressStorage.loadKey(copyKey(1, stampA, 1_000)), fail("j", "the copy holds the original text"))
+        assertEquals(raw.encodeToByteArray().size, index()[copyKey(1, stampA, 1_000)]?.bytes, fail("j", "bytes must be the UTF-8 byte count, not raw.length (${raw.length})"))
     }
 }

@@ -62,7 +62,7 @@ internal object WatchProgressQuarantine {
     internal const val MAX_PER_SLOT = 16
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** Tests only: true makes the named step fail (copy, readBack, index, indexReadBack, evictRemove, evictIndex). */
+    /** Tests only: true makes the named step fail (copy, readBack, index, indexReadBack, evictRemove, evictIndex, beforeRemove). */
     internal var faultForTest: (step: String) -> Boolean = { false }
 
     /** The stamp part of [slot]'s copy names; each copy adds `-<epoch ms>` and, on a collision, `-<n>`. */
@@ -83,29 +83,43 @@ internal object WatchProgressQuarantine {
         val copyKey = generateSequence(0) { it + 1 }.map { if (it == 0) base else "$base-$it" }
             .first { WatchProgressStorage.loadKey(it) == null }
         if (!write("copy", copyKey, raw) || readBack("readBack", copyKey) != raw) {
+            WatchProgressStorage.removeKey(copyKey)
             log.e { "[WatchState] quarantine copy failed slot=$slot; the live file stays and the slot is held" }
             return false
         }
         val rule = if (stamp.account != ref.account) "L1" else "L3"
-        val entry = QuarantineEntry(slot, stamp.kind(), ref.account.kind(), rule, nowEpochMs, entries, raw.length)
+        val entry = QuarantineEntry(slot, stamp.kind(), ref.account.kind(), rule, nowEpochMs, entries, raw.encodeToByteArray().size)
         val index = loadIndex()
         val indexed = index?.plus(copyKey to entry)
         if (indexed == null || !saveIndexConfirmed(indexed)) {
             log.e { "[WatchState] quarantine copy of slot $slot is not indexed: an orphan, kept until the account erase" }
         } else {
-            evictOldest(slot, indexed, nowEpochMs)
+            evictOldest(slot, indexed, copyKey, nowEpochMs)
+        }
+        // Re-read before removing: a write that landed since the copy keeps the live file and holds the
+        // slot. Nothing excludes one after this re-read (best-effort, O1b's drain; triage r8 P2 #1).
+        if (faultForTest("beforeRemove") || WatchProgressStorage.loadKey(liveKey) != raw) {
+            log.e { "[WatchState] slot $slot changed after its quarantine copy; the live file stays and the slot is held" }
+            return false
         }
         WatchProgressStorage.removeKey(liveKey)
         log.i { "[WatchState] quarantined slot=$slot ($rule, stamp ${entry.stamp})" }
         return true
     }
 
-    /** Past [MAX_PER_SLOT] counted copies of [slot] (known slot only): the oldest goes, after the new one is indexed. */
-    private fun evictOldest(slot: Int, index: Map<String, QuarantineEntry>, nowEpochMs: Long) {
-        val counted = index.filterValues { it.slot == slot }
+    /**
+     * Past [MAX_PER_SLOT] counted copies of [slot] (known slot only): the oldest other than [newKey]
+     * goes, after the new one is indexed; its entry is dropped only once its file is gone.
+     */
+    private fun evictOldest(slot: Int, index: Map<String, QuarantineEntry>, newKey: String, nowEpochMs: Long) {
+        val counted = index.filter { it.value.slot == slot }
         if (counted.size <= MAX_PER_SLOT) return
-        val (oldKey, old) = counted.entries.minBy { it.value.writtenAt }
+        val (oldKey, old) = counted.entries.filter { it.key != newKey }.minBy { it.value.writtenAt }
         if (!faultForTest("evictRemove")) WatchProgressStorage.removeKey(oldKey)
+        if (WatchProgressStorage.loadKey(oldKey) != null) {
+            log.e { "[WatchState] quarantine bound: slot $slot's oldest copy could not be removed; it stays indexed" }
+            return
+        }
         log.e { "[WatchState] quarantine bound: slot $slot's oldest copy evicted (stamp ${old.stamp}, ${(nowEpochMs - old.writtenAt) / 86_400_000} d, ${old.entries} entries)" }
         if (!faultForTest("evictIndex")) saveIndex(index - oldKey)
     }

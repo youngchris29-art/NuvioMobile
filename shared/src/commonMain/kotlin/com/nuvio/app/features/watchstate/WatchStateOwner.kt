@@ -594,7 +594,7 @@ object WatchStateOwner {
             return
         }
         reloadRequestedFor = key
-        log.i { "[WatchState] reload requested slot=$slot ($why)" }
+        log.w { "[WatchState] reload requested slot=$slot ($why)" }
         IdentityLocks.afterCommitUnlock { launchReload(request) }
     }
 
