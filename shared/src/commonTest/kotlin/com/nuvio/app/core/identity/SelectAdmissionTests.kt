@@ -116,6 +116,30 @@ class SelectAdmissionTest {
     }
 
     @Test
+    fun deltaTwoP3_1_anIncarnationChangedReloadOfTheActiveSlotWithAChangedRowIsRowChanged() {
+        val displayedElsewhere = rowOne.copy(id = "other-id")
+        assertEquals(
+            Admission.Reject(SelectRejection.RowChanged),
+            SelectAdmission.decide(SelectRequest(1, shown, SelectOrigin.IncarnationChanged, displayedElsewhere), true, shown, bothRows, null, 1),
+            "[delta-2 P3 2] the active slot with a replaced row still runs the row check",
+        )
+        assertEquals(
+            Admission.Reject(SelectRejection.RowChanged),
+            SelectAdmission.decide(SelectRequest(1, shown, SelectOrigin.IncarnationChanged, rowOne.copy(pinEnabled = true)), true, shown, bothRows, null, 1),
+            "[delta-2 P3 2] the active slot with a changed lock state still runs the row check",
+        )
+    }
+
+    @Test
+    fun deltaTwoP3_1_anIncarnationChangedReloadOfTheActiveSlotThatIsUnlistedIsSlotGone() {
+        assertEquals(
+            Admission.Reject(SelectRejection.SlotGone),
+            SelectAdmission.decide(SelectRequest(1, shown, SelectOrigin.IncarnationChanged, rowOne), true, shown, listOf(rowTwo), null, 1),
+            "[delta-2 P3 2] the active slot is not listed",
+        )
+    }
+
+    @Test
     fun deltaTwoP3_1_accountChangedStillWinsOverTheNewRow() {
         assertEquals(
             Admission.Reject(SelectRejection.AccountChanged),
