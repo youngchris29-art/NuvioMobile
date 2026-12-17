@@ -416,16 +416,22 @@ final class ProfileSessionUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["settings_pane_appearance"].exists, "the second theme change dropped the Appearance pane")
     }
 
-    /// Last in the class by name: leaves the fixture as found whatever the legs before it did. Deletes
-    /// "Session B" if a failed leg left it, and enters Chris so the stored active slot is slot 1.
-    func testZ_RestoreFixture() {
+    /// First in the class by name: a run cut short before `testZ_RestoreFixture` (a low-disk stop, a
+    /// crash, a timeout) can leave "Session B" on the shared fixture; this clears it before any leg runs.
+    func testA_ClearLeftoverFixture() { restoreFixture() }
+
+    /// Last in the class by name: leaves the fixture as found whatever the legs before it did.
+    func testZ_RestoreFixture() { restoreFixture() }
+
+    /// Deletes "Session B" if it exists and enters Chris, so the stored active slot is slot 1.
+    private func restoreFixture() {
         let app = launch([])
         XCTAssertTrue(tile(app, "Chris").waitForExistence(timeout: 90), "profile picker never appeared")
         deleteProfile(app, named: Self.otherName)
         pause(1)
+        XCTAssertFalse(tile(app, Self.otherName).exists, "\"\(Self.otherName)\" is still on the picker")
         selectTile(app, "Chris")
         XCTAssertTrue(poll(60, step: 0.5) { !self.railState(app).isEmpty }, "Chris's Home never appeared")
         pause(3)
-        XCTAssertFalse(tile(app, Self.otherName).exists)
     }
 }
