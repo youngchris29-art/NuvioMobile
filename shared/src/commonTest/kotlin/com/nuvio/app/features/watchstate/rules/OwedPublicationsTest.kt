@@ -23,7 +23,8 @@ class OwedPublicationsTest {
 
     @Test
     fun everyOwedSetTimesEveryEventMatchesTheOracle() {
-        assertEquals(2 + 2 + 4, allEvents.size, "two publications x (Refused, Done) plus four triggers")
+        assertEquals(2 + 2 + DrainTrigger.entries.size, allEvents.size, "two publications x (Refused, Done) plus one event per trigger (three since spec 4.2)")
+        assertEquals(3, DrainTrigger.entries.size, "SectionAdmitted, OpenReturned, ActiveRowChanged (Installed removed in spec 4.2)")
         for (owed in allSets) for (event in allEvents) {
             val expected = when (event) {
                 is OwedEvent.Refused -> Owed(owed + event.publication, emptySet())
@@ -65,15 +66,15 @@ class OwedPublicationsTest {
     /** The K1 table, row by row. A reason added later has no row here and fails the test. */
     private fun expectedTrigger(outcome: SectionResult<*>): Set<DrainTrigger> = when (outcome) {
         is SectionResult.Done -> emptySet()
-        is SectionResult.Deferred -> setOf(DrainTrigger.Installed)
+        is SectionResult.Deferred -> setOf(DrainTrigger.OpenReturned)
         is SectionResult.PhaseRejected -> when (outcome.reason.name) {
-            "WritesClosed" -> setOf(DrainTrigger.OpenReturned, DrainTrigger.Installed)
+            "WritesClosed" -> setOf(DrainTrigger.OpenReturned)
             "BarrierInProgress", "AccountChanged", "StaleEpoch", "Impossible" -> setOf(DrainTrigger.OpenReturned)
             else -> error("RejectReason.${outcome.reason} has no row in the K1 table")
         }
         is SectionResult.Refused -> when (outcome.reason.name) {
-            "NoActiveProfile" -> setOf(DrainTrigger.ActiveRowChanged, DrainTrigger.Installed)
-            "NotLoaded", "ProfileReplaced", "OtherProfile", "StaleLoad" -> setOf(DrainTrigger.Installed)
+            "NoActiveProfile" -> setOf(DrainTrigger.ActiveRowChanged, DrainTrigger.OpenReturned)
+            "NotLoaded", "ProfileReplaced", "OtherProfile", "StaleLoad" -> setOf(DrainTrigger.OpenReturned)
             else -> error("AdmissionReason.${outcome.reason} has no row in the K1 table")
         }
     }

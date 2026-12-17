@@ -28,6 +28,28 @@ final class ProfileSessionLifecycleTests: XCTestCase {
         XCTAssertFalse(ProfileSession.isCurrent(session.generation))
     }
 
+    /// Spec 4.2: with the real `HomeViewModel` among the owned objects, the session's end leaves the
+    /// three end-only resets done (custom-poster failure verdicts, the pending hub request, the trailer cache).
+    func testEndingASessionWithTheRealHomeDoesTheEndOnlyResets() throws {
+        let home = HomeViewModel()
+        let session = ProfileSession(key: key, owned: [home])
+        session.start()
+        let poster = try XCTUnwrap(URL(string: "https://example.invalid/o1s-poster.jpg"))
+        ArtworkStore.noteFailure(poster)
+        AddonsHubRequests.pending = .debrid
+        let cache = TrailerResolutionCache.shared
+        let trailerKey = "o1s-st2-\(UUID().uuidString)"
+        cache.store(.unavailable(Date()), for: trailerKey, epoch: cache.epoch)
+        XCTAssertTrue(ArtworkStore.hasFailed(poster))
+        XCTAssertNotNil(cache.entry(for: trailerKey))
+
+        session.end()
+
+        XCTAssertFalse(ArtworkStore.hasFailed(poster), "artwork failure verdicts cleared")
+        XCTAssertNil(AddonsHubRequests.pending, "the pending hub request dropped")
+        XCTAssertNil(cache.entry(for: trailerKey), "the trailer cache emptied")
+    }
+
     func testAnEarlierSessionsEndDoesNotEndALaterOne() {
         let first = ProfileSession(key: key, owned: [])
         first.start()

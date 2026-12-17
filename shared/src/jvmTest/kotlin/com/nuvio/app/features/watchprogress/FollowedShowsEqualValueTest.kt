@@ -11,6 +11,8 @@ import com.nuvio.app.features.mdblist.MdbListSyncRepository
 import com.nuvio.app.features.mdblist.MdbListSyncSnapshot
 import com.nuvio.app.features.mdblist.MdbListSyncState
 import com.nuvio.app.features.mdblist.MdbListTracker
+import com.nuvio.app.features.simkl.SimklAuthRepository
+import com.nuvio.app.features.simkl.SimklBarrierFixture
 import com.nuvio.app.features.simkl.SimklMedia
 import com.nuvio.app.features.simkl.SimklPlaybackSession
 import com.nuvio.app.features.simkl.SimklProgressRepository
@@ -25,6 +27,9 @@ import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingProviderRegistry
 import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.ProfileRef
+import com.nuvio.app.features.watchstate.SectionResult
+import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.rules.Publication
 import com.nuvio.app.features.watchstate.rules.VersionedStateFlow
 import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.testing.withLockDiagnosis
@@ -108,6 +113,7 @@ class FollowedShowsEqualValueTest {
     private var rig: ProviderOwnerRig? = null
     private var starveRelease: CountDownLatch? = null
     private var simklTouched = false
+    private var simklFixture: SimklBarrierFixture? = null
     private var mdbListTouched = false
 
     private fun series(show: String, updated: Long = 1_000L) = WatchProgressEntry(
@@ -184,7 +190,12 @@ class FollowedShowsEqualValueTest {
         } finally {
             val r = rig
             rig = null
-            r?.exit()
+            try {
+                r?.exit()
+            } finally {
+                simklFixture?.tearDown()
+                simklFixture = null
+            }
             IdentityGate.barrierMode = false
             PersistedSignInKeys.blank("FollowedShowsEqualValueTest")
         }
@@ -349,6 +360,48 @@ class FollowedShowsEqualValueTest {
         simklState.value = SimklSyncUiState()
         awaitSimklKey(key, present = false)
         simklState.value = simklRows(32L)
+        awaitSimklKey(key, present = true)
+    }
+
+    /**
+     * Simkl in barrier mode (spec 4.2): the owner loaded for A over [ProviderOwnerRig], Simkl signed in for A
+     * through [SimklBarrierFixture] and loaded from A's stored snapshot, so `snapshotFor` reads A's rows
+     * under the loaded stamp. With every collector held (Default starved), followedShows is recomputed
+     * from the test thread over a reset sync state (through the same `sectionCurrentOrOwe` entry the
+     * collector calls), so it drops the row; then the equal rows are written back. Only the delivery of that
+     * equal value, through Simkl's projection collector and the inactive-provider collector, can bring the
+     * row back; nothing else changes.
+     */
+    @Test
+    fun simkl_inBarrierModeAnEqualValueWrittenAfterAnUnobservedResetReachesFollowedShows() {
+        val fx = SimklBarrierFixture()
+        simklFixture = fx
+        fx.setUp()
+        fx.connect(SimklBarrierFixture.A, SimklBarrierFixture.TOKEN_X)
+        fx.storeSnapshot(SimklBarrierFixture.A, SimklBarrierFixture.seeded(showId = 301, playback = listOf(simklSession(41L))))
+        val r = ProviderOwnerRig()
+        rig = r
+        r.enter()
+        SimklAuthRepository.onProfileChanged(SimklBarrierFixture.A)
+        SimklSyncRepository.onProfileChanged()
+        simklTouched = true
+        val key = "simkl-playback:41"
+        awaitSimklKey(key, present = true)
+        val rows = simklState.value
+        val publishFollowedShows = WatchProgressRepository::class.java.getDeclaredMethod("publishFollowedShows")
+            .apply { isAccessible = true }
+            .let { method -> { method.invoke(WatchProgressRepository); Unit } }
+
+        starve()
+        simklState.value = SimklSyncUiState() // the reset
+        val recomputed = WatchStateOwner.sectionCurrentOrOwe("followedShows", Publication.FollowedShows, publishFollowedShows)
+        assertTrue(recomputed is SectionResult.Done, "recomputed over the reset: $recomputed")
+        assertFalse(key in simklKeys(), "the reset dropped the row: ${simklKeys()}")
+        simklState.value = rows.copy(projectionVersion = 0L) // the equal rows (the step assigns the version)
+        assertEquals(rows.snapshot, simklState.value.snapshot)
+        assertTrue(simklState.value.version > rows.version, "the equal rows carry a later version")
+        unstarve()
+
         awaitSimklKey(key, present = true)
     }
 

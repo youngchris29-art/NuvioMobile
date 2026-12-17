@@ -555,7 +555,6 @@ object WatchStateOwner {
                 _view.value = WatchView(ref, reservation.seq, progress, baseMode = false)
                 _installedSeq.value = reservation.seq
                 log.i { "[WatchState] installed $ref seq=${reservation.seq}" }
-                IdentityLocks.afterCommitUnlock { drainOwed(DrainTrigger.Installed) }
             }
             is ReservationOutcome.Abandon -> {
                 log.i { "[WatchState] load abandoned (${outcome.reason}) for $ref" }

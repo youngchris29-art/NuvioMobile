@@ -11,7 +11,7 @@ import com.nuvio.app.features.watchstate.SectionResult
 enum class Publication { Progress, FollowedShows }
 
 /** The events that drain every owed publication, each in its own commit lock hold (spec 2, K1). */
-enum class DrainTrigger { SectionAdmitted, Installed, OpenReturned, ActiveRowChanged }
+enum class DrainTrigger { SectionAdmitted, OpenReturned, ActiveRowChanged }
 
 sealed interface OwedEvent {
     /** The publication's section did not return `Done`: it is owed (recorded in the same lock hold). */
@@ -37,19 +37,20 @@ object OwedPublications {
     /** The K1 table: the triggers guaranteed to follow each outcome a `LocalWrite` section can return. */
     fun trigger(outcome: SectionResult<*>): Set<DrainTrigger> = when (outcome) {
         is SectionResult.Done -> emptySet()
-        is SectionResult.Deferred -> setOf(DrainTrigger.Installed) // unreachable: never deferrable
+        is SectionResult.Deferred -> setOf(DrainTrigger.OpenReturned) // unreachable: never deferrable
         is SectionResult.PhaseRejected -> when (outcome.reason) {
-            // Applying, Closed or Recovery: the next Open; an apply may install a load first.
-            RejectReason.WritesClosed -> setOf(DrainTrigger.OpenReturned, DrainTrigger.Installed)
+            // Applying, Closed or Recovery: the next Open (settle bumps the epoch on every return).
+            RejectReason.WritesClosed -> setOf(DrainTrigger.OpenReturned)
             // Unreachable for LocalWrite with the current snapshot's token (R1, R2, R4 to R7).
             RejectReason.BarrierInProgress, RejectReason.AccountChanged, RejectReason.StaleEpoch,
             RejectReason.Impossible -> setOf(DrainTrigger.OpenReturned)
         }
         is SectionResult.Refused -> when (outcome.reason) {
-            AdmissionReason.NoActiveProfile -> setOf(DrainTrigger.ActiveRowChanged, DrainTrigger.Installed)
-            // A1/A2 (Unloaded, loading, Held, reload requested), A4 (MarkReplaced), A5/A6 (unreachable).
+            AdmissionReason.NoActiveProfile -> setOf(DrainTrigger.ActiveRowChanged, DrainTrigger.OpenReturned)
+            // A1/A2 (Unloaded, loading, Held, reload requested), A4 (MarkReplaced), A5/A6 (unreachable):
+            // a load installs only inside an apply, so they drain at that apply's return to Open.
             AdmissionReason.NotLoaded, AdmissionReason.ProfileReplaced, AdmissionReason.OtherProfile,
-            AdmissionReason.StaleLoad -> setOf(DrainTrigger.Installed)
+            AdmissionReason.StaleLoad -> setOf(DrainTrigger.OpenReturned)
         }
     }
 }

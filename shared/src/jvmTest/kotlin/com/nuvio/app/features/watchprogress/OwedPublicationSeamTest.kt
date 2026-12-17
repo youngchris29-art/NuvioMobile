@@ -433,16 +433,40 @@ class OwedPublicationSeamTest {
         assertEquals(installed, WatchStateOwner.installedSeq.value, "no install ran")
     }
 
-    // ------------------------------------------------------------------------------- Held, Installed
-
     /**
-     * A refusal while the slot is Held (A1, `NotLoaded`) is owed until the reload's install. The load step
-     * runs only inside an apply (phase Applying or Closed: `reserveLocked` refuses any other), so the
-     * Installed trigger's drain, which runs after the install's commit unlock, is itself refused (R3,
-     * WritesClosed) and the debt stays; the apply's return to Open then drains it. The test pins both.
+     * The conflated return to Open (spec 4.2, K1 invariant): OpenReturned relies on the barrier's settle
+     * bumping the epoch on every return to Open. The `IdentityGate.state` collector is held (Default
+     * starved) across Open(e), Applying, Open(e+1); the debt is recorded while Applying. The collector
+     * resumes on Open(e+1) only, never having seen Applying, and drains it because the epoch differs.
      */
     @Test
-    fun aRefusalWhileTheSlotIsHeldSurvivesTheInstallsRefusedDrainAndDrainsWhenTheApplyReturnsToOpen() {
+    fun aDebtRecordedWhileTheOpenCollectorIsHeldAcrossACloseAndReopenDrainsByOpenReturned() {
+        enter(WatchProgressSource.TRAKT)
+        val installed = WatchStateOwner.installedSeq.value
+        val before = IdentityRuntime.snapshot()
+
+        starve()
+        holdApplying()
+        val refused = WatchStateOwner.sectionCurrentOrOwe("providerChanged", Publication.Progress, repositoryPublisher("publish"))
+        assertEquals(SectionResult.PhaseRejected(com.nuvio.app.core.identity.RejectReason.WritesClosed), refused)
+        reopen()
+        assertEquals(before.epoch.next(), IdentityRuntime.snapshot().epoch, "Open(e) -> Applying -> Open(e+1)")
+        assertTrue(loggedNow().none { it.startsWith("[WatchState] owed drained") }, "held: nothing drained yet")
+        unstarve()
+
+        assertTrue(awaitLog("[WatchState] owed drained Progress by=").endsWith("by=OpenReturned"))
+        assertEquals(installed, WatchStateOwner.installedSeq.value, "no install ran")
+    }
+
+    // ------------------------------------------------------------------------------------------- Held
+
+    /**
+     * A refusal while the slot is Held (A1, `NotLoaded`) is owed across the reload. The load step runs only
+     * inside an apply (phase Applying or Closed: `reserveLocked` refuses any other), so the install drains
+     * nothing; the apply's return to Open drains the debt (spec 4.2, K1).
+     */
+    @Test
+    fun aRefusalWhileTheSlotIsHeldIsStillOwedAfterTheInstallAndDrainsWhenTheApplyReturnsToOpen() {
         enter(WatchProgressSource.TRAKT)
         // The slot's row is replaced: the next section marks the load replaced and holds the slot (A4).
         val replacement = OwnerFixture.row(1, id = "srv-replacement-$nonce")
@@ -463,7 +487,6 @@ class OwedPublicationSeamTest {
         assertIs<LoadState.Loaded>(WatchStateOwner.loadStateForTest())
         val atInstall = loggedNow()
         assertTrue(atInstall.any { it.startsWith("[WatchState] installed") }, "the load installed: $atInstall")
-        assertTrue(atInstall.any { it == "[WatchState] section owedProgress: PhaseRejected(reason=WritesClosed)" }, "the Installed drain ran and was refused: $atInstall")
         assertTrue(atInstall.none { it.startsWith("[WatchState] owed drained") }, "still owed after the install: $atInstall")
 
         reopen()
