@@ -30,17 +30,20 @@ enum class LoadOutcome {
 
     /** L5: nothing stored. */
     LoadEmpty,
+
+    /** R-REC (spec r8): L1 or L3 under a recovery hook; the file stays live, the slot is held. */
+    Hold,
 }
 
 object LoadDecision {
     /** Rows L1-L5 of 2.10, ordered. */
-    fun decide(file: FileFound, ref: ProfileRef): LoadOutcome = when (file) {
+    fun decide(file: FileFound, ref: ProfileRef, underRecovery: Boolean = false): LoadOutcome = when (file) {
         FileFound.None -> LoadOutcome.LoadEmpty // L5
         FileFound.Unstamped -> LoadOutcome.Adopt // L4
         is FileFound.Stamped -> when {
-            file.stamp.account != ref.account -> LoadOutcome.Quarantine // L1
+            file.stamp.account != ref.account -> if (underRecovery) LoadOutcome.Hold else LoadOutcome.Quarantine // L1
             file.stamp.incarnation == ref.incarnation -> LoadOutcome.Load // L2
-            else -> LoadOutcome.Quarantine // L3
+            else -> if (underRecovery) LoadOutcome.Hold else LoadOutcome.Quarantine // L3
         }
     }
 }

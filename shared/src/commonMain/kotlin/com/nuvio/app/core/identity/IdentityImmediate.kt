@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.core.profile.ActiveProfileProvider
+import com.nuvio.app.features.watchstate.WatchStateOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -95,8 +96,8 @@ internal object IdentityImmediate {
     }
 
     /** Spec r8 (B24, B25): loads and credential contexts inside [hook] run under [account] (WorkAccountRule). */
-    private inline fun underHook(account: AccountKey, hook: () -> Unit) {
-        IdentityEffects.run(IdentityRuntime.reduceStep(BarrierEvent.HookStarted(account)))
+    private inline fun underHook(account: AccountKey, recovery: Boolean = false, hook: () -> Unit) {
+        IdentityEffects.run(IdentityRuntime.reduceStep(BarrierEvent.HookStarted(account, recovery)))
         try {
             hook()
         } finally {
@@ -131,7 +132,15 @@ internal object IdentityImmediate {
      */
     private fun recover(failed: AccountKey, shown: AccountKey) {
         val recovered = try {
-            IdentityLocks.withApply { underHook(shown) { ActiveProfileProvider.changing { IdentityLocks.inWindowBody { recoverAfterFailedPublish(failed, shown) } } } }
+            IdentityLocks.withApply {
+                underHook(shown, recovery = true) {
+                    try {
+                        ActiveProfileProvider.changing { IdentityLocks.inWindowBody { recoverAfterFailedPublish(failed, shown) } }
+                    } finally {
+                        WatchStateOwner.unloadUnless(shown) // R-REC: no load or rows of the failed account, even if recovery threw
+                    }
+                }
+            }
             true
         } catch (t: Throwable) {
             log.e(t) { "[Identity] recovery after a failed publish threw; recovery required" }

@@ -116,7 +116,7 @@ internal class FakeProgressStore : OwnedProgressStore {
         if (failStage) error("fake stage failure")
         val rows = when (outcome) {
             LoadOutcome.Load, LoadOutcome.Adopt -> (read.decoded as FakeFile).rows
-            LoadOutcome.Quarantine, LoadOutcome.LoadEmpty -> emptyList()
+            LoadOutcome.Quarantine, LoadOutcome.LoadEmpty, LoadOutcome.Hold -> emptyList()
         }
         return object : StagedLoad {
             override fun installLocked(txn: OwnerTxn): WatchProgressUiState {

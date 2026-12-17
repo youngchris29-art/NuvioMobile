@@ -606,6 +606,30 @@ class BarrierModelTest {
     }
 
     @Test
+    fun b24HookStartedSetsOrLeavesTheRecoveryFlag() {
+        val plain = run(inWindow(), BarrierEvent.HookStarted(accountB)).single().state
+        assertEquals(false, plain.hookRecovery, "B24: a plain hook is not a recovery hook (R-REC)")
+        val recovery = run(inWindow(), BarrierEvent.HookStarted(accountB, recovery = true)).single().state
+        assertEquals(true, recovery.hookRecovery, "B24: HookStarted(recovery = true) sets hookRecovery (R-REC)")
+        assertEquals(accountB, recovery.hookAccount)
+        // A second hook inside the same window replaces the flag, never ORs it.
+        val after = run(inWindow(), BarrierEvent.HookStarted(accountB, recovery = true), BarrierEvent.HookEnded, BarrierEvent.HookStarted(accountA)).last().state
+        assertEquals(false, after.hookRecovery, "B24: the flag follows the latest hook (R-REC)")
+    }
+
+    @Test
+    fun recoveryHookInsideAPublishWindowSetsTheWorkAccountAndTheFlagAndHookEndedClearsBoth() {
+        val window = inWindow(AccountPublished)
+        val started = run(window, BarrierEvent.HookStarted(accountB, recovery = true)).single().state
+        assertEquals(accountB, started.workAccount, "R-REC: the work account is the shown account S during the recovery hook")
+        assertEquals(true, started.hookRecovery, "R-REC: hookRecovery is set during the recovery hook")
+        val ended = run(started, BarrierEvent.HookEnded).single().state
+        assertNull(ended.hookAccount, "B25: HookEnded clears the hook account")
+        assertEquals(false, ended.hookRecovery, "B25: HookEnded clears hookRecovery (R-REC)")
+        assertEquals(ended.latestAccount, ended.workAccount)
+    }
+
+    @Test
     fun b24HookStartedOutsideAWindowIsOutOfOrder() {
         val s = open()
         val step = run(s, BarrierEvent.HookStarted(accountB)).single()
@@ -614,6 +638,9 @@ class BarrierModelTest {
         val log = assertIs<BarrierEffect.Log>(step.effects.single())
         assertTrue(log.line.startsWith("out-of-order"), log.line)
         assertNull(step.published)
+        val rec = run(s, BarrierEvent.HookStarted(accountB, recovery = true)).single()
+        assertEquals(s, rec.state, "B24: a recovery HookStarted outside a window is out of order too, flag untouched (R-REC)")
+        assertEquals(false, rec.state.hookRecovery)
     }
 
     @Test
@@ -652,6 +679,21 @@ class BarrierModelTest {
         val last = run(inWindow(), BarrierEvent.HookStarted(accountB), BarrierEvent.RecoveryRequired(RecoveryReason.FailedPublish)).last()
         assertNull(last.state.hookAccount)
         assertEquals(RecoveryReason.FailedPublish, last.state.recovery)
+    }
+
+    @Test
+    fun everyClearOfTheHookAlsoClearsTheRecoveryFlag() {
+        val clears = listOf<Pair<String, BarrierEvent>>(
+            "B11 WindowAccount" to WindowAccount(accountB),
+            "B12 WindowClosed" to WindowClosed(1),
+            "B17 RecoveryRequired" to BarrierEvent.RecoveryRequired(RecoveryReason.FailedPublish),
+            "B25 HookEnded" to BarrierEvent.HookEnded,
+        )
+        for ((row, event) in clears) {
+            val last = run(inWindow(), BarrierEvent.HookStarted(accountB, recovery = true), event).last().state
+            assertNull(last.hookAccount, "$row clears hookAccount (R-REC)")
+            assertEquals(false, last.hookRecovery, "$row clears hookRecovery (R-REC)")
+        }
     }
 
     @Test
@@ -796,6 +838,8 @@ class BarrierModelTest {
         val pending: AccountKey?,
         /** Spec r8 (B24, B25): the running hook's account, or null. */
         val hook: AccountKey? = null,
+        /** R-REC: the running hook is a recovery hook (HookStarted(recovery = true)). */
+        val hookRecovery: Boolean = false,
     )
 
     private fun alpha(s: BarrierState) = Abs(
@@ -808,6 +852,7 @@ class BarrierModelTest {
         recovery = s.recovery,
         pending = s.pendingRemoval?.account,
         hook = s.hookAccount,
+        hookRecovery = s.hookRecovery,
     )
 
     private fun concrete(a: Abs) = BarrierState(
@@ -822,6 +867,7 @@ class BarrierModelTest {
         recovery = a.recovery,
         pendingRemoval = a.pending?.let { PendingRemoval(1, it, 0) },
         hookAccount = a.hook,
+        hookRecovery = a.hookRecovery,
     )
 
     private val accounts = listOf(AccountKey.None, accountA, accountB)
@@ -836,6 +882,7 @@ class BarrierModelTest {
         }
         accounts.forEach { add(WindowAccount(it)) }
         accounts.forEach { add(BarrierEvent.HookStarted(it)) }
+        add(BarrierEvent.HookStarted(accountB, recovery = true)) // R-REC: one account is enough
         add(BarrierEvent.HookEnded)
         TransitionKind.entries.forEach { add(BarrierEvent.WindowKindChanged(it)) }
         RecoveryReason.entries.forEach { add(BarrierEvent.RecoveryRequired(it)) }
@@ -947,24 +994,24 @@ class BarrierModelTest {
                 }
             }
             is WindowAccount -> if (a.window != null) {
-                Expect(a.copy(latest = e.account, recovery = if (a.recovery == RecoveryReason.FailedWipe) a.recovery else null, hook = null), emptySet(), false)
+                Expect(a.copy(latest = e.account, recovery = if (a.recovery == RecoveryReason.FailedWipe) a.recovery else null, hook = null, hookRecovery = false), emptySet(), false)
             } else same
             is WindowClosed -> if (a.window == null) same else if (d == null && a.recovery == null) {
-                Expect(a.copy(window = null, hook = null, scopeAccount = a.latest, slot = e.slotAfter), emptySet(), true)
+                Expect(a.copy(window = null, hook = null, hookRecovery = false, scopeAccount = a.latest, slot = e.slotAfter), emptySet(), true)
             } else {
-                Expect(a.copy(window = null, hook = null), emptySet(), false)
+                Expect(a.copy(window = null, hook = null, hookRecovery = false), emptySet(), false)
             }
             is BarrierEvent.WindowKindChanged -> if (a.window != null && e.kind in windowKinds && e.kind != a.window) {
                 Expect(a.copy(window = e.kind), setOf("Revoke"), false)
             } else same
             is BarrierEvent.RecoveryRequired -> if (a.window != null) {
-                Expect(a.copy(recovery = stronger(e.reason), hook = null), emptySet(), false)
+                Expect(a.copy(recovery = stronger(e.reason), hook = null, hookRecovery = false), emptySet(), false)
             } else same
             BarrierEvent.WipeSucceeded -> if (a.window != null) Expect(a.copy(recovery = null), emptySet(), false) else same
             // B24 (spec r8): only inside a window; outside it is out of order (state unchanged, a Log only).
-            is BarrierEvent.HookStarted -> if (a.window != null) Expect(a.copy(hook = e.account), emptySet(), false) else same
+            is BarrierEvent.HookStarted -> if (a.window != null) Expect(a.copy(hook = e.account, hookRecovery = e.recovery), emptySet(), false) else same
             // B25 (spec r8).
-            BarrierEvent.HookEnded -> if (a.window != null) Expect(a.copy(hook = null), emptySet(), false) else same
+            BarrierEvent.HookEnded -> if (a.window != null) Expect(a.copy(hook = null, hookRecovery = false), emptySet(), false) else same
             is BarrierEvent.SlotRemovalRequested -> error("handled by oracle()")
         }
     }
@@ -1001,7 +1048,8 @@ class BarrierModelTest {
     @Test
     fun exhaustive() {
         val states = reachable()
-        assertTrue(states.size in 10..50_000, "reachable abstract states: ${states.size}")
+        // Spec r8: the hook account and the recovery flag took the space past 50,000 (51,672).
+        assertTrue(states.size in 10..80_000, "reachable abstract states: ${states.size}")
         RecoveryReason.entries.forEach { r ->
             assertTrue(states.any { it.recovery == r && it.drained == null && it.window == null }, "Recovery($r) not reached")
             assertTrue(states.any { it.recovery == r && it.pending != null }, "pending removal with Recovery($r) not reached")

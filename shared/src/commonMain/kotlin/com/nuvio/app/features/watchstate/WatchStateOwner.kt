@@ -377,7 +377,17 @@ object WatchStateOwner {
         try {
             store.sweepQuarantine(nowEpochMs())
             val read = store.readSlot(ref.slot)
-            val outcome = LoadDecision.decide(read.found, ref)
+            val outcome = LoadDecision.decide(read.found, ref, underRecovery = IdentityRuntime.snapshot().hookRecovery)
+            if (outcome == LoadOutcome.Hold) {
+                log.i { "[WatchState] held under recovery (R-REC) slot=${ref.slot}: the live file is another owner's, left in place" }
+                IdentityLocks.withCommit {
+                    IdentityLocks.inOwnerSection {
+                        if (load.seq < reservation.seq) setNotLoadedLocked(store, LoadState.Held(ref.account, ref.slot, reservation.seq))
+                    }
+                }
+                installed = true
+                return
+            }
             if (outcome == LoadOutcome.Quarantine) {
                 val stamp = (read.found as FileFound.Stamped).stamp
                 log.i { "[WatchState] quarantine slot=${ref.slot} stamp=${stamp.account.logName()}/${stamp.incarnation} for $ref" }
@@ -510,6 +520,25 @@ object WatchStateOwner {
         }
         accounts.forEach { account ->
             if (!store.persistControl.close(account)) log.e { "[WatchState] clear: close of ${account.logName()} did not complete" }
+        }
+    }
+
+    /** R-REC (spec r8): after a failed publish's recovery, no load of any account but [shown]; memory and view only. */
+    fun unloadUnless(shown: AccountKey) {
+        val store = progressStore ?: return
+        if (!IdentityGate.barrierMode) return
+        IdentityLocks.withCommit {
+            IdentityLocks.inOwnerSection {
+                val holder = when (val current = load) {
+                    is LoadState.Loaded -> current.ref.account
+                    is LoadState.Held -> current.account
+                    is LoadState.Unloaded -> null
+                }
+                if (holder != null && holder != shown) {
+                    log.i { "[WatchState] recovery unloads a load of another account (R-REC)" }
+                    setNotLoadedLocked(store, LoadState.Unloaded(load.seq + 1))
+                }
+            }
         }
     }
 

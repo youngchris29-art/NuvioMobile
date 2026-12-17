@@ -18,6 +18,7 @@ import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityImmediate
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.identity.IdentityRuntime
+import com.nuvio.app.core.identity.RecoveryReason
 import com.nuvio.app.core.identity.TransitionKind
 import com.nuvio.app.core.identity.resetIdentityForTest
 import com.nuvio.app.features.profiles.NuvioProfile
@@ -41,12 +42,14 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -148,11 +151,21 @@ class BootPublishLoadOrderTest {
 
     // ------------------------------------------------------------------------------ store helpers
 
-    private fun quarantinedKeys(): Set<String> =
-        WatchProgressStorage.loadKey(quarantineIndexKey)
-            ?.let { raw -> runCatching { json.decodeFromString(MapSerializer(String.serializer(), Long.serializer()), raw) }.getOrNull() }
-            ?.keys
-            .orEmpty()
+    /**
+     * The keys the quarantine index lists. Tolerant of the index format: the tip's `Map<String, Long>` and the
+     * O1a record format (a JSON object keyed by copy key, or an array of strings / objects with a "key" field).
+     */
+    private fun quarantinedKeys(): Set<String> {
+        val raw = WatchProgressStorage.loadKey(quarantineIndexKey) ?: return emptySet()
+        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return emptySet()
+        return when (root) {
+            is JsonObject -> root.keys
+            is JsonArray -> root.mapNotNullTo(mutableSetOf()) { element ->
+                (element as? JsonPrimitive)?.content ?: ((element as? JsonObject)?.get("key") as? JsonPrimitive)?.content
+            }
+            else -> emptySet()
+        }
+    }
 
     private fun clearStore() {
         quarantinedKeys().forEach(WatchProgressStorage::removeKey)
@@ -188,10 +201,17 @@ class BootPublishLoadOrderTest {
      * is NOT touched. [ensureLoaded] runs as the hook's first step (the list load).
      */
     private fun launch(who: Who, ensureLoaded: () -> Unit = {}) {
+        prepareLaunch(who, ensureLoaded)
+        IdentityImmediate.publishAuth(AuthState.Authenticated(who.userId, null, who.isAnonymous)) {}
+        IdentityImmediate.chainEnded()
+    }
+
+    /** [launch] up to, not including, the publish: boot barrier, owner, hooks. [profilesOf] is the list in memory. */
+    private fun prepareLaunch(profilesOf: Who, ensureLoaded: () -> Unit = {}) {
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
         WatchStateOwner.resetForTest()
         WatchProgressRepository.ownedPersistQueue.resetForTest()
-        profiles = profileStateFor(who)
+        profiles = profileStateFor(profilesOf)
         WatchStateOwner.profileState = { profiles }
         // Production reloads a section-refused slot through IdentityBarrier.selectProfile on a scope
         // (WatchStateOwner.kt:104, requestReloadLocked :540). The test records the request and runs the
@@ -211,9 +231,6 @@ class BootPublishLoadOrderTest {
         IdentityAccountHooks.resetAddons = {}
         IdentityAccountHooks.activeSlot = { slot }
         IdentityAccountHooks.fanOut = { _ -> WatchStateOwner.load(); emptyList() }
-
-        IdentityImmediate.publishAuth(AuthState.Authenticated(who.userId, null, who.isAnonymous)) {}
-        IdentityImmediate.chainEnded()
     }
 
     /** The app's restore-select after boot: a profile apply of the active slot, run under the settled account. */
@@ -736,24 +753,204 @@ class BootPublishLoadOrderTest {
         assertTrue(problems.isEmpty(), report(problems))
     }
 
+    // ---------------------------------------------------------------- T64: a failed publish, R-REC
+
+    private val failedT = Who("user-fail-t", isAnonymous = false, rowId = "srv-fail-t")
+    private val shownAccount = Who("user-fail-s", isAnonymous = false, rowId = "srv-fail-s")
+
+    private fun whoOf(userId: String): Who = listOf(failedT, shownAccount, guest, signedIn).first { it.userId == userId }
+
+    private enum class Failure(val label: String) {
+        /** F1: T's fan-out throws after its load step installed T's file. */
+        FanOutAfterLoad("F1"),
+
+        /** F2: T's hook succeeded, the auth write throws. */
+        AuthWrite("F2"),
+
+        /** F3a: T's fan-out throws, and the recovery hook throws before its load. */
+        RecoveryBeforeLoad("F3a"),
+
+        /** F3b: T's fan-out throws, and the recovery hook throws after its load. */
+        RecoveryAfterLoad("F3b"),
+    }
+
+    /** What the shown account S is: a cold launch with nothing published (null), an account or a guest. */
+    private fun shownLabel(shown: Who?): String = when {
+        shown == null -> "S=None (cold launch)"
+        shown.isAnonymous -> "S=guest"
+        else -> "S=account"
+    }
+
     /**
-     * A publish whose fan-out throws after the load step: the shown account (a guest with a stamped
-     * file) must keep its file and have its entries loaded once chainEnded's recovery has run.
+     * T64 / R-REC. The shown S is current; the slot's live file is stamped for T (an account with its own
+     * server row); T's publish fails per [failure]; chainEnded runs the recovery to S. The file must never
+     * be quarantined (by T's load, which is L2, or by S's recovery, which is L1 and must be `Held`), the
+     * owner must hold no load for T and show no T rows, the barrier must be in Recovery(FailedPublish), and
+     * a retry publish of T must load the file (L2) and clear the recovery.
+     */
+    private fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(shown: Who?, failure: Failure) {
+        val tag = "[T64 ${failure.label} ${shownLabel(shown)}]"
+        val problems = mutableListOf<String>()
+
+        // The shown S is current. S None: a fresh barrier, nothing published. Otherwise S booted on an empty store.
+        if (shown == null) prepareLaunch(guest) else launch(shown)
+        // The slot's live file is stamped for T, seeded after S's boot so it is the file the publish meets.
+        seedStampedFor(failedT, "tt-t1", "tt-t2")
+        val before = WatchProgressStorage.loadKey(watchProgressPayloadKey(slot))
+        assertNotNull(before, "$tag R-REC fixture: T's stamped file was not seeded")
+
+        var failT = failure != Failure.AuthWrite
+        IdentityAccountHooks.ensureLoaded = { id -> profiles = profileStateFor(whoOf(id)) }
+        IdentityAccountHooks.fanOut = { _ ->
+            WatchStateOwner.load()
+            // Fails only inside T's hook (the work account is T's), never in the recovery hook for S.
+            if (failT && IdentityRuntime.snapshot().workAccount == failedT.published) listOf("watchProgress") else emptyList()
+        }
+        when (failure) {
+            Failure.RecoveryBeforeLoad -> IdentityImmediate.recoverAfterFailedPublish = { _, _ ->
+                throw IllegalStateException("test: the recovery hook throws before its load")
+            }
+            Failure.RecoveryAfterLoad -> IdentityImmediate.recoverAfterFailedPublish = { _, shownKey ->
+                IdentityAccountHooks.accountPublished(shownKey)
+                throw IllegalStateException("test: the recovery hook throws after its load")
+            }
+            else -> Unit
+        }
+
+        if (failure == Failure.AuthWrite) {
+            assertFailsWith<IllegalStateException>("$tag F2 the auth write must throw out of publishAuth") {
+                IdentityImmediate.publishAuth(AuthState.Authenticated(failedT.userId, null, false)) {
+                    throw IllegalStateException("test: the auth write throws")
+                }
+            }
+        } else {
+            assertFailsWith<FanOutFailed>("$tag T's fan-out must throw out of publishAuth") {
+                IdentityImmediate.publishAuth(AuthState.Authenticated(failedT.userId, null, false)) {}
+            }
+        }
+        IdentityImmediate.chainEnded()
+
+        val observed = observe("$tag after the failed publish and its recovery")
+        println("BOOT-ORDER ${observed.describe()}")
+        // I1: T's file is live, byte-identical, never quarantined.
+        if (WatchProgressStorage.loadKey(watchProgressPayloadKey(slot)) != before) {
+            problems += "$tag I1 (R-REC): T's stamped file is gone or changed (not byte-identical)"
+        }
+        if (observed.quarantined.isNotEmpty()) {
+            problems += "$tag I1 (R-REC): T's file was quarantined (index has ${observed.quarantined.size} entry)"
+        }
+        // I2: the owner holds no load for T, and its view shows no T rows.
+        val state = WatchStateOwner.loadStateForTest()
+        val holdsT = (state is LoadState.Loaded && state.ref.account == failedT.published) ||
+            (state is LoadState.Held && state.account == failedT.published)
+        if (holdsT) problems += "$tag I2 (R-REC): the owner still holds a load for T: $state"
+        val expectsHeld = shown != null && failure != Failure.RecoveryBeforeLoad
+        if (expectsHeld) {
+            if (state !is LoadState.Held || state.account != shown!!.published) {
+                problems += "$tag R-REC (ii): expected Held(S) after S's recovery load met T's file, got $state"
+            }
+            if (traceSnapshot().none { it.contains("held under recovery (R-REC)") }) {
+                problems += "$tag R-REC (ii): no trace line contains \"held under recovery (R-REC)\""
+            }
+        } else if (state !is LoadState.Unloaded) {
+            problems += "$tag R-REC (i): expected Unloaded (S None, or a recovery that threw before its load), got $state"
+        }
+        val tRows = observed.viewIds.intersect(setOf("tt-t1", "tt-t2"))
+        if (tRows.isNotEmpty()) problems += "$tag I2 (R-REC): the view shows T's rows ${tRows.sorted()}"
+        if (IdentityRuntime.snapshot().recovery != RecoveryReason.FailedPublish) {
+            problems += "$tag R-REC: expected Recovery(FailedPublish), got ${IdentityRuntime.snapshot().recovery}"
+        }
+        assertTrue(problems.isEmpty(), report(problems))
+
+        // The retry publish of T (the fan-out no longer throws) loads the live file (L2) and clears the recovery.
+        failT = false
+        IdentityImmediate.recoverAfterFailedPublish = { _, shownKey -> IdentityImmediate.onAccountPublished(shownKey) }
+        IdentityImmediate.publishAuth(AuthState.Authenticated(failedT.userId, null, false)) {}
+        IdentityImmediate.chainEnded()
+        val retried = observe("$tag retry publish of T")
+        println("BOOT-ORDER ${retried.describe()}")
+        check(problems, retried, setOf("tt-t1", "tt-t2"), failedT.published, rule = "T64 retry L2 ${failure.label} ${shownLabel(shown)}")
+        if (retried.fileStamp?.account?.startsWith("account:") != true) {
+            problems += "$tag T64 retry: the live file is no longer stamped for an account (${retried.stampKindOf()})"
+        }
+        if (IdentityRuntime.snapshot().recovery != null) {
+            problems += "$tag T64 retry: the successful publish did not clear Recovery (B18): ${IdentityRuntime.snapshot().recovery}"
+        }
+        assertTrue(problems.isEmpty(), report(problems))
+    }
+
+    @Test
+    fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile_F1_coldLaunch() =
+        failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(null, Failure.FanOutAfterLoad)
+
+    @Test
+    fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile_F1_shownAccount() =
+        failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(shownAccount, Failure.FanOutAfterLoad)
+
+    @Test
+    fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile_F1_shownGuest() =
+        failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(guest, Failure.FanOutAfterLoad)
+
+    @Test
+    fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile_F2_coldLaunch() =
+        failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(null, Failure.AuthWrite)
+
+    @Test
+    fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile_F2_shownAccount() =
+        failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(shownAccount, Failure.AuthWrite)
+
+    @Test
+    fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile_F2_shownGuest() =
+        failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(guest, Failure.AuthWrite)
+
+    @Test
+    fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile_F3a_coldLaunch() =
+        failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(null, Failure.RecoveryBeforeLoad)
+
+    @Test
+    fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile_F3a_shownAccount() =
+        failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(shownAccount, Failure.RecoveryBeforeLoad)
+
+    @Test
+    fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile_F3a_shownGuest() =
+        failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(guest, Failure.RecoveryBeforeLoad)
+
+    @Test
+    fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile_F3b_coldLaunch() =
+        failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(null, Failure.RecoveryAfterLoad)
+
+    @Test
+    fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile_F3b_shownAccount() =
+        failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(shownAccount, Failure.RecoveryAfterLoad)
+
+    @Test
+    fun failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile_F3b_shownGuest() =
+        failedPublishRecoveryNeverQuarantinesTheFailedAccountsFile(guest, Failure.RecoveryAfterLoad)
+
+    /**
+     * Characterisation of an order production does not reach (note section 0b; spec 2.14 residual): a
+     * guest S shown on its own stamped file (two saves), an account T published over it with no wipe, and
+     * T's fan-out throwing after its load. T's load meets S's file under T's ref, so L1 quarantines it, and
+     * the copy is kept (R-REC protects T's file from S's recovery, not S's file from T's load). Recovery to
+     * S then installs `Loaded(ref(S))` empty (L5) in Recovery(FailedPublish): S's saves are refused there,
+     * not lost by the owner's choice. S is not stuck: its next cold launch loads L5 empty, admits the first
+     * save at once, and the launch after loads it. Restore of the copy is O1b's.
      */
     @Test
-    fun hookThatThrowsAfterTheLoadStepLeavesTheShownAccountsFileLive() {
+    fun characterisationGuestFileQuarantinedByAnAccountPublishedOverItWithNoWipe() {
         val problems = mutableListOf<String>()
         // Setup does not depend on the boot-order bug: boot the guest on an empty store, let the app's
         // restore-select reload the slot under the settled guest, then save twice so the file is stamped
-        // for the guest. Only the failing publish below is under test.
+        // for the guest.
         launch(guest)
         restoreSelect()
         writeThroughRepository("save 1 by guest", "tt-g-1", firstSaveAdmitted = false)?.let { problems += it }
         writeThroughRepository("save 2 by guest", "tt-g-2", firstSaveAdmitted = false)?.let { problems += it }
-        println("BOOT-ORDER failing hook: ${observe("guest saved").describe()}")
+        assertTrue(problems.isEmpty(), "T64c fixture: " + report(problems))
+        println("BOOT-ORDER T64c: ${observe("guest saved").describe()}")
 
         var fanOutCalls = 0
-        IdentityAccountHooks.ensureLoaded = { id -> profiles = profileStateFor(if (id == signedIn.userId) signedIn else guest) }
+        IdentityAccountHooks.ensureLoaded = { id -> profiles = profileStateFor(whoOf(id)) }
         IdentityAccountHooks.fanOut = { _ ->
             WatchStateOwner.load()
             fanOutCalls++
@@ -764,10 +961,51 @@ class BootPublishLoadOrderTest {
         }
         IdentityImmediate.chainEnded()
 
-        val observed = observe("after the failed publish and its recovery")
+        val observed = observe("T64c after the failed publish and its recovery")
         println("BOOT-ORDER ${observed.describe()} fanOutCalls=$fanOutCalls")
-        check(problems, observed, setOf("tt-g-1", "tt-g-2"), guest.published)
+
+        // T's load quarantined S's file (L1), and the copy is kept on disk under an indexed key.
+        if (observed.quarantined.isEmpty()) {
+            problems += "[T64c L1] no quarantine key: T's load did not set S's stamped file aside"
+        }
+        val copies = observed.quarantined.mapNotNull { key -> WatchProgressStorage.loadKey(key) }
+        if (observed.quarantined.isNotEmpty() && (copies.size != observed.quarantined.size || copies.none { it.contains("tt-g-1") && it.contains("tt-g-2") })) {
+            problems += "[T64c] the quarantined copy is not on disk with both of S's saves (keys=${observed.quarantined.size}, readable=${copies.size})"
+        }
+        // Recovery to S: Loaded(ref(S)), no entries, Recovery(FailedPublish).
+        val state = WatchStateOwner.loadStateForTest()
+        if (state !is LoadState.Loaded || state.ref.account != guest.published) {
+            problems += "[T64c R-REC] expected Loaded(ref(S)) after the recovery, got $state"
+        }
+        if (observed.viewIds.isNotEmpty()) problems += "[T64c] S's view should be empty after the quarantine, got ${observed.viewIds.sorted()}"
+        if (IdentityRuntime.snapshot().recovery != RecoveryReason.FailedPublish) {
+            problems += "[T64c] expected Recovery(FailedPublish), got ${IdentityRuntime.snapshot().recovery}"
+        }
         assertTrue(problems.isEmpty(), report(problems))
+
+        // S's save in Recovery is refused (B18): the section never reaches the view.
+        WatchProgressRepository.upsertPlaybackProgress(sweepSession("tt-g-recovery", profileId = slot), sweepSnapshot(60_000L), syncRemote = false)
+        if (WatchStateOwner.view.value.progress.entries.any { it.videoId == "tt-g-recovery" }) {
+            problems += "[T64c B18] S's save in Recovery(FailedPublish) was admitted; every section must be refused there"
+        }
+        assertTrue(problems.isEmpty(), report(problems))
+
+        // S's next cold launch loads L5 empty and admits the first save at once; the launch after loads it.
+        launch(guest)
+        val coldLaunch = observe("T64c next cold launch of S")
+        println("BOOT-ORDER ${coldLaunch.describe()}")
+        if (coldLaunch.loadedRef?.account != guest.published) {
+            problems += "[T64c] S's next cold launch did not load under S: ${coldLaunch.describe()}"
+        }
+        if (coldLaunch.viewIds.isNotEmpty()) problems += "[T64c L5] S's next cold launch should be empty, got ${coldLaunch.viewIds.sorted()}"
+        writeThroughRepository("T64c first save at S's next cold launch", "tt-g-3", firstSaveAdmitted = true)?.let { problems += it }
+        launch(guest)
+        val after = observe("T64c the launch after")
+        println("BOOT-ORDER ${after.describe()}")
+        if (after.loadedRef?.account != guest.published || after.viewIds != setOf("tt-g-3")) {
+            problems += "[T64c] the launch after did not load S's first save: ${after.describe()}"
+        }
+        assertEquals(emptyList<String>(), problems, report(problems))
     }
 }
 

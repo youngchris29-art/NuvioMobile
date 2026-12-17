@@ -640,7 +640,7 @@ object WatchProgressRepository {
         override fun stage(ref: ProfileRef, read: SlotRead, outcome: LoadOutcome): StagedLoad {
             val payload = when (outcome) {
                 LoadOutcome.Load, LoadOutcome.Adopt -> read.decoded as? StoredWatchProgressPayload
-                LoadOutcome.Quarantine, LoadOutcome.LoadEmpty -> null
+                LoadOutcome.Quarantine, LoadOutcome.LoadEmpty, LoadOutcome.Hold -> null
             } ?: StoredWatchProgressPayload()
             val source = effectiveWatchProgressSource(
                 requestedSource = TrackingSettingsRepository.uiState.value.watchProgressSource,
