@@ -624,6 +624,9 @@ final class InlineTrailerCardModel: ObservableObject {
         collapseStage(trigger: "redwell")
         setPhase(.dwelling)
         let key = TrailerResolutionCache.key(type: item.type, id: item.id)
+        // O1s M1 (Codex r1): the cache epoch is taken when the chain is armed, not when a queued step
+        // runs, and handed to every step after it, so a step that starts after the session ended stores nothing.
+        let epoch = TrailerResolutionCache.shared.epoch
         dwellTask = Task { [weak self] in
             // M4/FEAT-52: read once per dwell.
             let delay = TrailerStartDelay.current()
@@ -651,7 +654,7 @@ final class InlineTrailerCardModel: ObservableObject {
                 case .start(let via):
                     model.noteGateStart(key: key, delay: delay, focusAt: focusAt,
                                         restAt: restBegan.map { $0 - focusAt }, startAt: now - focusAt, via: via)
-                    await model.expand(item)
+                    await model.expand(item, epoch: epoch)
                     return
                 case .wait(let seconds):
                     try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
@@ -811,7 +814,7 @@ final class InlineTrailerCardModel: ObservableObject {
                 // succeeded — its own early-return guard can reject it (e.g. focus already moved
                 // off `activeKey`), and treating that as "retrying" would fall through to
                 // `collapse()` being skipped below while nothing is actually resolving.
-                retrying = retryNextCandidate(key: activeKey, startIndex: candidateIndex + 1)
+                retrying = retryNextCandidate(key: activeKey, startIndex: candidateIndex + 1, epoch: playbackEpoch)
             }
         }
         if InlineTrailerCoordinator.shared.recordPlaybackFailure() {
@@ -1186,10 +1189,9 @@ final class InlineTrailerCardModel: ObservableObject {
 
     // MARK: Expansion + resolution
 
-    private func expand(_ item: MetaPreview) async {
+    private func expand(_ item: MetaPreview, epoch: Int) async {
         let key = TrailerResolutionCache.key(type: item.type, id: item.id)
-        let epoch = TrailerResolutionCache.shared.epoch   // O1s M1: every store below carries it
-        playbackEpoch = epoch
+        playbackEpoch = epoch   // O1s M1: the dwell's epoch; every store below carries it
         // Every skip below must leave `.idle`, not the `.dwelling` the timer fired from: a parked
         // `.dwelling` renders identically to idle on the card, but `phase != .idle` is also the
         // hero carousel's "attempt in progress" hold (FEAT-25) — leaving it set would hold the
@@ -1270,7 +1272,7 @@ final class InlineTrailerCardModel: ObservableObject {
                 guard let servable else {
                     if TrailerProbe.enabled { NSLog("[TrailerPipeline] expand branch=resolvedStale key=%@", key) }
                     TrailerResolutionCache.shared.invalidate(key: key)
-                    startResolution(item, key: key)
+                    startResolution(item, key: key, epoch: epoch)
                     return
                 }
                 if servable != url {
@@ -1322,7 +1324,7 @@ final class InlineTrailerCardModel: ObservableObject {
                 }
             }
             if TrailerProbe.enabled { NSLog("[TrailerPipeline] expand branch=miss key=%@", key) }
-            startResolution(item, key: key)
+            startResolution(item, key: key, epoch: epoch)
         }
     }
 
@@ -1368,11 +1370,11 @@ final class InlineTrailerCardModel: ObservableObject {
     /// `resolve()` promotes it to `.expandedStatic`, and only once it has proof there's something
     /// to show: a selectable trailer AND a held extraction ticket (P-1c). Shared by the cache-miss
     /// path and B3's stale-token path, which are the same thing from here on.
-    private func startResolution(_ item: MetaPreview, key: String) {
+    private func startResolution(_ item: MetaPreview, key: String, epoch: Int) {
         activeKey = key
         guard resolvingKey != key else { return }
         resolvingKey = key
-        Task { [weak self] in await self?.resolve(item, key: key) }
+        Task { [weak self] in await self?.resolve(item, key: key, epoch: epoch) }
     }
 
     /// Collapses the card — usually a silent no-op, not "resolution concluded there's nothing to
@@ -1389,7 +1391,7 @@ final class InlineTrailerCardModel: ObservableObject {
 
     /// cache miss → meta (peek, else fetch) → best trailer → extraction → playable URL. Mirrors
     /// `DetailViewModel.resolveTrailerIfNeeded`, just with Swift-side deadlines and the cache.
-    private func resolve(_ item: MetaPreview, key: String) async {
+    private func resolve(_ item: MetaPreview, key: String, epoch: Int) async {
         // Finding 6 (BUG-101 follow-up, r2): see the CONTRACT on `resolvingKey`. This function
         // owns `resolvingKey` for `key` from the moment `startResolution` set it — EXCEPT when it
         // hands the walk off to `retryNextCandidate` (a repack failure on its own extraction,
@@ -1398,7 +1400,6 @@ final class InlineTrailerCardModel: ObservableObject {
         // clearing a key `retryNextCandidate` is still walking.
         var retryOwnsResolution = false
         defer { if !retryOwnsResolution, resolvingKey == key { resolvingKey = nil } }
-        let epoch = TrailerResolutionCache.shared.epoch   // O1s M1
 
         let type = item.type
         let id = item.id
@@ -1574,7 +1575,7 @@ final class InlineTrailerCardModel: ObservableObject {
         // when the hand-off was actually accepted, so a rejection falls through to this
         // function's own `defer` and releases the key instead of leaving it latched with no
         // resolver running (which would strand a later refocus in `.dwelling` forever).
-        retryOwnsResolution = retryNextCandidate(key: key, startIndex: candidateIndex + 1)
+        retryOwnsResolution = retryNextCandidate(key: key, startIndex: candidateIndex + 1, epoch: epoch)
     }
 
     /// BUG-101: tries `candidates[startIndex..<min(candidates.count, 3)]` in ranked order, stopping
@@ -1646,10 +1647,9 @@ final class InlineTrailerCardModel: ObservableObject {
     /// this function nor anything it started will release `resolvingKey` on a rejected hand-off,
     /// so the caller is the only one left who can — see the CONTRACT on `resolvingKey`.
     @discardableResult
-    private func retryNextCandidate(key: String, startIndex: Int) -> Bool {
+    private func retryNextCandidate(key: String, startIndex: Int, epoch: Int) -> Bool {
         guard activeKey == key else { return false }
         resolvingKey = key
-        let epoch = TrailerResolutionCache.shared.epoch   // O1s M1
         Task { [weak self] in
             guard let self else { return }
             guard let extractionTicket = InlineTrailerCoordinator.shared.beginExtraction() else {
@@ -1709,7 +1709,7 @@ final class InlineTrailerCardModel: ObservableObject {
             // the recursive call re-claims `resolvingKey` (a no-op, already held) and stays the
             // owner; releasing here and reclaiming a beat later would open the exact window this
             // fix closes.
-            self.retryNextCandidate(key: key, startIndex: result.index + 1)
+            self.retryNextCandidate(key: key, startIndex: result.index + 1, epoch: epoch)
         }
         return true
     }
