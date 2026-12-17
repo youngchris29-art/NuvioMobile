@@ -169,6 +169,10 @@ struct ContentView: View {
         session = next
         next.start()
         SessionLog.start(next, via: via)
+        #if DEBUG
+        let replaceAfter = UserDefaults.standard.double(forKey: "debug.identityReplaceActiveRowAfterSec")
+        if replaceAfter > 0 { ProfileFrameModel.shared.debugReplaceActiveRow(afterSec: replaceAfter) }
+        #endif
         selectedTab = 0
         settingsPath = []
         settingsLastCategory = nil

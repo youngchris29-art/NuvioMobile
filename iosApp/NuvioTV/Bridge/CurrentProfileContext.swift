@@ -129,6 +129,22 @@ final class ProfileFrameModel: ObservableObject {
         publish(pairing.frame)
     }
 
+    #if DEBUG
+    /// `-debug.identityReplaceActiveRowAfterSec`: after the delay, feeds the pairing the same list with the
+    /// active slot's row under a new id (same token), so the S4 preflight ends the session with `replaced`.
+    /// A guest session tracks no row id (guest rows have none), so for a guest the row is dropped instead
+    /// (`noDisplayed`): the only list change a guest session can see.
+    func debugReplaceActiveRow(afterSec: Double) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(afterSec * 1_000_000_000))
+            guard let state = frame?.state, let a = state.activeProfile else { return }
+            let row = a.doCopy(id: a.id + "-replaced", userId: a.userId, profileIndex: a.profileIndex, name: a.name + " X", avatarColorHex: a.avatarColorHex, avatarId: a.avatarId, avatarUrl: a.avatarUrl, usesPrimaryAddons: a.usesPrimaryAddons, usesPrimaryPlugins: a.usesPrimaryPlugins, pinEnabled: a.pinEnabled, pinLockedUntil: a.pinLockedUntil, createdAt: a.createdAt, updatedAt: a.updatedAt)
+            let signedIn = state.listToken?.account is AccountKeyAccount
+            receive(state: state.doCopy(profiles: state.profiles.compactMap { $0.profileIndex == a.profileIndex ? (signedIn ? row : nil) : $0 }, activeProfile: signedIn ? row : a, isLoaded: state.isLoaded, hasEverSelectedProfile: state.hasEverSelectedProfile, rememberLastProfileEnabled: state.rememberLastProfileEnabled, listToken: state.listToken, activeRowRevision: state.activeRowRevision))
+        }
+    }
+    #endif
+
     /// O1s S4: installed by `ContentView`; may end the session before a frame is assigned.
     var preflight: ((CurrentProfileFrame) -> Void)?
 
