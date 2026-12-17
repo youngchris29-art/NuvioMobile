@@ -179,16 +179,16 @@ class PublishHookCredentialContextTest {
         )
         assertEquals(expected, run.published, "T65 $case: the work account inside the hook was kind=${kind(run.published)}, published kind=${kind(expected)}")
         // The Trakt load made with the context was admitted: the store holds this account's sign-in.
-        assertEquals("slug-$user", run.traktUserAfterContext, "T65 $case: the Trakt load with the context was not admitted (store does not hold the published account's sign-in)")
+        assertTrue("slug-$user" == run.traktUserAfterContext, "T65 $case: the Trakt load with the context was not admitted (store does not hold the published account's sign-in)")
         // The MDBList load made with the context was admitted: the store moved to the slot and holds its token.
         assertEquals(slot, run.mdbSlotAfterContext, "T65 $case: the MDBList load with the context was not admitted (store did not move to slot $slot)")
-        assertEquals("mdb-access-$user", run.mdbTokenAfterContext, "T65 $case: the MDBList store does not hold the published account's token after the context load")
+        assertTrue("mdb-access-$user" == run.mdbTokenAfterContext, "T65 $case: the MDBList store does not hold the published account's token after the context load")
         // The context-less loads inside the window were refused (Closed): nothing loaded before the context's own load.
         assertEquals(false, run.contextlessGateAdmitted, "T65 $case (b): a context-less credential load inside the window was admitted")
         assertTrue(!run.contextlessGateLoaderRan, "T65 $case (b): the context-less gate ran its loader")
-        assertNull(run.traktUserAfterContextless, "T65 $case (b): a context-less TraktAuthRepository.ensureLoaded loaded inside the window")
+        assertTrue(run.traktUserAfterContextless == null, "T65 $case (b): a context-less TraktAuthRepository.ensureLoaded loaded inside the window")
         assertEquals(1, run.mdbSlotAfterContextless, "T65 $case (b): a context-less MdbListTracker.ensureLoaded moved the store inside the window")
-        assertNull(run.mdbTokenAfterContextless, "T65 $case (b): a context-less MdbListTracker.ensureLoaded loaded a token inside the window")
+        assertTrue(run.mdbTokenAfterContextless == null, "T65 $case (b): a context-less MdbListTracker.ensureLoaded loaded a token inside the window")
     }
 
     @Test
@@ -238,7 +238,7 @@ class PublishHookCredentialContextTest {
         }
         IdentityImmediate.accountWipe { AccountDataCleanerProvider.cleaner.wipe() }
         assertNull(TraktAuthRepository.currentUserSlug(), "T65 A then B: the wipe left A's Trakt sign-in in memory")
-        assertNull(MdbListTracker.store.authorization(), "T65 A then B: the wipe left A's MDBList token in memory")
+        assertTrue(MdbListTracker.store.authorization() == null, "T65 A then B: the wipe left A's MDBList token in memory")
 
         // B's own data, then B's accept publishes B (the serial changed with the new session).
         seedCredentials("b")
@@ -260,7 +260,7 @@ class PublishHookCredentialContextTest {
         publish(AuthState.Authenticated("user-ctx-c", null, false))
         val run = seen.single()
         assertEquals(false, run.contextlessGateAdmitted, "T65 context-less Trakt load: the gate admitted it inside the window")
-        assertNull(run.traktUserAfterContextless, "T65 context-less Trakt load: TraktAuthRepository.ensureLoaded loaded inside the window")
-        assertEquals("slug-c", run.traktUserAfterContext, "T65 context-less Trakt load: the context's own load, right after, was not admitted")
+        assertTrue(run.traktUserAfterContextless == null, "T65 context-less Trakt load: TraktAuthRepository.ensureLoaded loaded inside the window")
+        assertTrue("slug-c" == run.traktUserAfterContext, "T65 context-less Trakt load: the context's own load, right after, was not admitted")
     }
 }

@@ -62,7 +62,7 @@ internal object WatchProgressQuarantine {
     internal const val MAX_PER_SLOT = 16
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** Tests only: true makes the named step fail (copy, readBack, index, indexReadBack, evictRemove, evictIndex, beforeRemove). */
+    /** Tests only: true makes the named step fail (copy, readBack, index, indexReadBack, evictRemove, evictIndex; beforeRemove is a seam only: its answer is ignored). */
     internal var faultForTest: (step: String) -> Boolean = { false }
 
     /** The stamp part of [slot]'s copy names; each copy adds `-<epoch ms>` and, on a collision, `-<n>`. */
@@ -73,8 +73,8 @@ internal object WatchProgressQuarantine {
 
     /**
      * L1/L3 (spec r8, 2.10): copies [slot]'s live file to a key never used before, reads it back, and
-     * only then removes the live file. False when the copy failed: the live file stays and the caller
-     * holds the slot. Runs in the load step, outside the commit lock.
+     * only then removes the live file. False when the copy failed or the live file changed after the
+     * copy: the live file stays and the caller holds the slot. Runs in the load step, outside the commit lock.
      */
     fun quarantine(slot: Int, stamp: FileStamp, ref: ProfileRef, entries: Int?, nowEpochMs: Long): Boolean {
         val liveKey = watchProgressPayloadKey(slot)
@@ -98,7 +98,8 @@ internal object WatchProgressQuarantine {
         }
         // Re-read before removing: a write that landed since the copy keeps the live file and holds the
         // slot. Nothing excludes one after this re-read (best-effort, O1b's drain; triage r8 P2 #1).
-        if (faultForTest("beforeRemove") || WatchProgressStorage.loadKey(liveKey) != raw) {
+        faultForTest("beforeRemove")
+        if (WatchProgressStorage.loadKey(liveKey) != raw) {
             log.e { "[WatchState] slot $slot changed after its quarantine copy; the live file stays and the slot is held" }
             return false
         }

@@ -201,7 +201,7 @@ object WatchStateOwner {
         when (outcome.change) {
             AdmissionChange.None -> Unit
             AdmissionChange.MarkReplaced -> markReplacedLocked("admission $site")
-            AdmissionChange.RequestReload -> requestReloadLocked(token.scope.slot, "settled elsewhere ($site)")
+            AdmissionChange.RequestReload -> requestReloadLocked(token.scope.slot, "settled elsewhere ($site)", defect = true)
         }
         return when (val verdict = outcome.verdict) {
             AdmissionVerdict.Admit -> {
@@ -378,11 +378,11 @@ object WatchStateOwner {
             store.sweepQuarantine(nowEpochMs())
             val read = store.readSlot(ref.slot)
             val outcome = LoadDecision.decide(read.found, ref, underRecovery = IdentityRuntime.snapshot().hookRecovery)
-            // Spec r8, 2.10: a quarantine whose copy failed holds the slot like R-REC; the live file stays.
-            val copyFailed = outcome == LoadOutcome.Quarantine && !store.quarantine(ref, (read.found as FileFound.Stamped).stamp, read)
-            if (outcome == LoadOutcome.Hold || copyFailed) {
+            // Spec r8, 2.10: a quarantine that left the live file (copy failed, or the file changed) holds the slot like R-REC.
+            val leftLive = outcome == LoadOutcome.Quarantine && !store.quarantine(ref, (read.found as FileFound.Stamped).stamp, read)
+            if (outcome == LoadOutcome.Hold || leftLive) {
                 log.i {
-                    if (copyFailed) "[WatchState] held: the quarantine copy failed slot=${ref.slot}, the live file is left in place"
+                    if (leftLive) "[WatchState] held: the quarantine left the live file in place slot=${ref.slot} (copy failed or the file changed)"
                     else "[WatchState] held under recovery (R-REC) slot=${ref.slot}: the live file is another owner's, left in place"
                 }
                 IdentityLocks.withCommit {
@@ -583,7 +583,8 @@ object WatchStateOwner {
     }
 
     /** Y: a select of [slot]'s current row, origin IncarnationChanged, launched after the outermost unlock; once per row. */
-    private fun requestReloadLocked(slot: Int, why: String) {
+    /** [defect]: the NotLoaded self-heal, a defect signal after a clean publication (note 1b): logged at warning. */
+    private fun requestReloadLocked(slot: Int, why: String, defect: Boolean = false) {
         val state = profileState()
         val displayed = state.displayedRow(slot)
         val key = slot to displayed?.toIdentity()?.incarnation
@@ -594,7 +595,7 @@ object WatchStateOwner {
             return
         }
         reloadRequestedFor = key
-        log.w { "[WatchState] reload requested slot=$slot ($why)" }
+        if (defect) log.w { "[WatchState] reload requested slot=$slot ($why)" } else log.i { "[WatchState] reload requested slot=$slot ($why)" }
         IdentityLocks.afterCommitUnlock { launchReload(request) }
     }
 

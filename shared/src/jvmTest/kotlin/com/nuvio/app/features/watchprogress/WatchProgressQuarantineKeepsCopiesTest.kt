@@ -299,14 +299,14 @@ class WatchProgressQuarantineKeepsCopiesTest {
     }
 
     /**
-     * P2 #1: a write landing between the copy and the removal. The "beforeRemove" seam writes a newer payload to the live key;
+     * P2 #1: a write landing between the copy and the re-read. The "beforeRemove" seam writes a newer payload to the live key;
      * the quarantine re-reads the live key, sees different bytes, keeps the live file and returns false.
      *
      * This proves only the window up to the re-read. A write that lands after the re-read and before the removal is the
      * best-effort remainder (O1b); no test claims that window is closed.
      */
     @Test
-    fun d_aWriteLandingBeforeTheRemoveKeepsTheLiveFileAndTheCopy() {
+    fun d_aWriteLandingBeforeTheReReadKeepsTheLiveFileAndTheCopy() {
         val older = "OLDER-BYTES-COPIED"
         val newer = "NEWER-BYTES-LANDED-LATE"
         saveLive(1, older)
@@ -319,18 +319,6 @@ class WatchProgressQuarantineKeepsCopiesTest {
         assertEquals(newer, live(1), fail("d/beforeRemove", "the live file must hold the NEWER bytes, never be removed"))
         assertEquals(older, WatchProgressStorage.loadKey(copyKey(1, stampA, 1_000)), fail("d/beforeRemove", "the copy with the older bytes stays on disk"))
         assertTrue(copyKey(1, stampA, 1_000) in index().keys, fail("d/beforeRemove", "the copy stays indexed"))
-    }
-
-    /** P2 #1, same seam answering true: the fault itself makes the quarantine keep the live file. */
-    @Test
-    fun d_aBeforeRemoveFaultKeepsTheLiveFileAndTheCopy() {
-        val raw = "SAME-BYTES"
-        saveLive(1, raw)
-        fault("beforeRemove")
-        assertFalse(WatchProgressQuarantine.quarantine(1, stampA, refB, 3, 1_000), fail("d/beforeRemove-fault", "must return false"))
-        assertEquals(raw, live(1), fail("d/beforeRemove-fault", "the live file stays"))
-        assertEquals(raw, WatchProgressStorage.loadKey(copyKey(1, stampA, 1_000)), fail("d/beforeRemove-fault", "the copy stays"))
-        assertTrue(copyKey(1, stampA, 1_000) in index().keys, fail("d/beforeRemove-fault", "the copy stays indexed"))
     }
 
     /** P2 #2: a clock that moved back must not make the copy just written the eviction candidate. */

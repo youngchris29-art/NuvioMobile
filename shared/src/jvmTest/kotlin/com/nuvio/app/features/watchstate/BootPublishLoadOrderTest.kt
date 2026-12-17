@@ -394,8 +394,8 @@ class BootPublishLoadOrderTest {
             // T61: the save is stamped for the published account, so no later launch adopts an unstamped write again.
             val storedOwner = readStoredFile(slot)?.owner
             if (problem == null && storedOwner?.account != who.published.storageKey()) {
-                problems += "[T61] STAMP after save $n ($kind$suffix): the live file's owner is ${stampKind(storedOwner)} (${storedOwner?.account}), " +
-                    "expected the published ${accountKind(who.published)} (${who.published.storageKey()}); an unstamped write would be adopted again at the next launch"
+                problems += "[T61] STAMP after save $n ($kind$suffix): the live file's owner is ${stampKind(storedOwner)}, " +
+                    "expected the published ${accountKind(who.published)}; an unstamped write would be adopted again at the next launch"
             }
         }
 
