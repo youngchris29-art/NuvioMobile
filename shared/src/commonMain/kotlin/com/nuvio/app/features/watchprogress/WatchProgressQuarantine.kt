@@ -110,7 +110,8 @@ internal object WatchProgressQuarantine {
 
     /**
      * Past [MAX_PER_SLOT] counted copies of [slot] (known slot only): the oldest other than [newKey]
-     * goes, after the new one is indexed; its entry is dropped only once its file is gone.
+     * go, one at a time, until the slot is back at the bound, after the new one is indexed; an entry
+     * is dropped only once its file is gone, and the first failure stops (Codex r8 P3).
      */
     private fun evictOldest(slot: Int, index: Map<String, QuarantineEntry>, newKey: String, nowEpochMs: Long) {
         val counted = index.filter { it.value.slot == slot }
@@ -122,7 +123,10 @@ internal object WatchProgressQuarantine {
             return
         }
         log.e { "[WatchState] quarantine bound: slot $slot's oldest copy evicted (stamp ${old.stamp}, ${(nowEpochMs - old.writtenAt) / 86_400_000} d, ${old.entries} entries)" }
-        if (!faultForTest("evictIndex")) saveIndex(index - oldKey)
+        if (faultForTest("evictIndex")) return
+        val rest = index - oldKey
+        saveIndex(rest)
+        evictOldest(slot, rest, newKey, nowEpochMs)
     }
 
     /** Deletes indexed copies older than 30 days; never runs on an unreadable index. */

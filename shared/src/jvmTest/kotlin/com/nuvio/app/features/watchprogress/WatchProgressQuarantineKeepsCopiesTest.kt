@@ -354,6 +354,44 @@ class WatchProgressQuarantineKeepsCopiesTest {
         assertNull(live(1), fail("d/tie", "the live file is removed"))
     }
 
+    /**
+     * Codex r8 P3: a transient eviction failure must not leave the slot over the bound forever. The next quarantine
+     * evicts every counted copy past MAX_PER_SLOT (oldest first, never the new one), not just one.
+     */
+    @Test
+    fun k_theBoundRecoversAfterATransientEvictionFailure() {
+        accountErase()
+        (0 until 16).forEach { i -> assertTrue(quarantine(1, "s1-$i", 10_000L + i * 1_000L), fail("k/recover", "setup copy $i returned false")) }
+        assertEquals(16, index().values.count { it.slot == 1 }, fail("k/recover", "setup: 16 slot-1 entries"))
+
+        val oldest = copyKey(1, stampA, 10_000)
+        val secondOldest = copyKey(1, stampA, 11_000)
+        val seventeenth = copyKey(1, stampA, 40_000)
+        val eighteenth = copyKey(1, stampA, 41_000)
+
+        // The 17th quarantine: the eviction's file removal fails, so the oldest copy and its entry stay.
+        fault("evictRemove")
+        assertTrue(quarantine(1, "s1-17", 40_000), fail("k/recover", "the 17th quarantine must return true: the new copy is safe"))
+        assertEquals(17, index().values.count { it.slot == 1 }, fail("k/recover", "a failed removal keeps its entry: 17 slot-1 entries"))
+        assertEquals("s1-0", WatchProgressStorage.loadKey(oldest), fail("k/recover", "the oldest copy's file must still be on disk after the failed removal"))
+        assertTrue(oldest in index().keys, fail("k/recover", "the oldest entry must still be indexed after the failed removal"))
+        assertEquals("s1-17", WatchProgressStorage.loadKey(seventeenth), fail("k/recover", "the 17th copy must be on disk"))
+
+        // The fault clears; the 18th quarantine brings the slot back to the bound.
+        WatchProgressQuarantine.faultForTest = { false }
+        assertTrue(quarantine(1, "s1-18", 41_000), fail("k/recover", "the 18th quarantine must return true"))
+        assertEquals(16, index().values.count { it.slot == 1 }, fail("k/recover", "the slot must be back to exactly 16 entries"))
+        assertNull(WatchProgressStorage.loadKey(oldest), fail("k/recover", "the oldest copy's file must be evicted"))
+        assertFalse(oldest in index().keys, fail("k/recover", "the oldest entry must be dropped"))
+        assertNull(WatchProgressStorage.loadKey(secondOldest), fail("k/recover", "the second-oldest copy's file must be evicted"))
+        assertFalse(secondOldest in index().keys, fail("k/recover", "the second-oldest entry must be dropped"))
+        assertEquals("s1-17", WatchProgressStorage.loadKey(seventeenth), fail("k/recover", "the 17th copy's file must be kept"))
+        assertTrue(seventeenth in index().keys, fail("k/recover", "the 17th copy's entry must be kept"))
+        assertEquals("s1-18", WatchProgressStorage.loadKey(eighteenth), fail("k/recover", "the 18th copy's file must be kept"))
+        assertTrue(eighteenth in index().keys, fail("k/recover", "the 18th copy's entry must be kept"))
+        assertNull(live(1), fail("k/recover", "the live file is removed"))
+    }
+
     // ---------------------------------------------------------------------------------------- e
 
     @Test
