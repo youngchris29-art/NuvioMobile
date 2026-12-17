@@ -632,8 +632,10 @@ object WatchProgressRepository {
             return SlotRead(decoded.owner?.let { FileFound.Stamped(it.toFileStamp()) } ?: FileFound.Unstamped, decoded)
         }
 
-        override fun quarantine(slot: Int, stamp: FileStamp) =
-            WatchProgressQuarantine.quarantine(slot, stamp, WatchStateOwner.nowEpochMs())
+        override fun quarantine(ref: ProfileRef, stamp: FileStamp, read: SlotRead): Boolean {
+            val entries = (read.decoded as? StoredWatchProgressPayload)?.entries?.size
+            return WatchProgressQuarantine.quarantine(ref.slot, stamp, ref, entries, WatchStateOwner.nowEpochMs())
+        }
 
         override fun sweepQuarantine(nowEpochMs: Long) = WatchProgressQuarantine.sweep(nowEpochMs)
 

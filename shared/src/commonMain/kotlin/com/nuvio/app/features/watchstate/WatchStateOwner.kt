@@ -378,8 +378,13 @@ object WatchStateOwner {
             store.sweepQuarantine(nowEpochMs())
             val read = store.readSlot(ref.slot)
             val outcome = LoadDecision.decide(read.found, ref, underRecovery = IdentityRuntime.snapshot().hookRecovery)
-            if (outcome == LoadOutcome.Hold) {
-                log.i { "[WatchState] held under recovery (R-REC) slot=${ref.slot}: the live file is another owner's, left in place" }
+            // Spec r8, 2.10: a quarantine whose copy failed holds the slot like R-REC; the live file stays.
+            val copyFailed = outcome == LoadOutcome.Quarantine && !store.quarantine(ref, (read.found as FileFound.Stamped).stamp, read)
+            if (outcome == LoadOutcome.Hold || copyFailed) {
+                log.i {
+                    if (copyFailed) "[WatchState] held: the quarantine copy failed slot=${ref.slot}, the live file is left in place"
+                    else "[WatchState] held under recovery (R-REC) slot=${ref.slot}: the live file is another owner's, left in place"
+                }
                 IdentityLocks.withCommit {
                     IdentityLocks.inOwnerSection {
                         if (load.seq < reservation.seq) setNotLoadedLocked(store, LoadState.Held(ref.account, ref.slot, reservation.seq))
@@ -387,11 +392,6 @@ object WatchStateOwner {
                 }
                 installed = true
                 return
-            }
-            if (outcome == LoadOutcome.Quarantine) {
-                val stamp = (read.found as FileFound.Stamped).stamp
-                log.i { "[WatchState] quarantine slot=${ref.slot} stamp=${stamp.account.logName()}/${stamp.incarnation} for $ref" }
-                store.quarantine(ref.slot, stamp)
             }
             if (outcome == LoadOutcome.Adopt) log.i { "[WatchState] adopt unstamped file slot=${ref.slot} for $ref" }
             val staged = store.stage(ref, read, outcome)

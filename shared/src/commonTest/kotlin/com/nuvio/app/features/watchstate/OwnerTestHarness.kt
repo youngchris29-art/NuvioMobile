@@ -103,10 +103,21 @@ internal class FakeProgressStore : OwnedProgressStore {
         return SlotRead(file.stamp?.let(FileFound::Stamped) ?: FileFound.Unstamped, file)
     }
 
-    override fun quarantine(slot: Int, stamp: FileStamp) {
+    /** Spec r8: true makes the quarantine copy fail (the real store returns false and leaves the live file). */
+    @Volatile
+    var quarantineFails: Boolean = false
+
+    /** Every quarantine attempt, successful or not (slot to stamp). */
+    private val quarantineAttemptList = mutableListOf<Pair<Int, FileStamp>>()
+    val quarantineAttempts: List<Pair<Int, FileStamp>> get() = synchronized(lock) { quarantineAttemptList.toList() }
+
+    override fun quarantine(ref: ProfileRef, stamp: FileStamp, read: SlotRead): Boolean {
         synchronized(lock) {
-            quarantineList += slot to stamp
-            fileMap.remove(slot)
+            quarantineAttemptList += ref.slot to stamp
+            if (quarantineFails) return false
+            quarantineList += ref.slot to stamp
+            fileMap.remove(ref.slot)
+            return true
         }
     }
 

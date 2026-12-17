@@ -78,6 +78,33 @@ class WatchStateOwnerListHeldTest {
     }
 
     @Test
+    fun t66_aQuarantineCopyFailureHoldsTheSlotAndInstallsNothing() {
+        h.start()
+        val refA = h.load()
+        store.seedFile(1, refA, listOf("a-1"))
+        WatchStateOwner.sectionCurrent("seed") { store.put(it, "a-1") }
+        // B's profile replaces A's at the slot; the reload meets A's file, whose quarantine copy fails.
+        h.relist(1, "srv-b")
+        store.quarantineFails = true
+        val installsBefore = store.installs.size
+        val memoryWritesBefore = store.memoryWrites
+        h.loadInApply(1)
+
+        val state = h.loaded()
+        assertIs<LoadState.Held>(state, "[T66 owner] a failed quarantine copy must hold the slot, got $state")
+        assertEquals(h.account, state.account, "[T66 owner] Held names the ref's account")
+        assertEquals(1, state.slot, "[T66 owner] Held names the ref's slot")
+        assertEquals(listOf(1), store.quarantineAttempts.map { it.first }, "[T66 owner] the quarantine was tried once for slot 1")
+        assertTrue(store.quarantined.isEmpty(), "[T66 owner] nothing was quarantined")
+        assertNotNull(store.files[1], "[T66 owner] the live file stays")
+        assertEquals(installsBefore, store.installs.size, "[T66 owner] nothing was staged or installed")
+        assertEquals(memoryWritesBefore, store.memoryWrites, "[T66 owner] no memory write")
+        assertTrue(WatchStateOwner.view.value.progress.entries.isEmpty(), "[T66 owner] the held view has no rows, got ${WatchStateOwner.view.value.progress.entries.map { it.videoId }}")
+        assertTrue(WatchStateOwner.view.value.progressRows(WatchStateOwner.displayedActive(h.profiles)).entries.isEmpty(), "[T66 owner] the view is empty")
+        assertEquals(SectionResult.Refused(AdmissionReason.NotLoaded), WatchStateOwner.sectionCurrent("late") { store.put(it, "late") }, "[T66 owner] a held slot refuses sections")
+    }
+
+    @Test
     fun t27_aPassiveRelistWithNoSectionRunningHoldsTheSameWay() {
         h.start()
         val ref = h.load()

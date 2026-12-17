@@ -5,17 +5,18 @@ import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.features.watchstate.Incarnation
 import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.rules.FileStamp
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /*
  * Ownership spec rev 7, section 2.10 (tvOS owner only): file stamps and the quarantine of a file
- * stamped with another account or incarnation. Quarantine copies the live file aside under
- * `<key>.q-<hash of the stamp>` (one per stamp, a newer one replaces an older), removes the live
- * file and never loads it again. Quarantined files are deleted after 30 days by the load step and,
- * with the rest of the store, by the account erase. The store has no listing, so an index key
- * records each quarantined key and when it was written.
+ * stamped with another account or incarnation. Revision 8: a quarantine copies the live file to a
+ * key never used before (`<key>.q-<stamp hash>-<epoch ms>[-n]`), reads the copy back and only then
+ * removes the live file; it never writes over a copy. Copies go after 30 days (load step), past 16
+ * indexed copies of a slot (oldest first), or with the store at the account erase. The store has no
+ * listing, so an index key records each copy.
  */
 
 private const val INCARNATION_SERVER_PREFIX = "server:"
@@ -42,53 +43,109 @@ private fun Incarnation.storageForm(): String = when (this) {
     Incarnation.Guest -> INCARNATION_GUEST
 }
 
+/** Spec r8, 2.10: one index entry per copy; fields of a migrated legacy entry stay unknown (null / "unknown"). */
+@Serializable
+internal data class QuarantineEntry(
+    val slot: Int? = null,
+    val stamp: String = "unknown",
+    val forRef: String = "unknown",
+    val rule: String = "unknown",
+    val writtenAt: Long,
+    val entries: Int? = null,
+    val bytes: Int? = null,
+)
+
 internal object WatchProgressQuarantine {
     private val log = Logger.withTag("WatchState")
     private const val INDEX_KEY = "watch_progress_quarantine_index"
     internal const val MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
+    internal const val MAX_PER_SLOT = 16
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** The quarantine key of [slot]'s file stamped [stamp]. */
+    /** Tests only: true makes the named step fail (copy, readBack, index, indexReadBack, evictRemove, evictIndex). */
+    internal var faultForTest: (step: String) -> Boolean = { false }
+
+    /** The stamp part of [slot]'s copy names; each copy adds `-<epoch ms>` and, on a collision, `-<n>`. */
     fun key(slot: Int, stamp: FileStamp): String {
         val identity = "${stamp.account.storageKey() ?: "none"}|${stamp.incarnation.storageForm()}"
         return "${watchProgressPayloadKey(slot)}.q-${identity.hashCode().toUInt().toString(16)}"
     }
 
-    /** L1/L3: [slot]'s live file (stamped [stamp]) moved aside. Runs in the load step, outside the commit lock. */
-    fun quarantine(slot: Int, stamp: FileStamp, nowEpochMs: Long) {
+    /**
+     * L1/L3 (spec r8, 2.10): copies [slot]'s live file to a key never used before, reads it back, and
+     * only then removes the live file. False when the copy failed: the live file stays and the caller
+     * holds the slot. Runs in the load step, outside the commit lock.
+     */
+    fun quarantine(slot: Int, stamp: FileStamp, ref: ProfileRef, entries: Int?, nowEpochMs: Long): Boolean {
         val liveKey = watchProgressPayloadKey(slot)
-        val raw = WatchProgressStorage.loadKey(liveKey) ?: return
-        val quarantineKey = key(slot, stamp)
-        if (!WatchProgressStorage.saveKey(quarantineKey, raw)) {
-            // Not copied: the live file is still removed, so it is never loaded under another identity (I1).
-            log.e { "[WatchState] quarantine copy failed slot=$slot key=$quarantineKey; the file is removed" }
+        val raw = WatchProgressStorage.loadKey(liveKey) ?: return true
+        val base = "${key(slot, stamp)}-$nowEpochMs"
+        val copyKey = generateSequence(0) { it + 1 }.map { if (it == 0) base else "$base-$it" }
+            .first { WatchProgressStorage.loadKey(it) == null }
+        if (!write("copy", copyKey, raw) || readBack("readBack", copyKey) != raw) {
+            log.e { "[WatchState] quarantine copy failed slot=$slot; the live file stays and the slot is held" }
+            return false
         }
-        saveIndex(loadIndex() + (quarantineKey to nowEpochMs))
+        val rule = if (stamp.account != ref.account) "L1" else "L3"
+        val entry = QuarantineEntry(slot, stamp.kind(), ref.account.kind(), rule, nowEpochMs, entries, raw.length)
+        val index = loadIndex()
+        val indexed = index?.plus(copyKey to entry)
+        if (indexed == null || !saveIndexConfirmed(indexed)) {
+            log.e { "[WatchState] quarantine copy of slot $slot is not indexed: an orphan, kept until the account erase" }
+        } else {
+            evictOldest(slot, indexed, nowEpochMs)
+        }
         WatchProgressStorage.removeKey(liveKey)
-        log.i { "[WatchState] quarantined slot=$slot as $quarantineKey" }
+        log.i { "[WatchState] quarantined slot=$slot ($rule, stamp ${entry.stamp})" }
+        return true
     }
 
-    /** Deletes quarantined files older than 30 days. */
+    /** Past [MAX_PER_SLOT] counted copies of [slot] (known slot only): the oldest goes, after the new one is indexed. */
+    private fun evictOldest(slot: Int, index: Map<String, QuarantineEntry>, nowEpochMs: Long) {
+        val counted = index.filterValues { it.slot == slot }
+        if (counted.size <= MAX_PER_SLOT) return
+        val (oldKey, old) = counted.entries.minBy { it.value.writtenAt }
+        if (!faultForTest("evictRemove")) WatchProgressStorage.removeKey(oldKey)
+        log.e { "[WatchState] quarantine bound: slot $slot's oldest copy evicted (stamp ${old.stamp}, ${(nowEpochMs - old.writtenAt) / 86_400_000} d, ${old.entries} entries)" }
+        if (!faultForTest("evictIndex")) saveIndex(index - oldKey)
+    }
+
+    /** Deletes indexed copies older than 30 days; never runs on an unreadable index. */
     fun sweep(nowEpochMs: Long) {
-        val index = loadIndex()
-        if (index.isEmpty()) return
-        val expired = index.filterValues { writtenAt -> nowEpochMs - writtenAt > MAX_AGE_MS }.keys
+        val index = loadIndex() ?: return
+        val expired = index.filterValues { nowEpochMs - it.writtenAt > MAX_AGE_MS }.keys
         if (expired.isEmpty()) return
         expired.forEach(WatchProgressStorage::removeKey)
         saveIndex(index - expired)
         log.i { "[WatchState] quarantine sweep removed ${expired.size} file(s)" }
     }
 
-    private fun loadIndex(): Map<String, Long> =
-        WatchProgressStorage.loadKey(INDEX_KEY)
-            ?.let { raw -> runCatching { json.decodeFromString<Map<String, Long>>(raw) }.getOrNull() }
-            .orEmpty()
+    /** Absent: empty. Present: this format, or the tip's `Map<String, Long>` migrated; null when unreadable. */
+    private fun loadIndex(): Map<String, QuarantineEntry>? {
+        val raw = WatchProgressStorage.loadKey(INDEX_KEY) ?: return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, QuarantineEntry>>(raw) }.getOrNull()
+            ?: runCatching { json.decodeFromString<Map<String, Long>>(raw).mapValues { QuarantineEntry(writtenAt = it.value) } }.getOrNull()
+            ?: null.also { log.e { "[WatchState] quarantine index unreadable: not rewritten, no sweep or eviction" } }
+    }
 
-    private fun saveIndex(index: Map<String, Long>) {
-        if (index.isEmpty()) {
-            WatchProgressStorage.removeKey(INDEX_KEY)
-        } else {
-            WatchProgressStorage.saveKey(INDEX_KEY, json.encodeToString(index))
-        }
+    private fun saveIndexConfirmed(index: Map<String, QuarantineEntry>): Boolean {
+        val raw = json.encodeToString(index)
+        return write("index", INDEX_KEY, raw) && readBack("indexReadBack", INDEX_KEY) == raw
+    }
+
+    private fun saveIndex(index: Map<String, QuarantineEntry>) {
+        if (index.isEmpty()) WatchProgressStorage.removeKey(INDEX_KEY) else WatchProgressStorage.saveKey(INDEX_KEY, json.encodeToString(index))
+    }
+
+    private fun write(step: String, key: String, raw: String): Boolean = !faultForTest(step) && WatchProgressStorage.saveKey(key, raw)
+
+    private fun readBack(step: String, key: String): String? = if (faultForTest(step)) null else WatchProgressStorage.loadKey(key)
+
+    private fun FileStamp.kind(): String = "${account.kind()}/${if (incarnation is Incarnation.Server) "server" else "guest"}"
+
+    private fun AccountKey.kind(): String = when (this) {
+        AccountKey.None -> "none"
+        is AccountKey.Guest -> "guest"
+        is AccountKey.Account -> "account"
     }
 }

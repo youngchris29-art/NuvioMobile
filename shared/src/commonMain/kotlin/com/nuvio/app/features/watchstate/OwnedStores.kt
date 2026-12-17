@@ -25,7 +25,8 @@ internal interface OwnedProgressStore {
     fun readSlot(slot: Int): SlotRead
 
     /** Load step 2: move a file of another account or incarnation aside (L1, L3); never loaded again. */
-    fun quarantine(slot: Int, stamp: FileStamp)
+    /** Spec r8: false when the copy failed; the live file then stays and the load holds the slot. */
+    fun quarantine(ref: ProfileRef, stamp: FileStamp, read: SlotRead): Boolean
 
     /** Load step 2: delete quarantine files older than 30 days (decision X). */
     fun sweepQuarantine(nowEpochMs: Long)
