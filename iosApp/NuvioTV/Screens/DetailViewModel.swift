@@ -566,9 +566,10 @@ final class DetailViewModel: ObservableObject {
 
     /// Toggle the title-level watched marker. Uses the shared `MetaPreview.toWatchedItem` builder
     /// (a Kotlin extension → Swift instance method; matches mobile's Detail screen). The repo stamps
-    /// `markedAtEpochMs` itself, so we pass 0.
-    func toggleWatched() {
-        WatchedRepository.shared.toggleWatched(item: preview.toWatchedItem(markedAtEpochMs: 0), ref: ProfileFrameModel.shared.frame?.actionRef)
+    /// `markedAtEpochMs` itself, so we pass 0. E1: `labelIsWatched` is the state the pressed button
+    /// showed; the shared side drops the toggle if the state changed before it acts.
+    func toggleWatched(labelIsWatched: Bool) {
+        WatchedRepository.shared.toggleWatched(item: preview.toWatchedItem(markedAtEpochMs: 0), ref: ProfileFrameModel.shared.frame?.actionRef, expectWatched: labelIsWatched)
     }
 
     /// Toggle library membership. Prefers the enriched `meta`, falling back to the preview card;

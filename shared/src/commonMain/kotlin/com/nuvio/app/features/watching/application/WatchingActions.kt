@@ -50,10 +50,20 @@ object WatchingActions {
     fun togglePosterWatchedAsync(preview: MetaPreview) = togglePosterWatchedAsync(preview, ref = null)
 
     /** O1b D5: [ref], the frame's the user acted on, is captured at dispatch, before the launch. */
-    fun togglePosterWatchedAsync(preview: MetaPreview, ref: ProfileRef?) {
+    fun togglePosterWatchedAsync(preview: MetaPreview, ref: ProfileRef?) = launchPosterToggle(preview, ref, expectWatched = null)
+
+    /**
+     * E1 (code round 1): [expectWatched], the watched state the pressed button's label showed. The
+     * toggle acts only if the state read in its section still matches it (a movie: the toggle's own
+     * section; a series: the read before the fetch, which decides the write); otherwise it is
+     * dropped and logged, so it never does the opposite of its label.
+     */
+    fun togglePosterWatchedAsync(preview: MetaPreview, ref: ProfileRef?, expectWatched: Boolean) = launchPosterToggle(preview, ref, expectWatched)
+
+    private fun launchPosterToggle(preview: MetaPreview, ref: ProfileRef?, expectWatched: Boolean?) {
         launchAction {
             try {
-                togglePosterWatched(preview, ref)
+                togglePosterWatched(preview, ref, expectWatched)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -69,23 +79,32 @@ object WatchingActions {
      * write after it runs in one section bound to [ref] (the series toggle writes both stores there).
      * A refused section drops the action, logged (OW15). Base mode: the tip's.
      */
-    internal suspend fun togglePosterWatched(preview: MetaPreview, ref: ProfileRef?) {
+    internal suspend fun togglePosterWatched(preview: MetaPreview, ref: ProfileRef?, expectWatched: Boolean? = null) {
         if (!preview.type.isSeriesLikeType()) {
-            WatchedRepository.inActionSection("togglePoster", ref) { WatchedRepository.toggleWatched(preview.toWatchedItem(markedAtEpochMs = 0L)) }
+            WatchedRepository.inActionSection("togglePoster", ref) {
+                if (labelStillMatches("togglePoster", expectWatched) { posterWatched(preview) }) {
+                    WatchedRepository.toggleWatched(preview.toWatchedItem(markedAtEpochMs = 0L))
+                }
+            }
             return
         }
 
-        val isCurrentlyWatched = WatchedRepository.inActionSection("togglePoster.read", ref) {
-            WatchedRepository.isWatched(
-                id = preview.id,
-                type = preview.type,
-            ) || WatchedRepository.isFullyWatchedSeries(
-                id = preview.id,
-                type = preview.type,
-            )
-        } ?: return
+        val isCurrentlyWatched = WatchedRepository.inActionSection("togglePoster.read", ref) { posterWatched(preview) } ?: return
+        if (!labelStillMatches("togglePoster.read", expectWatched) { isCurrentlyWatched }) return
         val meta = fetchMeta(preview.type, preview.id)
+        // E1: the read matched the label, so this acts in the label's direction even if the state moves during the fetch.
         WatchedRepository.inActionSection("togglePoster", ref) { togglePosterWatched(preview, meta, isCurrentlyWatched) }
+    }
+
+    private fun posterWatched(preview: MetaPreview): Boolean =
+        WatchedRepository.isWatched(id = preview.id, type = preview.type) ||
+            WatchedRepository.isFullyWatchedSeries(id = preview.id, type = preview.type)
+
+    /** E1: true without an expectation; else whether [current] equals it, a mismatch logged by its site only. */
+    private fun labelStillMatches(site: String, expectWatched: Boolean?, current: () -> Boolean): Boolean {
+        if (expectWatched == null || current() == expectWatched) return true
+        log.i { "[WatchState] watched action dropped op=$site: the state no longer matches its label" }
+        return false
     }
 
     private fun togglePosterWatched(preview: MetaPreview, meta: MetaDetails?, isCurrentlyWatched: Boolean) {

@@ -415,7 +415,8 @@ private struct TitleHoldMenuItems: View {
                 print("[HoldMenu] watched action skipped for \(preview.type):\(preview.id): label offered \(TitleHoldMenuPolicy.watchedAction(isWatched: labelIsWatched)), watched is now \(liveIsWatched)")
                 return
             }
-            WatchingActions.shared.togglePosterWatchedAsync(preview: preview, ref: ProfileFrameModel.shared.frame?.actionRef)
+            // E1: the label's state goes with it; the shared side drops the toggle if the state changed before it acts.
+            WatchingActions.shared.togglePosterWatchedAsync(preview: preview, ref: ProfileFrameModel.shared.frame?.actionRef, expectWatched: labelIsWatched)
             return
         }
         // Movies have explicit entry points, so no live read is needed. The repo stamps

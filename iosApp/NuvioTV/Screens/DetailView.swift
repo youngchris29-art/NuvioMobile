@@ -2900,7 +2900,7 @@ struct DetailView: View {
 
             compactActionButtonStyle(
                 Button {
-                    model.toggleWatched()
+                    model.toggleWatched(labelIsWatched: model.isWatched)
                 } label: {
                     actionButtonPadding(
                         actionLabel(

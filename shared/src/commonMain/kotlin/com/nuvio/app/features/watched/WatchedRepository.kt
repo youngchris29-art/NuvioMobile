@@ -1090,6 +1090,17 @@ object WatchedRepository {
     // without a ref the unbound overloads below are leaves of a caller's section, or refused and logged;
     // a nil ref here, the frame's actionRef when it names no profile of its own, is refused and logged).
     fun toggleWatched(item: WatchedItem, ref: ProfileRef?) { inActionSection("watched.toggle", ref) { toggleWatched(item) } }
+
+    /** E1 (code round 1): toggles only while [item]'s watched state is still [expectWatched], the pressed label's; else dropped and logged. */
+    fun toggleWatched(item: WatchedItem, ref: ProfileRef?, expectWatched: Boolean) {
+        inActionSection("watched.toggle", ref) {
+            if (isWatched(id = item.id, type = item.type, season = item.season, episode = item.episode) == expectWatched) {
+                toggleWatched(item)
+            } else {
+                log.i { "[WatchState] watched action dropped op=watched.toggle: the state no longer matches its label" }
+            }
+        }
+    }
     fun markWatched(item: WatchedItem, ref: ProfileRef?) = markWatched(listOf(item), ref)
     fun markWatched(items: Collection<WatchedItem>, ref: ProfileRef?) { inActionSection("watched.mark", ref) { markWatched(items) } }
     fun unmarkWatched(item: WatchedItem, ref: ProfileRef?) = unmarkWatched(listOf(item), ref)
