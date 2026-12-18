@@ -796,8 +796,9 @@ class WatchedPullObserverTest {
     }
 
     /**
-     * Spec 4.9 and 4.11: a failure on page 2 keeps page 1 and its cursor in memory (a page with its cursor
-     * is a consistent state); the view shows page 1 and the file does not.
+     * Spec 4.9 and 4.11, F4 (code round 1): a failure on page 2 keeps page 1 and its cursor in memory (a
+     * page with its cursor is a consistent state); the view and the file show page 1, the file's cursor
+     * being page 1's end, written in the same request as page 1's marks.
      */
     @Test
     fun deltaAFailureOnPage2KeepsPage1AndItsCursor() {
@@ -810,17 +811,48 @@ class WatchedPullObserverTest {
         assertEquals(910L, cursorInMemory(), "page 1's cursor is kept")
         val keys = keysInMemory()
         assertTrue(deltaKey(11) in keys && deltaKey(910) in keys, "page 1's rows are kept")
-        // Rev 4.11: a page publishes but does not persist; only the last page's section persists.
         queueIdle()
         assertTrue(deltaKey(11) in viewKeys() && deltaKey(910) in viewKeys(), "the view shows page 1")
-        val stored = file().orEmpty()
-        assertFalse("\"d11\"" in stored || "\"d910\"" in stored, "the file does not hold page 1")
+        val stored = storedPayload()
+        assertTrue(stored.items.any { it.id == "d11" } && stored.items.any { it.id == "d910" }, "the file holds page 1")
+        assertEquals(910L, stored.deltaCursorEventId, "the file's cursor is page 1's end, never ahead of its marks")
         // The next pull starts from page 1's end.
         nuvio.pages += { since -> assertEquals(910L, since); page(911, 2) }
         assertEquals(OwedPullJobOutcome.Succeeded, runBlocking { WatchedRepository.refreshWatchedFor(s, forceSnapshot = false) }?.outcome)
         assertEquals(912L, cursorInMemory())
         queueIdle()
         assertTrue("\"d11\"" in file().orEmpty(), "the completed pull persisted what the pull before it applied")
+    }
+
+    private val payloadJson = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+
+    private fun storedPayload(): StoredWatchedPayload = payloadJson.decodeFromString(assertNotNull(file(), "no watched file"))
+
+    /**
+     * F4 (code round 1): a same-profile reload between page 1 and page 2 keeps page 1, which the person
+     * has already seen, in the view and memory: page 1's section queued it (with its cursor), and the
+     * reload reads it through. Before F4 the pages persisted only at the last page and the reload read
+     * the old file. The pull's page 2 is then dropped as stale.
+     */
+    @Test
+    fun deltaASameProfileReloadBetweenPagesKeepsPage1() {
+        val s = enterOnNuvioDelta()
+        val page2Entered = CompletableDeferred<Unit>()
+        val page2 = gate()
+        nuvio.pages += { page(11, pageSize) }
+        nuvio.pages += { page2Entered.complete(Unit); page2.await(); page(911, 5) }
+        val pull = CoroutineScope(Dispatchers.Default).async { WatchedRepository.refreshWatchedFor(s, forceSnapshot = false) }
+        runBlocking { withTimeout(10_000) { page2Entered.await() } }
+        assertTrue(deltaKey(11) in viewKeys(), "page 1 was published before the reload")
+        OwnerFixture.loadInApply(1, transitionId = 2)
+        assertTrue(assertNotNull(WatchStateOwner.loadedSeq()) > s, "the reload installed a newer load")
+        assertTrue(deltaKey(11) in viewKeys() && deltaKey(910) in viewKeys(), "the reload took back page 1 from the view")
+        assertTrue(deltaKey(11) in keysInMemory() && deltaKey(910) in keysInMemory(), "the reload took back page 1 from memory")
+        assertEquals(910L, cursorInMemory(), "the reload's cursor is page 1's end")
+        page2.complete(Unit)
+        val end = runBlocking { withTimeout(10_000) { pull.await() } }
+        assertIs<OwedPullJobOutcome.Obsolete>(end?.outcome, "page 2 of the old load was not dropped")
+        assertFalse(deltaKey(911) in keysInMemory(), "page 2 of the old load applied")
     }
 
     /** Spec 4.9: a source change between pages drops page 2 and leaves page 1 applied. */

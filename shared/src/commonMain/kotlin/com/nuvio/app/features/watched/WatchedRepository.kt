@@ -729,16 +729,15 @@ object WatchedRepository {
         }
         if (source.providerId == null && !forceSnapshot && pull.deltaInitialized) {
             // Rev 4.11: one section per page under the ticket, applied as it is fetched (memory holds one
-            // page); a page's section checks the stored cursor is still the page's start. Pages publish
-            // and do not persist; the last (short or empty) page persists if the pull changed anything,
-            // sets the loaded flags and marks the load pulled (clearing the observer debt).
+            // page); a page's section checks the stored cursor is still the page's start. F4 (code round 1):
+            // a page that changed anything publishes and persists, its marks and its cursor in one request,
+            // so a same-profile reload between pages reads it through; the last (short or empty) page sets
+            // the loaded flags and marks the load pulled (clearing the observer debt).
             var cursor = pull.cursor
-            var changed = false
             while (true) {
                 val page = syncAdapter.pullDelta(profileId = slot, sinceEventId = cursor, limit = watchedItemsDeltaPageSize)
                 val last = page.size < watchedItemsDeltaPageSize
                 val pageEnd = if (page.isEmpty()) cursor else maxOf(cursor, page.maxOf { it.eventId })
-                val changedBefore = changed
                 val result = WatchStateOwner.applyTicket(ticket, cursor, { deltaCursorEventId }, "watched.pullDelta") { txn ->
                     if (page.isNotEmpty()) {
                         itemsStore.update { nuvioItems, _, dirtyNuvioKeys, _ -> applyWatchedDeltaEvents(nuvioItems, dirtyNuvioKeys, page) }
@@ -751,13 +750,10 @@ object WatchedRepository {
                         nuvioHasLoadedRemote = true
                     }
                     if (page.isNotEmpty() || remoteReadinessChanged) publishLocked(txn)
-                    if (last) {
-                        if (changedBefore || page.isNotEmpty()) persistLocked(txn)
-                        WatchStateOwner.markPulledLocked(ticket)
-                    }
+                    if (page.isNotEmpty()) persistLocked(txn)
+                    if (last) WatchStateOwner.markPulledLocked(ticket)
                 }
                 if (result !is TicketApply.Applied || last) return result
-                changed = changed || page.isNotEmpty()
                 cursor = pageEnd
             }
         }
