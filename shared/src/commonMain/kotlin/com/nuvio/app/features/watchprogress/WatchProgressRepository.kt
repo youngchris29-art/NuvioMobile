@@ -2511,6 +2511,7 @@ object WatchProgressRepository {
                     dirtyProgressKeys = dirtyProgressKeysSnapshot(),
                     owner = ref.toStoredStamp(),
                 ),
+                owner = ref,
             ),
         )
     }

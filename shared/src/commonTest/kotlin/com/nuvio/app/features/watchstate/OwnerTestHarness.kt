@@ -203,7 +203,7 @@ internal open class FakeStore<U>(
     fun persist(txn: OwnerTxn, tag: String) {
         OwnerGuard.check("fake.persist")
         val ref = checkNotNull(txn.ref)
-        queue.enqueue(PersistRequest(ref.slot, ref.account, txn.seq, FakeFile(ref.fileStamp(), memory, tag)))
+        queue.enqueue(PersistRequest(ref.slot, ref.account, txn.seq, FakeFile(ref.fileStamp(), memory, tag), owner = ref))
     }
 
     fun close() = scope.cancel()

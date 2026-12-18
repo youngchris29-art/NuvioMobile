@@ -956,22 +956,47 @@ class WatchProgressBarrierSweepTest {
     // ------------------------------------------------------------------ persist path
 
     @Test
-    fun `a persist request carries the load slot and account and stamp and a stale seq is dropped`() = runTest {
+    fun `a persist request carries the load slot and account and stamp and another ref's request is dropped`() = runTest {
         WatchProgressRepository.upsertPlaybackProgress(sweepSession("tt-new"), sweepSnapshot(60_000L), syncRemote = false)
         val file = watcher.awaitFile { payload -> payload.entries.any { it.videoId == "tt-new" } }
         assertEquals(ref.toStoredStamp(), file.owner)
 
-        // A request of an earlier load (seq below the one the install opened) is dropped, not written.
+        // D13 (4.20): the queue fences by owner, not by seq. A request of another ref of slot 1 (a
+        // replaced profile row) is dropped while this load owns the key, whatever its seq.
+        val other = ref.copy(incarnation = com.nuvio.app.features.watchstate.Incarnation.Server("srv-replaced-sweep"))
+        val seq = assertNotNull(WatchStateOwner.loadedSeq())
+        WatchProgressRepository.ownedPersistQueue.enqueue(
+            com.nuvio.app.features.watchstate.rules.PersistRequest(
+                key = 1,
+                account = other.account,
+                seq = seq,
+                payload = StoredWatchProgressPayload(entries = listOf(sweepEntry("tt-other")), owner = other.toStoredStamp()),
+                owner = other,
+            ),
+        )
+        assertEquals(PersistDropReason.Stale, awaitReceive(watcher.dropped))
+        assertTrue(readStoredFile()?.entries.orEmpty().none { it.videoId == "tt-other" })
+    }
+
+    @Test
+    fun `a same-ref request of an earlier load is written (D13 inverts the old seq drop)`() = runTest {
+        WatchProgressRepository.upsertPlaybackProgress(sweepSession("tt-new"), sweepSnapshot(60_000L), syncRemote = false)
+        watcher.awaitFile { payload -> payload.entries.any { it.videoId == "tt-new" } }
+
+        // Before D13 a request below the installed seq was dropped (Q6 by seq). A same-ref change is
+        // the same profile's data, so it is now written (R1: no accepted change of this ref is lost).
         val seq = assertNotNull(WatchStateOwner.loadedSeq())
         WatchProgressRepository.ownedPersistQueue.enqueue(
             com.nuvio.app.features.watchstate.rules.PersistRequest(
                 key = 1,
                 account = ref.account,
                 seq = seq - 1,
-                payload = StoredWatchProgressPayload(entries = listOf(sweepEntry("tt-stale")), owner = ref.toStoredStamp()),
+                payload = StoredWatchProgressPayload(entries = listOf(sweepEntry("tt-earlier")), owner = ref.toStoredStamp()),
+                owner = ref,
             ),
         )
-        assertEquals(PersistDropReason.Stale, awaitReceive(watcher.dropped))
-        assertTrue(readStoredFile()?.entries.orEmpty().none { it.videoId == "tt-stale" })
+        val written = watcher.awaitFile { payload -> payload.entries.any { it.videoId == "tt-earlier" } }
+        assertEquals(ref.toStoredStamp(), written.owner)
+        assertTrue(watcher.dropped.tryReceive().isFailure, "the same-ref request was dropped")
     }
 }

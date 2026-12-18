@@ -6,6 +6,7 @@ import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.storage.StagedPayload
 import com.nuvio.app.features.watchstate.rules.CloseBound
 import com.nuvio.app.features.watchstate.rules.CloseClock
+import com.nuvio.app.features.watchstate.rules.DiscardReason
 import com.nuvio.app.features.watchstate.rules.InFlightWrite
 import com.nuvio.app.features.watchstate.rules.PersistEvent
 import com.nuvio.app.features.watchstate.rules.PersistOutput
@@ -19,7 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /*
- * Ownership spec rev 7, section 2.6.1: the runner over the pure PersistQueue reducer. State lives
+ * Ownership spec rev 9.3, section 2.6.1: the runner over the pure PersistQueue reducer. State lives
  * under a plain lock that is never held across IO or a suspension; the reducer decides every step.
  * One writer per queue: a write starts only from a reducer `Write` output, and the reducer emits
  * none while another write is in flight (Q3).
@@ -27,8 +28,8 @@ import kotlinx.coroutines.launch
 
 /** What the owner needs of a store's queue: the field writes of install and the clear step's close. */
 internal interface PersistQueueControl<K> {
-    /** Q10: from the install section; a field write, never waits. */
-    fun open(key: K, seq: Long)
+    /** Q10: from the install section, with the installed load's [ref]; a field write, never waits. */
+    fun open(key: K, seq: Long, ref: ProfileRef)
 
     /** Q12: the install of an account window that signs [account] in again. */
     fun reopen(account: AccountKey)
@@ -114,8 +115,8 @@ internal class OwnerPersistQueue<K, P>(
         writes.forEach(::launchWrite)
     }
 
-    override fun open(key: K, seq: Long) {
-        synchronized(lock) { stepLocked(PersistEvent.Open(key, seq)) }
+    override fun open(key: K, seq: Long, ref: ProfileRef) {
+        synchronized(lock) { stepLocked(PersistEvent.Open(key, seq, ref)) }
     }
 
     override fun reopen(account: AccountKey) {
@@ -188,7 +189,6 @@ internal class OwnerPersistQueue<K, P>(
             is PersistOutput.WriteFinished -> if (!output.ok) log.e { "[WatchState] $name write ${output.writeId} failed (not retried)" }
             is PersistOutput.Abandoned -> log.w { "[WatchState] wipe past write id=${output.writeId} abandoned queue=$name" }
             is PersistOutput.RenamePastBound -> log.e { "[WatchState] wipe past rename id=${output.writeId} queue=$name" }
-            is PersistOutput.Discard -> log.i { "[WatchState] abandoned write discarded id=${output.writeId} queue=$name" }
             is PersistOutput.InvalidEvent -> {
                 log.e { "[WatchState] $name invalid event: ${output.description}" }
                 if (IdentityLocks.strictLockOrder) error("[WatchState] $name invalid event: ${output.description}")
@@ -204,17 +204,31 @@ internal class OwnerPersistQueue<K, P>(
             try {
                 val staged = writer.stage(write.request, write.writeId)
                 if (staged != null) {
-                    // Q13: under the lock, the write starts its rename or learns it was abandoned.
+                    // Q13: under the lock, the write starts its rename or learns it was abandoned or fenced.
                     var renaming = false
-                    synchronized(lock) {
-                        stepLocked(PersistEvent.RenameStart(write.writeId)) { if (it is PersistOutput.Rename) renaming = true }
+                    var discard: DiscardReason? = null
+                    val next = synchronized(lock) {
+                        stepLocked(PersistEvent.RenameStart(write.writeId)) {
+                            if (it is PersistOutput.Rename) renaming = true
+                            if (it is PersistOutput.Discard) discard = it.reason
+                        }
                     }
                     if (renaming) {
                         ok = staged.rename()
                     } else {
-                        // Discard: no rename and no WriteEnd.
+                        // Discard: no rename and no WriteEnd. A fenced discard picked the next request.
                         ends = false
-                        staged.discard()
+                        try {
+                            staged.discard()
+                        } finally {
+                            discard?.let { reason ->
+                                log.i {
+                                    "[WatchState] ${reason.name.lowercase()} write discarded id=${write.writeId} queue=$name " +
+                                        "key=${write.request.key} seq=${write.request.seq}"
+                                }
+                            }
+                            next.forEach(::launchWrite)
+                        }
                     }
                 }
             } catch (e: CancellationException) {

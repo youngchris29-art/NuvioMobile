@@ -126,6 +126,7 @@ class WatchProgressRepositoryPersistTest {
                     account = ref.account,
                     seq = WatchStateOwner.loadStateForTest().seq,
                     payload = StoredWatchProgressPayload(entries = listOf(entry("tt-outgoing")), owner = ref.toStoredStamp()),
+                    owner = ref,
                 ),
             )
             assertEquals(PersistDropReason.Closed, awaitReceive(watcher.dropped))

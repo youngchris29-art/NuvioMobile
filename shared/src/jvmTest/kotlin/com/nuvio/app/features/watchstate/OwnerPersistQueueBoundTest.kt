@@ -36,6 +36,8 @@ import kotlin.test.assertTrue
 class OwnerPersistQueueBoundTest {
     private val a = AccountKey.Account("bound-a")
     private val b = AccountKey.Account("bound-b")
+    private val refA = ProfileRef(a, 1, Incarnation.Server("bound-a"))
+    private val refB = ProfileRef(b, 2, Incarnation.Server("bound-b"))
     private val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
 
     private class Held {
@@ -89,8 +91,8 @@ class OwnerPersistQueueBoundTest {
     @Test
     fun caseIAWriteBeforeItsRenameIsAbandonedAtTheBoundAndDiscardsWhenItCompletes() {
         val queue = queue(renameBoundMs = 60_000)
-        queue.enqueue(PersistRequest(1, a, 1, "a1"))
-        queue.enqueue(PersistRequest(2, b, 1, "b1"))
+        queue.enqueue(PersistRequest(1, a, 1, "a1", refA))
+        queue.enqueue(PersistRequest(2, b, 1, "b1", refB))
         assertFalse(writeStarted("b1"), "b1 waits behind the held write")
 
         assertTrue(queue.close(a, timeoutMs = 50))
@@ -115,8 +117,8 @@ class OwnerPersistQueueBoundTest {
     fun caseIiAWriteInItsRenamePastTheBoundIsWaitedForAndLands() {
         val queue = queue(renameBoundMs = 60_000)
         holdOf("a1").stage.complete(Unit) // staged at once: the write is renaming, held on its rename
-        queue.enqueue(PersistRequest(1, a, 1, "a1"))
-        queue.enqueue(PersistRequest(2, b, 1, "b1"))
+        queue.enqueue(PersistRequest(1, a, 1, "a1", refA))
+        queue.enqueue(PersistRequest(2, b, 1, "b1", refB))
         assertTrue(outs().any { it is PersistOutput.Rename })
 
         val result = AtomicBoolean(false)
@@ -137,8 +139,8 @@ class OwnerPersistQueueBoundTest {
     fun caseIiiARenamePastBothBoundsIsLeftToTheBackstop() {
         val queue = queue(renameBoundMs = 50)
         holdOf("a1").stage.complete(Unit)
-        queue.enqueue(PersistRequest(1, a, 1, "a1"))
-        queue.enqueue(PersistRequest(2, b, 1, "b1"))
+        queue.enqueue(PersistRequest(1, a, 1, "a1", refA))
+        queue.enqueue(PersistRequest(2, b, 1, "b1", refB))
 
         assertTrue(queue.close(a, timeoutMs = 50))
         assertTrue(outs().any { it is PersistOutput.RenamePastBound }, "logged as the best-effort case: ${outs()}")
@@ -156,8 +158,8 @@ class OwnerPersistQueueBoundTest {
     @Test
     fun caseIvAWriteCompletingWithinTheBoundIsNotAbandoned() {
         val queue = queue(renameBoundMs = 60_000)
-        queue.enqueue(PersistRequest(1, a, 1, "a1"))
-        queue.enqueue(PersistRequest(2, b, 1, "b1"))
+        queue.enqueue(PersistRequest(1, a, 1, "a1", refA))
+        queue.enqueue(PersistRequest(2, b, 1, "b1", refB))
         val result = AtomicBoolean(false)
         val closer = thread { result.set(queue.close(a, timeoutMs = 60_000)) }
         spinUntil(15_000) { outs().any { it is PersistOutput.WaitFor } && closer.state == Thread.State.TIMED_WAITING }

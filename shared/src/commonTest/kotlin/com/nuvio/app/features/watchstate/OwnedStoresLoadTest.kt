@@ -257,8 +257,9 @@ class OwnedStoresLoadTest {
         val other = AccountKey.Account("user-other")
         val gate = CompletableDeferred<Unit>()
         watched.writeHook = { gate.await(); true }
-        // A watched write of another account held in flight: only the watched queue has work for it.
-        watched.queue.enqueue(PersistRequest(1, other, seq, FakeFile(null, listOf("o"), "other")))
+        // A watched write of another account held in flight: only the watched queue has work for it. It
+        // goes to slot 2, which no load owns: slot 1's owner drops another ref's request at Q2 (D13).
+        watched.queue.enqueue(PersistRequest(2, other, seq, FakeFile(null, listOf("o"), "other"), owner = ProfileRef(other, 2, Incarnation.Server("other"))))
         assertEquals(setOf(other), watched.queue.accountsWithWork())
         assertTrue(progress.queue.accountsWithWork().isEmpty())
         val clears = progress.clears to watched.clears
@@ -275,8 +276,8 @@ class OwnedStoresLoadTest {
         progress.queue.onOutput = { if (it is PersistOutput.Dropped && it.reason == PersistDropReason.Closed) synchronized(lock) { dropped += "progress:${it.request.account}" } }
         watched.queue.onOutput = { if (it is PersistOutput.Dropped && it.reason == PersistDropReason.Closed) synchronized(lock) { dropped += "watched:${it.request.account}" } }
         for (account in listOf(h.account, other)) {
-            progress.queue.enqueue(PersistRequest(1, account, seq, FakeFile(null, emptyList(), "late")))
-            watched.queue.enqueue(PersistRequest(1, account, seq, FakeFile(null, emptyList(), "late")))
+            progress.queue.enqueue(PersistRequest(1, account, seq, FakeFile(null, emptyList(), "late"), owner = ProfileRef(account, 1, Incarnation.Server("late"))))
+            watched.queue.enqueue(PersistRequest(1, account, seq, FakeFile(null, emptyList(), "late"), owner = ProfileRef(account, 1, Incarnation.Server("late"))))
         }
         assertEquals(
             setOf("progress:${h.account}", "watched:${h.account}", "progress:$other", "watched:$other"),

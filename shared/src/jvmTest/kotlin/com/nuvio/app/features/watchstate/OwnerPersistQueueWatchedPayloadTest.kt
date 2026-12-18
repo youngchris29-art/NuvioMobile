@@ -55,9 +55,10 @@ class OwnerPersistQueueWatchedPayloadTest {
                         ?.let(StagedWrite::of)
                 },
             )
-            queue.open(1, 1)
+            val ref = ProfileRef(account, 1, Incarnation.Server("srv"))
+            queue.open(1, 1, ref)
             val stamp = StoredOwnerStamp("account:wq-queue-a", "server:srv")
-            queue.enqueue(PersistRequest(1, account, 1, StoredWatchedPayload(deltaCursorEventId = 9, owner = stamp)))
+            queue.enqueue(PersistRequest(1, account, 1, StoredWatchedPayload(deltaCursorEventId = 9, owner = stamp), owner = ref))
             spinUntil(15_000) { WatchedStorage.loadKey(watchedPayloadKey(1)) != null && queue.accountsWithWork().isEmpty() }
             val written = json.decodeFromString<StoredWatchedPayload>(WatchedStorage.loadKey(watchedPayloadKey(1))!!)
             assertEquals(stamp, written.owner)

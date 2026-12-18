@@ -669,7 +669,7 @@ object WatchStateOwner {
                 reloadRequestedFor = null
                 for (store in stores.all) {
                     store.persistControl.reopen(ref.account)
-                    store.persistControl.open(slot, reservation.seq)
+                    store.persistControl.open(slot, reservation.seq, ref)
                 }
                 _view.value = WatchView(ref, reservation.seq, progress, baseMode = false, watched = watched)
                 _installedSeq.value = reservation.seq

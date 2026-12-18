@@ -1684,7 +1684,7 @@ object WatchedRepository {
         if (!IdentityGate.barrierMode) return persist()
         OwnerGuard.check("watched.persist")
         val ref = txn?.ref ?: return
-        ownedWatchedQueue.enqueue(PersistRequest(ref.slot, ref.account, txn.seq, storedPayload().copy(owner = ref.toStoredStamp())))
+        ownedWatchedQueue.enqueue(PersistRequest(ref.slot, ref.account, txn.seq, storedPayload().copy(owner = ref.toStoredStamp()), owner = ref))
     }
 
     /** The tip's publish then persist, of one section. */
