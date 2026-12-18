@@ -4,8 +4,8 @@ import SharedCore
 
 /// Ownership spec 2.15 (I2): the one place a progress-showing screen takes both its profile header
 /// and its progress rows from. A frame is ONE value of `ProfileRepository.shared.state` paired with
-/// ONE value of `WatchStateOwner.shared.view`; the rows are the view's rows only when the view
-/// belongs to the profile that state value displays, and empty otherwise. Screens never read
+/// ONE value of `WatchStateOwner.shared.view`; the rows (progress, and since O1b D8 watched) are the
+/// view's rows only when the view belongs to the profile that state value displays, and empty otherwise. Screens never read
 /// `WatchProgressRepository.shared.uiState` / `progressForVideo` themselves
 /// (`WatchProgressReadLintTests` fails the build on one outside the allowlist).
 struct CurrentProfileFrame {
@@ -52,6 +52,29 @@ struct CurrentProfileFrame {
     func continueWatchingRow(limit: Int32) -> [WatchProgressEntry] {
         view.continueWatchingRow(displayed: displayed, limit: limit)
     }
+
+    /// O1b D8: the watched rows this frame may show, beside `progress` and from the same view: empty
+    /// unless the rows belong to the displayed profile, so no tick or "Watched" label sits under
+    /// another profile's header.
+    var watched: WatchedUiState { view.watchedRows(displayed: displayed) }
+
+    /// `WatchedRepository.isWatched` over this frame's watched rows (false when they are not the
+    /// displayed profile's).
+    func isWatched(id: String, type: String, season: KotlinInt?, episode: KotlinInt?) -> Bool {
+        view.isWatched(displayed: displayed, id: id, type: type, season: season, episode: episode)
+    }
+
+    /// `WatchedRepository.isFullyWatchedSeries` over this frame's watched rows (false when they are
+    /// not the displayed profile's).
+    func isFullyWatchedSeries(id: String, type: String) -> Bool {
+        view.isFullyWatchedSeries(displayed: displayed, id: id, type: type)
+    }
+
+    /// The profile the view's rows belong to (`WatchView.ref`), for an action to name the profile it
+    /// writes for. It is the view's, not the header's: nil when nothing is loaded or in base mode, and
+    /// it may name another profile while the list runs ahead of the owner, so an action pairs it with
+    /// `shows(builtFor:)` before acting.
+    var ref: ProfileRef? { view.ref }
 }
 
 /// The pairing decision as a pure value: remembers the last state and view it was given and yields a

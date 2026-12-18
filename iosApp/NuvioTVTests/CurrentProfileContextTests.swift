@@ -5,17 +5,17 @@ import SharedCore
 /// Ownership spec 2.15 (I2), wave O1a. T32: no computed frame pairs one profile's header with
 /// another profile's rows, whichever of the two emissions (profile state, owner view) lands first.
 final class CurrentProfileContextTests: XCTestCase {
-    private static let account: AccountKey = AccountKeyAccount(userId: "u")
-    private static let token = AccountToken(account: account, authSerial: 1)
+    static let account: AccountKey = AccountKeyAccount(userId: "u")
+    static let token = AccountToken(account: account, authSerial: 1)
 
-    private static func profile(slot: Int32, id: String) -> NuvioProfile {
+    static func profile(slot: Int32, id: String) -> NuvioProfile {
         NuvioProfile(id: id, userId: "u", profileIndex: slot, name: "P\(id)", avatarColorHex: "#E53935",
                      avatarId: nil, avatarUrl: nil, usesPrimaryAddons: false, usesPrimaryPlugins: false,
                      pinEnabled: false, pinLockedUntil: nil, createdAt: "", updatedAt: "")
     }
 
     /// A list of `rows`, the one at `active` selected.
-    private static func state(active: NuvioProfile, rows: [NuvioProfile]) -> ProfileState {
+    static func state(active: NuvioProfile, rows: [NuvioProfile]) -> ProfileState {
         ProfileState(profiles: rows, activeProfile: active, isLoaded: true, hasEverSelectedProfile: true,
                      rememberLastProfileEnabled: false, listToken: token, activeRowRevision: 0)
     }
@@ -35,13 +35,32 @@ final class CurrentProfileContextTests: XCTestCase {
         )
     }
 
+    /// O1b D8: the watched part of a view whose rows are `tag`'s: a marked movie `w-<tag>`, a watched
+    /// episode of `e-<tag>` and a fully watched series `s-<tag>`.
+    static func watched(_ tag: String?) -> WatchedUiState {
+        guard let tag else { return WatchedUiState(items: [], watchedKeys: [], isLoaded: false, hasLoadedRemoteItems: false, fullyWatchedSeriesKeys: []) }
+        return WatchedUiState(
+            items: [],
+            watchedKeys: [watchedKey("movie", "w-\(tag)"), watchedKey("series", "e-\(tag)", season: 1, episode: 2)],
+            isLoaded: true, hasLoadedRemoteItems: true,
+            fullyWatchedSeriesKeys: [watchedKey("series", "s-\(tag)")])
+    }
+
+    static func watchedKey(_ type: String, _ id: String, season: Int32? = nil, episode: Int32? = nil) -> String {
+        WatchedModelsKt.watchedItemKey(type: type, id: id, season: season.map { KotlinInt(int: $0) },
+                                       episode: episode.map { KotlinInt(int: $0) })
+    }
+
     /// A view of `rowsOf`'s rows (ref null: cleared, with stale rows left in to prove they are not shown).
-    private static func view(of rowsOf: NuvioProfile?, seq: Int64, staleRowsTag: String? = nil) -> WatchView {
+    /// Both parts carry the owning profile's tag; `watchedTag` overrides the watched part's
+    /// (`.some(nil)`: an empty watched part, as the owner's interim view during an install).
+    static func view(of rowsOf: NuvioProfile?, seq: Int64, staleRowsTag: String? = nil,
+                     watchedTag: String?? = nil) -> WatchView {
         let tag = rowsOf?.id ?? staleRowsTag
         let progress = WatchProgressUiState(source: .nuvioSync, entries: tag.map { [entry($0)] } ?? [],
                                             hiddenContentIds: [], hasLoadedRemoteProgress: true)
         let ref = rowsOf.map { ProfileRef(account: account, slot: $0.profileIndex, incarnation: IncarnationServer(id: $0.id)) }
-        return WatchView(ref: ref, seq: seq, progress: progress, baseMode: false)
+        return WatchView(ref: ref, seq: seq, progress: progress, baseMode: false, watched: watched(watchedTag ?? tag))
     }
 
     fileprivate enum Order: CaseIterable { case stateFirst, viewFirst }
@@ -57,9 +76,9 @@ final class CurrentProfileContextTests: XCTestCase {
         let afterViewOnly: String?
     }
 
-    private static let a = profile(slot: 1, id: "A")
-    private static let b = profile(slot: 2, id: "B")
-    private static let aNew = profile(slot: 1, id: "A2")
+    static let a = profile(slot: 1, id: "A")
+    static let b = profile(slot: 2, id: "B")
+    static let aNew = profile(slot: 1, id: "A2")
 
     private static let scenarios: [Scenario] = [
         // Switch A -> B: both rows stay listed; the active one and the view's profile move.
@@ -86,13 +105,27 @@ final class CurrentProfileContextTests: XCTestCase {
 
     private func rowTags(_ frame: CurrentProfileFrame) -> [String] { frame.entries.map { $0.title } }
 
-    /// Every frame: shown rows belong to the header's profile; a mismatch shows nothing.
+    /// The tags of the marked movies (`w-<tag>`) in the frame's watched part.
+    private func watchedTags(_ frame: CurrentProfileFrame) -> [String] {
+        frame.watched.watchedKeys.compactMap { key in
+            let prefix = "movie:w-", suffix = ":-1:-1"
+            guard key.hasPrefix(prefix), key.hasSuffix(suffix) else { return nil }
+            return String(key.dropFirst(prefix.count).dropLast(suffix.count))
+        }.sorted()
+    }
+
+    /// Every frame: shown rows (progress and watched) belong to the header's profile; a mismatch
+    /// shows nothing; the two parts always agree.
     private func assertNoCrossProfileFrame(_ frame: CurrentProfileFrame, _ context: String,
                                            file: StaticString = #filePath, line: UInt = #line) {
         let header = frame.headerProfile?.id
         for tag in rowTags(frame) {
             XCTAssertEqual(tag, header, "\(context): rows of \(tag) shown under \(header ?? "no header")", file: file, line: line)
         }
+        for tag in watchedTags(frame) {
+            XCTAssertEqual(tag, header, "\(context): watched rows of \(tag) shown under \(header ?? "no header")", file: file, line: line)
+        }
+        XCTAssertEqual(watchedTags(frame), rowTags(frame), "\(context): the watched part shows exactly when the progress part does", file: file, line: line)
     }
 
     func testNoFramePairsOneProfilesHeaderWithAnothersRows() throws {
@@ -134,6 +167,60 @@ final class CurrentProfileContextTests: XCTestCase {
         XCTAssertEqual(frame.headerProfile?.id, "A")
         XCTAssertTrue(rowTags(frame).isEmpty)
         XCTAssertNil(frame.progressForVideo(videoId: "tt1", parentMetaId: "tt1", seasonNumber: nil, episodeNumber: nil))
+    }
+
+    /// O1b D8: the watched part is empty, and both lookups false, whenever the view is not the
+    /// displayed profile's: another profile's view, a replaced row (same slot, new id), a cleared ref
+    /// with stale rows left in.
+    func testWatchedPartIsEmptyWhenTheViewIsNotTheDisplayedProfiles() throws {
+        let cases: [(String, ProfileState, WatchView, String)] = [
+            ("another profile's view", Self.state(active: Self.a, rows: [Self.a, Self.b]), Self.view(of: Self.b, seq: 2), "B"),
+            ("replaced row", Self.state(active: Self.aNew, rows: [Self.aNew, Self.b]), Self.view(of: Self.a, seq: 1), "A"),
+            ("cleared ref, stale rows", Self.state(active: Self.a, rows: [Self.a, Self.b]),
+             Self.view(of: nil, seq: 3, staleRowsTag: "A"), "A"),
+        ]
+        for (name, state, view, tag) in cases {
+            XCTAssertFalse(view.watched.watchedKeys.isEmpty, "\(name): the view itself carries rows")
+            let frame = CurrentProfileFrame(state: state, view: view)
+            XCTAssertTrue(frame.watched.watchedKeys.isEmpty, name)
+            XCTAssertTrue(frame.watched.fullyWatchedSeriesKeys.isEmpty, name)
+            XCTAssertFalse(frame.isWatched(id: "w-\(tag)", type: "movie", season: nil, episode: nil), name)
+            XCTAssertFalse(frame.isWatched(id: "e-\(tag)", type: "series", season: KotlinInt(int: 1), episode: KotlinInt(int: 2)), name)
+            XCTAssertFalse(frame.isFullyWatchedSeries(id: "s-\(tag)", type: "series"), name)
+        }
+    }
+
+    /// O1b D8: the frame shows the view's watched part when it is the displayed profile's, and the
+    /// lookups follow it (aliases included: `film` is `movie`, `tv` is `series`).
+    func testWatchedPartAndLookupsWhenTheViewIsTheDisplayedProfiles() throws {
+        let view = Self.view(of: Self.a, seq: 1)
+        let frame = CurrentProfileFrame(state: Self.state(active: Self.a, rows: [Self.a, Self.b]), view: view)
+        XCTAssertEqual(frame.watched.watchedKeys, view.watched.watchedKeys)
+        XCTAssertEqual(frame.watched.fullyWatchedSeriesKeys, view.watched.fullyWatchedSeriesKeys)
+        XCTAssertTrue(frame.isWatched(id: "w-A", type: "movie", season: nil, episode: nil))
+        XCTAssertTrue(frame.isWatched(id: "w-A", type: "film", season: nil, episode: nil))
+        XCTAssertFalse(frame.isWatched(id: "w-B", type: "movie", season: nil, episode: nil))
+        XCTAssertTrue(frame.isWatched(id: "e-A", type: "series", season: KotlinInt(int: 1), episode: KotlinInt(int: 2)))
+        XCTAssertFalse(frame.isWatched(id: "e-A", type: "series", season: KotlinInt(int: 1), episode: KotlinInt(int: 3)))
+        XCTAssertFalse(frame.isWatched(id: "e-A", type: "series", season: nil, episode: nil), "one episode does not mark the show")
+        XCTAssertTrue(frame.isFullyWatchedSeries(id: "s-A", type: "series"))
+        XCTAssertTrue(frame.isFullyWatchedSeries(id: "s-A", type: "tv"))
+        XCTAssertFalse(frame.isFullyWatchedSeries(id: "e-A", type: "series"))
+    }
+
+    /// The frame's `ref` is the view's, whether or not the view shows (actions pair it with `shows(builtFor:)`).
+    func testRefIsTheViewsRef() throws {
+        let aState = Self.state(active: Self.a, rows: [Self.a, Self.b])
+        let aView = Self.view(of: Self.a, seq: 1)
+        let shown = CurrentProfileFrame(state: aState, view: aView)
+        XCTAssertEqual(shown.ref, aView.ref)
+        XCTAssertEqual(shown.ref?.slot, 1)
+        XCTAssertTrue(shown.shows(builtFor: shown.ref))
+        let bView = Self.view(of: Self.b, seq: 2)
+        let notShown = CurrentProfileFrame(state: aState, view: bView)
+        XCTAssertEqual(notShown.ref, bView.ref, "the view's ref even when the header is another profile's")
+        XCTAssertFalse(notShown.shows(builtFor: notShown.ref))
+        XCTAssertNil(CurrentProfileFrame(state: aState, view: Self.view(of: nil, seq: 3, staleRowsTag: "A")).ref)
     }
 
     func testMatchingFrameReadsItsRowsThroughProgressForVideo() throws {

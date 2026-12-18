@@ -5,8 +5,9 @@ import SwiftUI
 // FEAT-64 (Steven, beta.19-rc5 verdict 2026-10-17: "marking a film watched shows no tick"): the
 // watched tick on Home and collection rows. Library draws `PosterCard.watchBadge` from its own view
 // model; catalog rows had no source for it. This is that source: ONE app-wide index fed by the
-// shared `WatchedRepository`'s two flows, so no card runs a task or calls the repository, and a
-// mark from the hold menu (which writes the repository) shows its tick with no refresh.
+// shared frame's watched part (`CurrentProfileFrame.watched`, O1b D8), so no card runs a task or
+// calls the repository, and a mark from the hold menu (which writes the owner's view) shows its tick
+// with no refresh.
 
 /// The watched state of every title, as two key sets, and the hold menu's rule over them
 /// (`TitleHoldMenuPolicy.effectiveWatched`): a movie is watched when its title is marked; a series
@@ -20,7 +21,7 @@ struct WatchedBadgeSnapshot: Equatable {
 
     static let empty = WatchedBadgeSnapshot()
 
-    /// From `WatchedUiState.watchedKeys` and `WatchedRepository.fullyWatchedSeriesKeys`, both in the
+    /// From `WatchedUiState.watchedKeys` and `.fullyWatchedSeriesKeys` (the frame's watched part), both in the
     /// shared `watchedKey` form `"<type>:<id>:<season or -1>:<episode or -1>"`. Episode keys are
     /// skipped: one watched episode never ticks its show.
     init(watchedKeys: some Sequence<String>, fullyWatchedSeriesKeys: some Sequence<String>) {
@@ -79,8 +80,10 @@ struct WatchedBadgeSnapshot: Equatable {
 /// read only inside `WatchedBadgeReader`'s body, a leaf per card. A mark replaces it once; the rows
 /// around the cards never read it, so they never re-render for it.
 ///
-/// Profile switch and sign-out: the session (O1s) empties it at its end and reseeds it at its start;
-/// the repository's own republish follows.
+/// O1b D8: the source is the shared `ProfileFrameModel` frame (the one the rail's header and every
+/// progress reader take), never `WatchedRepository`'s flows: the ticks are the frame's watched part,
+/// so they are empty whenever the view is not the displayed profile's. Profile switch and sign-out:
+/// the session (O1s) empties it at its end and reseeds it from the frame at its start.
 @MainActor
 @Observable
 final class WatchedBadgeIndex: SessionOwned {
@@ -90,56 +93,59 @@ final class WatchedBadgeIndex: SessionOwned {
 
     @ObservationIgnored private var watchedKeys: Set<String> = []
     @ObservationIgnored private var fullyWatchedKeys: Set<String> = []
-    @ObservationIgnored private var watchers: [FlowWatcher] = []
+    @ObservationIgnored private let source: ProfileFrameModel
+    @ObservationIgnored private var frames: CurrentProfileContext?
     @ObservationIgnored var generation = 0
 
-    init() {}
+    /// `source` is the shared model except in tests, which hand in one they feed themselves.
+    init(source: ProfileFrameModel = .shared) {
+        self.source = source
+    }
 
-    /// Subscribes to the repository's two flows. Idempotent; the session starts it. O1s S3: each
-    /// delivery carries the generation captured here and is dropped unless that session is current.
+    /// Subscribes to the shared frame. Idempotent; the session starts it. O1s S3: each delivery
+    /// carries the generation captured here and is dropped unless that session is current.
     func start() {
-        // Review r1 P3: every main-shell appearance re-arms the repository (idempotent), so a
-        // sign-out → sign-in in the same process gets the provider's alternate keys back.
+        // Review r1 P3: every session start re-arms the repository (idempotent), so a sign-out →
+        // sign-in in the same process gets the provider's alternate keys back.
         WatchedRepository.shared.ensureLoaded()
-        guard watchers.isEmpty else { return }
+        guard frames == nil else { return }
         let gen = generation
-        watchers.append(FlowWatcherKt.watch(WatchedRepository.shared.uiState) { [weak self] emitted in
-            guard let self, let state = emitted as? WatchedUiState else { return }
-            self.receive(watchedKeys: state.watchedKeys, fullyWatchedSeriesKeys: nil, generation: gen)
-        })
-        watchers.append(FlowWatcherKt.watch(WatchedRepository.shared.fullyWatchedSeriesKeys) { [weak self] emitted in
-            guard let self, let keys = Self.keys(emitted) else { return }
-            self.receive(watchedKeys: nil, fullyWatchedSeriesKeys: keys, generation: gen)
-        })
+        let context = CurrentProfileContext(source: source) { [weak self] frame in
+            self?.receive(frame: frame, generation: gen)
+        }
+        frames = context
+        context.start()
     }
 
-    /// A Kotlin `Set<String>` arrives as an NSSet subclass; bridge either form.
-    private static func keys(_ emitted: Any?) -> Set<String>? {
-        (emitted as? Set<String>) ?? (emitted as? NSSet).map { Set($0.compactMap { $0 as? String }) }
-    }
-
-    /// O1s S2: starts empty, seeds synchronously from the flows' current values, then watches.
+    /// O1s S2: starts empty, seeds synchronously from the shared frame, then watches it. The entry
+    /// admission resyncs that frame from both flows just before the session starts
+    /// (`ProfilesViewModel.selectAndEnter`, `ports.resyncFrame()`), so the seed is the settled view.
     func sessionStarted(generation: Int) {
         self.generation = generation
         start()
-        if let state = WatchedRepository.shared.uiState.value_ as? WatchedUiState {
-            receive(watchedKeys: state.watchedKeys, fullyWatchedSeriesKeys: Self.keys(WatchedRepository.shared.fullyWatchedSeriesKeys.value_))
-        }
+        if let frame = source.frame { receive(frame: frame) } else { reset() }
     }
 
     func sessionEnded() {
-        watchers.forEach { $0.cancel() }
-        watchers = []
+        frames?.stop()
+        frames = nil
         reset()
     }
 
-    /// The watcher entry: a delivery armed under an earlier session writes nothing.
-    func receive(watchedKeys: Set<String>?, fullyWatchedSeriesKeys: Set<String>?, generation gen: Int) {
+    /// The subscription entry: a delivery armed under an earlier session writes nothing.
+    func receive(frame: CurrentProfileFrame, generation gen: Int) {
         guard ProfileSession.isCurrent(gen) else { return SessionLog.dropLate("watchedBadgeIndex") }
-        receive(watchedKeys: watchedKeys, fullyWatchedSeriesKeys: fullyWatchedSeriesKeys)
+        receive(frame: frame)
     }
 
-    /// One flow emitted (nil = that side unchanged). Rebuilds the snapshot and publishes it only
+    /// Both key sets from one frame's watched part: empty when the frame's view is not the displayed
+    /// profile's (another profile's view, a cleared or stale ref), so those ticks vanish with it.
+    func receive(frame: CurrentProfileFrame) {
+        let watched = frame.watched
+        receive(watchedKeys: watched.watchedKeys, fullyWatchedSeriesKeys: watched.fullyWatchedSeriesKeys)
+    }
+
+    /// One side changed (nil = that side unchanged). Rebuilds the snapshot and publishes it only
     /// when it changed, so a republish of the same marks re-renders nothing.
     func receive(watchedKeys: Set<String>?, fullyWatchedSeriesKeys: Set<String>?) {
         if let watchedKeys { self.watchedKeys = watchedKeys }
