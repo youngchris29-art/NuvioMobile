@@ -96,6 +96,7 @@ class ComposeWatchStateUnchangedTest {
         assertTrue(view.isWatched(null, "w1", "movie"))
         WatchStateOwner.publishProgress(null, fakeUi(listOf("r2")))
         assertSame(watched, WatchStateOwner.view.value.watched, "O1b D8: the progress mirror keeps the watched part")
+        assertNull(WatchStateOwner.view.value.ref, "O1b D8: the base-mode mirror never names a ref")
     }
 
     @Test
