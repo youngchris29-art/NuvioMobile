@@ -449,20 +449,114 @@ final class WatchedReadLintTests: XCTestCase {
         "WatchedRepository.shared.isWatched", "WatchedRepository.shared.isFullyWatchedSeries",
         "WatchedRepository.shared.ensureLoaded",
     ]
-    private static let actionPrefixes = [
-        "WatchedRepository.shared.toggleWatched(", "WatchedRepository.shared.markWatched(", "WatchedRepository.shared.unmarkWatched(",
-        "WatchingActions.shared.",
-    ]
+    /// The action calls a screen may make only with the frame's ref (a top-level `ref:` argument).
+    private static let refCalls = try! NSRegularExpression(
+        pattern: #"\b(WatchedRepository\.shared\.(?:toggleWatched|markWatched|unmarkWatched)|WatchingActions\.shared\.[A-Za-z_][A-Za-z0-9_]*)\s*\("#
+    )
+    /// E1 (code round 1): the toggles that decide mark or unmark from the live state also carry the label's state.
+    private static let expectationCalls: Set<String> = ["WatchedRepository.shared.toggleWatched", "WatchingActions.shared.togglePosterWatchedAsync"]
 
-    /// The text of the call starting at `open` (the index after its "("), up to the matching ")".
-    private static func arguments(of source: String, from open: String.Index) -> String {
-        var depth = 1
-        var index = open
-        while index < source.endIndex, depth > 0 {
-            if source[index] == "(" { depth += 1 } else if source[index] == ")" { depth -= 1 }
-            index = source.index(after: index)
+    /// `source` with every comment and string literal replaced by spaces (newlines kept), so a `ref:` in either is not a label.
+    static func strippingCommentsAndStrings(_ source: String) -> String {
+        let chars = Array(source)
+        var out = chars
+        var i = 0
+        func blank(_ from: Int, _ to: Int) { for k in from..<min(to, chars.count) where chars[k] != "\n" { out[k] = " " } }
+        while i < chars.count {
+            let next: Character? = i + 1 < chars.count ? chars[i + 1] : nil
+            if chars[i] == "/", next == "/" {
+                var j = i
+                while j < chars.count, chars[j] != "\n" { j += 1 }
+                blank(i, j); i = j
+            } else if chars[i] == "/", next == "*" {
+                var depth = 1, j = i + 2
+                while j < chars.count, depth > 0 {
+                    if chars[j] == "/", j + 1 < chars.count, chars[j + 1] == "*" { depth += 1; j += 2 }
+                    else if chars[j] == "*", j + 1 < chars.count, chars[j + 1] == "/" { depth -= 1; j += 2 }
+                    else { j += 1 }
+                }
+                blank(i, j); i = j
+            } else if chars[i] == "\"" {
+                let triple = i + 2 < chars.count && chars[i + 1] == "\"" && chars[i + 2] == "\""
+                var j = i + (triple ? 3 : 1)
+                while j < chars.count {
+                    if chars[j] == "\\" { j += 2; continue }
+                    if triple, j + 2 < chars.count, chars[j] == "\"", chars[j + 1] == "\"", chars[j + 2] == "\"" { j += 3; break }
+                    if !triple, chars[j] == "\"" || chars[j] == "\n" { j += 1; break }
+                    j += 1
+                }
+                blank(i, j); i = j
+            } else {
+                i += 1
+            }
         }
-        return String(source[open..<index])
+        return String(out)
+    }
+
+    /// The labels of the call's top-level arguments, the call's "(" at `open` (balanced (), [] and {}).
+    static func topLevelLabels(in chars: [Character], open: Int) -> [String] {
+        var depth = 0, i = open + 1, argStart = i
+        var labels: [String] = []
+        func label(_ from: Int, _ to: Int) {
+            let arg = String(chars[from..<to]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let colon = arg.firstIndex(of: ":") {
+                let name = arg[..<colon].trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) { labels.append(name) }
+            }
+        }
+        while i < chars.count {
+            switch chars[i] {
+            case "(", "[", "{": depth += 1
+            case ")", "]", "}":
+                if depth == 0 { label(argStart, i); return labels }
+                depth -= 1
+            case "," where depth == 0:
+                label(argStart, i); argStart = i + 1
+            default: break
+            }
+            i += 1
+        }
+        return labels
+    }
+
+    /// The action calls in `source` missing a top-level `ref:` (or, for [expectationCalls], `expectWatched:`).
+    static func actionOffenses(in source: String) -> [String] {
+        let stripped = strippingCommentsAndStrings(source)
+        let chars = Array(stripped)
+        let ns = stripped as NSString
+        var offenses: [String] = []
+        for match in refCalls.matches(in: stripped, range: NSRange(location: 0, length: ns.length)) {
+            let name = ns.substring(with: match.range(at: 1))
+            let open = String(ns.substring(to: match.range.location + match.range.length - 1)).count
+            let labels = topLevelLabels(in: chars, open: open)
+            if !labels.contains("ref") { offenses.append("\(name)(…) without ref:") }
+            if expectationCalls.contains(name), !labels.contains("expectWatched") { offenses.append("\(name)(…) without expectWatched:") }
+        }
+        return offenses
+    }
+
+    /// D1, E2 (code round 1): fixtures for the matcher. A `ref:` nested in an argument, in a comment or
+    /// in a string is not the call's; a call in a comment or a string is not a call, and a ")" or ","
+    /// there does not end one; whitespace before "(" is still the call; a multi-line call with a
+    /// top-level `ref:` on a later line passes.
+    func testTheActionMatcherReadsOnlyTopLevelLabels() {
+        XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.markWatched(item: wrap(ref: other))"),
+                       ["WatchedRepository.shared.markWatched(…) without ref:"], "a nested ref: counted as the call's")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.markWatched(item: x /* ref: y */)\nWatchedRepository.shared.unmarkWatched(item: x, \"ref: z\") // ref: w"),
+                       ["WatchedRepository.shared.markWatched(…) without ref:", "WatchedRepository.shared.unmarkWatched(…) without ref:"],
+                       "a ref: in a comment or a string counted")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchingActions.shared.toggleEpisodeWatched (meta: m, episode: e, isCurrentlyWatched: w)"),
+                       ["WatchingActions.shared.toggleEpisodeWatched(…) without ref:"], "whitespace before ( hid the call")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.markWatched(item: x, ref: frame.actionRef)"), [], "a valid call failed")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchingActions.shared.toggleEpisodesWatched(\n    meta: m,\n    episodes: list.map { $0 },\n    ref: frame?.actionRef\n)"),
+                       [], "a multi-line call with a top-level ref: failed")
+        XCTAssertEqual(Self.actionOffenses(in: "// WatchedRepository.shared.markWatched(item: x)\nlet s = \"WatchingActions.shared.toggleEpisodeWatched(meta: m)\""),
+                       [], "a call in a comment or a string counted as a call")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.markWatched(item: x, note: \")\" /* ) , */, ref: r)"),
+                       [], "a ) or , in a string or a comment ended the call early")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.toggleWatched(item: x, ref: r)"),
+                       ["WatchedRepository.shared.toggleWatched(…) without expectWatched:"], "E1: a toggle without its label's state passed")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchingActions.shared.togglePosterWatchedAsync(preview: p, ref: r, expectWatched: w)"), [], "E1: a valid toggle failed")
     }
 
     func testNoScreenReadsOrWritesWatchedOutsideTheFrame() throws {
@@ -484,21 +578,7 @@ final class WatchedReadLintTests: XCTestCase {
                 let count = source.components(separatedBy: pattern).count - 1
                 if count != 1 { offenders.append("\(name): \(pattern) allowlisted once, found \(count)") }
             }
-            for prefix in Self.actionPrefixes {
-                var from = source.startIndex
-                while let hit = source.range(of: prefix, range: from..<source.endIndex) {
-                    from = hit.upperBound
-                    var open = hit.upperBound
-                    if !prefix.hasSuffix("(") {
-                        guard let paren = source[open...].firstIndex(of: "("),
-                              !source[open..<paren].contains(where: { !$0.isLetter && !$0.isNumber }) else { continue }
-                        open = source.index(after: paren)
-                    }
-                    if !Self.arguments(of: source, from: open).contains("ref:") {
-                        offenders.append("\(name): \(prefix)… without ref:")
-                    }
-                }
-            }
+            offenders += Self.actionOffenses(in: source).map { "\(name): \($0)" }
         }
         XCTAssertGreaterThan(scanned, 50, "the lint found the sources")
         XCTAssertEqual(offenders, [], "watched read or action outside the profile frame")
