@@ -14,6 +14,7 @@ import com.nuvio.app.core.identity.TransitionKind
 import com.nuvio.app.core.identity.resetIdentityForTest
 import com.nuvio.app.features.profiles.NuvioProfile
 import com.nuvio.app.features.profiles.ProfileState
+import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watchprogress.StoredOwnerStamp
 import com.nuvio.app.features.watchprogress.WatchProgressCodec
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
@@ -30,6 +31,9 @@ import com.nuvio.app.features.watchprogress.watchProgressPayloadKey
  */
 internal object OwnerFixture {
     val account: AccountKey = AccountKey.Account("user-fixture")
+
+    /** O1b D1: the two real stores, as TvOsProviderInstaller installs them. */
+    val realStores: OwnedStores get() = OwnedStores(WatchProgressRepository.ownedProgressStore, WatchedRepository.ownedWatchedStore)
 
     fun row(slot: Int, id: String = "srv-fixture-$slot"): NuvioProfile =
         NuvioProfile(id = id, profileIndex = slot, name = "P$slot")
@@ -58,8 +62,9 @@ internal object OwnerFixture {
     ): ProfileRef {
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
         WatchStateOwner.resetForTest()
-        // The owner's seq restarts at 0; the process-wide queue must not remember a higher one.
+        // The owner's seq restarts at 0; the process-wide queues must not remember a higher one.
         WatchProgressRepository.ownedPersistQueue.resetForTest()
+        WatchedRepository.ownedWatchedQueue.resetForTest()
         val active = rows.first { it.profileIndex == slot }
         profiles = ProfileState(
             profiles = rows,
@@ -73,7 +78,7 @@ internal object OwnerFixture {
         val ref = checkNotNull(ProfileRef.of(account, active)) { "fixture row without a server id" }
         writeFile(slot, entries, stamp)
 
-        WatchStateOwner.install(WatchProgressRepository.ownedProgressStore, owedPull)
+        WatchStateOwner.install(realStores, owedPull)
         // The same list TvOsProviderInstaller registers: Trakt's request-id bump runs at every apply start.
         WatchStateOwner.applyStartTargets = progressApplyStartTargets
         IdentityGate.barrierMode = true
@@ -124,6 +129,7 @@ internal object OwnerFixture {
             IdentityGate.barrierMode = false
             WatchStateOwner.resetForTest()
             WatchProgressRepository.ownedPersistQueue.resetForTest()
+            WatchedRepository.ownedWatchedQueue.resetForTest()
             WatchProgressRepository.nuvioSignedInForTest = null
             WatchProgressRepository.providerAuthenticatedForTest = null
             WatchProgressRepository.resetMetaFetcherForTest()

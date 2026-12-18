@@ -1,5 +1,6 @@
 package com.nuvio.app.core.sync
 
+import com.nuvio.app.features.watchstate.OwnedStoreId
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import co.touchlab.kermit.Logger
@@ -470,7 +471,10 @@ object SyncManager {
         pullLibrary = { profileId -> LibraryRepository.pullFromServer(profileId) },
         refreshActiveWatchSource = { profileId ->
             val result = WatchProgressSourceCoordinator.refreshActiveSource(profileId = profileId, force = true)
-            check(result.succeeded || WatchStateOwner.progressPullCovered(result.progressRefreshed, result.watchedHistoryRefreshed)) {
+            check(
+                (result.progressRefreshed || WatchStateOwner.pullCovered(OwnedStoreId.Progress)) &&
+                    (result.watchedHistoryRefreshed || WatchStateOwner.pullCovered(OwnedStoreId.Watched)),
+            ) {
                 "Active watch source refresh was incomplete: " +
                     "progress=${result.progressRefreshed} watched=${result.watchedHistoryRefreshed}"
             }
@@ -482,7 +486,10 @@ object SyncManager {
         pullLibrary = { profileId -> LibraryRepository.pullFromServer(profileId) },
         pullWatchActivity = { profileId ->
             val result = WatchProgressSourceCoordinator.refreshActiveSource(profileId = profileId, force = false)
-            check(result.succeeded || WatchStateOwner.progressPullCovered(result.progressRefreshed, result.watchedHistoryRefreshed)) {
+            check(
+                (result.progressRefreshed || WatchStateOwner.pullCovered(OwnedStoreId.Progress)) &&
+                    (result.watchedHistoryRefreshed || WatchStateOwner.pullCovered(OwnedStoreId.Watched)),
+            ) {
                 "Active watch source refresh was incomplete: " +
                     "progress=${result.progressRefreshed} watched=${result.watchedHistoryRefreshed}"
             }

@@ -3,6 +3,8 @@ package com.nuvio.app.features.watchstate
 import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.features.profiles.DisplayedProfile
 import com.nuvio.app.features.trakt.TraktSettingsRepository
+import com.nuvio.app.features.watched.WatchedUiState
+import com.nuvio.app.features.watched.watchedItemKeys
 import com.nuvio.app.features.watchprogress.ContinueWatchingRowScanLimit
 import com.nuvio.app.features.watchprogress.WatchProgressClock
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
@@ -17,7 +19,8 @@ import com.nuvio.app.features.watchstate.rules.RowsVerdict
 /*
  * Ownership spec rev 7, section 2.15 (I2): the owner's one publication of rows, assigned only under
  * the commit lock (barrier mode), and the only way a screen reaches them. O1a carries the progress
- * rows; O1b adds the watched rows.
+ * rows; O1b adds the watched rows (D8), assigned with the progress part in every install, hold,
+ * unload and clear.
  */
 
 /**
@@ -29,7 +32,12 @@ data class WatchView(
     val seq: Long,
     val progress: WatchProgressUiState,
     val baseMode: Boolean,
+    val watched: WatchedUiState,
 ) {
+    /** A view with no watched part (the callers that predate O1b, Swift tests included). */
+    constructor(ref: ProfileRef?, seq: Long, progress: WatchProgressUiState, baseMode: Boolean) :
+        this(ref, seq, progress, baseMode, EMPTY_WATCHED)
+
     /**
      * The progress rows a frame may show beside the header it renders from [displayed] (one value
      * of `ProfileRepository.state`): this view's rows when [displayed] names the same profile, empty
@@ -76,14 +84,34 @@ data class WatchView(
         )
     }
 
+    /** D8: the watched rows a frame may show beside the header it renders from [displayed], as [progressRows]. */
+    fun watchedRows(displayed: DisplayedProfile?): WatchedUiState =
+        if (shows(displayed)) watched else EMPTY_WATCHED
+
+    /** `WatchedRepository.isWatched` over [watchedRows] (its keys carry the source's alternate ids). */
+    fun isWatched(
+        displayed: DisplayedProfile?,
+        id: String,
+        type: String,
+        season: Int? = null,
+        episode: Int? = null,
+    ): Boolean = watchedRows(displayed).watchedKeys.let { keys ->
+        watchedItemKeys(type = type, id = id, season = season, episode = episode).any(keys::contains)
+    }
+
+    /** `WatchedRepository.isFullyWatchedSeries` over [watchedRows]. */
+    fun isFullyWatchedSeries(displayed: DisplayedProfile?, id: String, type: String): Boolean =
+        watchedRows(displayed).fullyWatchedSeriesKeys.let { keys -> watchedItemKeys(type = type, id = id).any(keys::contains) }
+
     /** Whether [displayed] names the profile this view's rows belong to (RowsForDisplay). */
     fun shows(displayed: DisplayedProfile?): Boolean =
         RowsForDisplay.decide(baseMode, ref, displayed?.toIdentity()) == RowsVerdict.Show
 
     companion object {
         internal val EMPTY_PROGRESS = WatchProgressUiState()
+        internal val EMPTY_WATCHED = WatchedUiState()
 
-        internal fun empty(seq: Long, baseMode: Boolean) = WatchView(null, seq, EMPTY_PROGRESS, baseMode)
+        internal fun empty(seq: Long, baseMode: Boolean) = WatchView(null, seq, EMPTY_PROGRESS, baseMode, EMPTY_WATCHED)
     }
 }
 

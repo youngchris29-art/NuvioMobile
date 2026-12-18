@@ -8,7 +8,23 @@ import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.WorkStamp
 import com.nuvio.app.features.watchstate.CredentialLoadGate
+import com.nuvio.app.features.watchstate.OwnedStore
+import com.nuvio.app.features.watchstate.OwnerGuard
+import com.nuvio.app.features.watchstate.OwnerPersistQueue
+import com.nuvio.app.features.watchstate.OwnerTxn
+import com.nuvio.app.features.watchstate.PersistQueueControl
+import com.nuvio.app.features.watchstate.PersistWriter
+import com.nuvio.app.features.watchstate.ProfileRef
+import com.nuvio.app.features.watchstate.SlotRead
+import com.nuvio.app.features.watchstate.StagedLoad
 import com.nuvio.app.features.watchstate.StagedWrite
+import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.rules.FileFound
+import com.nuvio.app.features.watchstate.rules.FileStamp
+import com.nuvio.app.features.watchstate.rules.LoadOutcome
+import com.nuvio.app.features.watchprogress.QuarantineCopy
+import com.nuvio.app.features.watchprogress.WatchedQuarantine
+import com.nuvio.app.features.watchprogress.toFileStamp
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
@@ -304,12 +320,77 @@ object WatchedRepository {
         // Fork: a profile switch lands here without routing through activateEffectiveSource,
         // so stop the observer explicitly — otherwise it stays pinned to the previous
         // currentProfileId until some later source activation happens to cancel it.
+        resetMemory(profileId, WatchProgressSource.NUVIO_SYNC, loaded = true)
+        val payload = WatchedStorage.loadPayload(profileId).orEmpty().trim()
+        val storedPayload = if (payload.isEmpty()) {
+            StoredWatchedPayload()
+        } else {
+            decodeWatchedPayload(payload) ?: StoredWatchedPayload().also { WatchedStorage.savePayload(profileId, "") }
+        }
+        fillMemory(restoreWatchedMemory(storedPayload))
+        publish()
+    }
+
+    /** The tip's decode: null past the restore bound; an undecodable payload reads as empty. */
+    private fun decodeWatchedPayload(payload: String): StoredWatchedPayload? =
+        if (shouldRestoreWatchedPayload(payload.length)) {
+            runCatching { json.decodeFromString<StoredWatchedPayload>(payload) }.getOrDefault(StoredWatchedPayload())
+        } else {
+            null
+        }
+
+    /** The memory a stored payload restores; built outside every lock (the legacy load and the owner's stage). */
+    private class WatchedMemory(
+        val nuvioItems: Map<String, WatchedItem>,
+        val dirtyNuvioKeys: Set<String>,
+        val providerItems: Map<TrackingProviderId, Map<String, WatchedItem>>,
+        val dirtyProviderKeys: Map<TrackingProviderId, Set<String>>,
+        val nuvioFullyWatchedSeriesKeys: Set<String>,
+        val providerFullyWatchedSeriesKeys: Map<TrackingProviderId, Set<String>>,
+        val providerExtraWatchedKeys: Map<TrackingProviderId, Set<String>>,
+        val lastSuccessfulPushEpochMs: Long,
+        val deltaCursorEventId: Long,
+        val deltaInitialized: Boolean,
+    )
+
+    private fun restoreWatchedMemory(storedPayload: StoredWatchedPayload): WatchedMemory {
+        val restoredItems = storedPayload.items
+            .map(WatchedItem::normalizedMarkedAt)
+            .associateBy { watchedItemKey(it.type, it.id, it.season, it.episode) }
+        val restoredProviderPayloads = storedPayload.providerPayloads.mapNotNull { (storageId, providerPayload) ->
+            TrackingProviderId.fromStorage(storageId)?.let { providerId -> providerId to providerPayload }
+        }.toMap()
+        val providerItems = restoredProviderPayloads.mapValues { (_, providerPayload) ->
+            (providerPayload.items + expandProviderWatchedItems(providerPayload.itemGroups))
+                .map(WatchedItem::normalizedMarkedAt)
+                .associateBy { watchedItemKey(it.type, it.id, it.season, it.episode) }
+        }
+        return WatchedMemory(
+            nuvioItems = restoredItems,
+            dirtyNuvioKeys = storedPayload.dirtyWatchedKeys.filterTo(mutableSetOf()) { key -> key in restoredItems },
+            providerItems = providerItems,
+            dirtyProviderKeys = restoredProviderPayloads.mapValues { (providerId, providerPayload) ->
+                providerPayload.dirtyWatchedKeys.filterTo(mutableSetOf()) { key -> key in providerItems.getValue(providerId) }
+            },
+            nuvioFullyWatchedSeriesKeys = storedPayload.fullyWatchedSeriesKeys,
+            providerFullyWatchedSeriesKeys = restoredProviderPayloads.mapValues { (_, providerPayload) -> providerPayload.fullyWatchedSeriesKeys },
+            providerExtraWatchedKeys = restoredProviderPayloads.mapValues { (_, providerPayload) ->
+                providerPayload.extraWatchedKeys + expandExtraWatchedKeys(providerPayload.extraWatchedKeyGroups)
+            },
+            lastSuccessfulPushEpochMs = storedPayload.lastSuccessfulPushEpochMs,
+            deltaCursorEventId = storedPayload.deltaCursorEventId,
+            deltaInitialized = storedPayload.deltaInitialized,
+        )
+    }
+
+    /** The tip's load resets, before the file is read: observer stopped, generations bumped, memory empty. */
+    private fun resetMemory(profileId: Int, source: WatchProgressSource, loaded: Boolean) {
         stopExtraKeysObserver()
         currentProfileId = profileId
         profileGeneration += 1L
-        activeSource = WatchProgressSource.NUVIO_SYNC
+        activeSource = source
         sourceGeneration += 1L
-        hasLoaded = true
+        hasLoaded = loaded
         itemsStore.update { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
             nuvioItems.clear()
             providerItems.clear()
@@ -319,57 +400,27 @@ object WatchedRepository {
         nuvioFullyWatchedSeriesKeys = emptySet()
         providerFullyWatchedSeriesKeys.clear()
         providerExtraWatchedKeys.clear()
-        nuvioHasLoaded = true
+        nuvioHasLoaded = loaded
         loadedProviders.clear()
         nuvioHasLoadedRemote = false
         providersLoadedFromRemote.clear()
+    }
 
-        val payload = WatchedStorage.loadPayload(profileId).orEmpty().trim()
-        if (payload.isNotEmpty()) {
-            val storedPayload = if (shouldRestoreWatchedPayload(payload.length)) {
-                runCatching {
-                    json.decodeFromString<StoredWatchedPayload>(payload)
-                }.getOrDefault(StoredWatchedPayload())
-            } else {
-                WatchedStorage.savePayload(profileId, "")
-                StoredWatchedPayload()
-            }
-            lastSuccessfulPushEpochMs = storedPayload.lastSuccessfulPushEpochMs
-            deltaCursorEventId = storedPayload.deltaCursorEventId
-            deltaInitialized = storedPayload.deltaInitialized
-            val restoredItems = storedPayload.items
-                .map(WatchedItem::normalizedMarkedAt)
-                .associateBy { watchedItemKey(it.type, it.id, it.season, it.episode) }
-            val restoredProviderPayloads = storedPayload.providerPayloads.mapNotNull { (storageId, providerPayload) ->
-                TrackingProviderId.fromStorage(storageId)?.let { providerId -> providerId to providerPayload }
-            }.toMap()
-            itemsStore.update { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
-                nuvioItems.putAll(restoredItems)
-                dirtyNuvioKeys += storedPayload.dirtyWatchedKeys.filter { key -> key in restoredItems }
-                restoredProviderPayloads.forEach { (providerId, providerPayload) ->
-                    val providerItemsByKey = (providerPayload.items + expandProviderWatchedItems(providerPayload.itemGroups))
-                        .map(WatchedItem::normalizedMarkedAt)
-                        .associateBy { watchedItemKey(it.type, it.id, it.season, it.episode) }
-                    providerItems[providerId] = providerItemsByKey.toMutableMap()
-                    dirtyProviderKeys[providerId] = providerPayload.dirtyWatchedKeys
-                        .filterTo(mutableSetOf()) { key -> key in providerItemsByKey }
-                }
-            }
-            nuvioFullyWatchedSeriesKeys = storedPayload.fullyWatchedSeriesKeys
-            restoredProviderPayloads.forEach { (providerId, providerPayload) ->
-                providerFullyWatchedSeriesKeys[providerId] = providerPayload.fullyWatchedSeriesKeys
-                providerExtraWatchedKeys[providerId] =
-                    providerPayload.extraWatchedKeys + expandExtraWatchedKeys(providerPayload.extraWatchedKeyGroups)
-            }
-            loadedProviders += restoredProviderPayloads.keys
-        } else {
-            lastSuccessfulPushEpochMs = 0L
-            deltaCursorEventId = 0L
-            deltaInitialized = false
-            nuvioFullyWatchedSeriesKeys = emptySet()
+    /** Fills the memory [resetMemory] emptied (memory writes only; the items lock is a leaf). */
+    private fun fillMemory(memory: WatchedMemory) {
+        itemsStore.update { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
+            nuvioItems.putAll(memory.nuvioItems)
+            dirtyNuvioKeys += memory.dirtyNuvioKeys
+            memory.providerItems.forEach { (providerId, items) -> providerItems[providerId] = items.toMutableMap() }
+            memory.dirtyProviderKeys.forEach { (providerId, keys) -> dirtyProviderKeys[providerId] = keys.toMutableSet() }
         }
-
-        publish()
+        nuvioFullyWatchedSeriesKeys = memory.nuvioFullyWatchedSeriesKeys
+        providerFullyWatchedSeriesKeys.putAll(memory.providerFullyWatchedSeriesKeys)
+        providerExtraWatchedKeys.putAll(memory.providerExtraWatchedKeys)
+        loadedProviders += memory.providerItems.keys
+        lastSuccessfulPushEpochMs = memory.lastSuccessfulPushEpochMs
+        deltaCursorEventId = memory.deltaCursorEventId
+        deltaInitialized = memory.deltaInitialized
     }
 
     internal fun activateSource(source: WatchProgressSource): WatchProgressSource {
@@ -1165,6 +1216,16 @@ object WatchedRepository {
     }
 
     private fun publish() {
+        val state = watchedState()
+        _fullyWatchedSeriesKeys.value = state.fullyWatchedSeriesKeys
+        // The legacy flow carries no series keys (its own flow does), so its values are the tip's.
+        _uiState.value = state.copy(fullyWatchedSeriesKeys = emptySet())
+        // Ownership spec 2.15, O1b D8: base mode mirrors into the owner's view (null ref); barrier mode publishes only from the owner (W3).
+        if (!IdentityGate.barrierMode) WatchStateOwner.publishWatched(null, state)
+    }
+
+    /** The active source's published state, read from memory (the items lock a leaf). */
+    private fun watchedState(): WatchedUiState {
         val (nuvioItems, providerItems) = itemsStore.read { storedNuvioItems, storedProviderItems, _, _ ->
             storedNuvioItems.values.toList() to storedProviderItems.mapValues { (_, itemsByKey) ->
                 itemsByKey.values.toList()
@@ -1185,14 +1246,14 @@ object WatchedRepository {
         activeSource.providerId?.let { providerId ->
             providerExtraWatchedKeys[providerId]?.let { extraKeys -> watchedKeys += extraKeys }
         }
-        _fullyWatchedSeriesKeys.value = fullyWatchedSeriesKeysForSource(activeSource)
-        _uiState.value = WatchedUiState(
+        return WatchedUiState(
             items = items,
             watchedKeys = watchedKeys,
             isLoaded = hasLoadedSource(activeSource),
             hasLoadedRemoteItems = activeSource.providerId
                 ?.let(providersLoadedFromRemote::contains)
                 ?: nuvioHasLoadedRemote,
+            fullyWatchedSeriesKeys = fullyWatchedSeriesKeysForSource(activeSource),
         )
     }
 
@@ -1257,12 +1318,79 @@ object WatchedRepository {
         extraKeysObserverJob = null
     }
 
-    // ---- Ownership spec (O1b D2), barrier mode only. Not wired into persist() or any mutation (W3).
-    // The queue instance itself is held back: WR has no fixed scope (see the W2 report).
+    // ---- Ownership spec (O1b D1, D2), barrier mode only: the watched queue and the owned store the
+    // owner's load and clear steps drive (installed on tvOS by the barrier router). composeApp never
+    // reaches any of it (OW16). Until W3 no mutation enqueues to the queue (pinned by
+    // WatchedQueueIdleUntilW3Test): the legacy paths below still load, write and publish as at the tip.
+
+    /** D2 (rev 4.1): a fixed scope of WR's own, never [accountScope], which the wipe cancels and rebuilds. */
+    private val ownedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + uncaughtCoroutineLogger("WatchedRepository"))
+
+    /** 2.6.1: one writer; every request carries the section's slot, account, seq and stamp. */
+    internal val ownedWatchedQueue = OwnerPersistQueue<Int, StoredWatchedPayload>(
+        name = "watched",
+        scope = ownedScope,
+        writer = PersistWriter { request, writeId -> watchedStagedWrite(request.key, request.payload, writeId) },
+    )
 
     /** Q13: the data write to a temporary file, carrying the payload's stamp; the queue renames it (or discards it). */
     internal fun watchedStagedWrite(slot: Int, payload: StoredWatchedPayload, writeId: Long): StagedWrite? =
         WatchedStorage.stageKey(watchedPayloadKey(slot), "w$writeId", json.encodeToString(payload))?.let(StagedWrite::of)
+
+    /** D1: what the owner's load and clear steps call for the watched store. */
+    internal val ownedWatchedStore: OwnedStore<WatchedUiState> = object : OwnedStore<WatchedUiState> {
+        override val name = "watched"
+        override val persistControl: PersistQueueControl<Int> get() = ownedWatchedQueue
+
+        /** D2: the stamp mapped as the progress store's; an undecodable or oversize file reads unstamped and empty. Never writes. */
+        override fun readSlot(slot: Int): SlotRead {
+            val raw = WatchedStorage.loadKey(watchedPayloadKey(slot))?.trim()?.takeIf(String::isNotEmpty)
+                ?: return SlotRead(FileFound.None, null)
+            val decoded = decodeWatchedPayload(raw) ?: StoredWatchedPayload()
+            return SlotRead(decoded.owner?.let { FileFound.Stamped(it.toFileStamp()) } ?: FileFound.Unstamped, decoded)
+        }
+
+        override fun copyAndConfirm(ref: ProfileRef, stamp: FileStamp, read: SlotRead): QuarantineCopy? {
+            val items = (read.decoded as? StoredWatchedPayload)?.items?.size
+            return WatchedQuarantine.copyAndConfirm(ref.slot, stamp, ref, items, WatchStateOwner.nowEpochMs())
+        }
+
+        override fun removeIfUnchanged(copy: QuarantineCopy): Boolean = WatchedQuarantine.removeIfUnchanged(copy)
+
+        override fun sweepQuarantine(nowEpochMs: Long) = WatchedQuarantine.sweep(nowEpochMs)
+
+        /** Outside every lock: the effective source, and the items store, provider keys and cursors of the payload. */
+        override fun stage(ref: ProfileRef, read: SlotRead, outcome: LoadOutcome): StagedLoad<WatchedUiState> {
+            val payload = when (outcome) {
+                LoadOutcome.Load, LoadOutcome.Adopt -> read.decoded as? StoredWatchedPayload
+                LoadOutcome.Quarantine, LoadOutcome.LoadEmpty, LoadOutcome.Hold -> null
+            } ?: StoredWatchedPayload()
+            val memory = restoreWatchedMemory(payload)
+            val source = effectiveWatchedSource(
+                requestedSource = TrackingSettingsRepository.uiState.value.watchProgressSource,
+                connectedProviderIds = connectedWatchedProviderIds(),
+            )
+            return StagedLoad { txn -> installOwnedLocked(txn, memory, source) }
+        }
+
+        override fun clearLocked() {
+            OwnerGuard.check("watched.clear")
+            resetMemory(currentProfileId, WatchProgressSource.NUVIO_SYNC, loaded = false)
+            fillMemory(restoreWatchedMemory(StoredWatchedPayload()))
+        }
+    }
+
+    /**
+     * D1: the install's field swap, under the commit lock (the items lock a leaf); never throws. The
+     * rows go only into the owner's view, never [_uiState] (D3). Like the legacy load it stops the
+     * observer, whose next merge would otherwise write into the swapped memory.
+     */
+    private fun installOwnedLocked(txn: OwnerTxn, memory: WatchedMemory, source: WatchProgressSource): WatchedUiState {
+        OwnerGuard.check("watched.install")
+        resetMemory(txn.ref?.slot ?: currentProfileId, source, loaded = true)
+        fillMemory(memory)
+        return watchedState()
+    }
 
     private fun persist() {
         val storedPayload = itemsStore.read { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->

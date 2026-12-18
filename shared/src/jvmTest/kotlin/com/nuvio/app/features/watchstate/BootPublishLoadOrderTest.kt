@@ -232,7 +232,7 @@ class BootPublishLoadOrderTest {
         // (WatchStateOwner.kt:104, requestReloadLocked :540). The test records the request and runs the
         // same apply (restoreSelect) once the refused call has returned, so the reload is deterministic.
         WatchStateOwner.launchReload = { reloadPending = true }
-        WatchStateOwner.install(WatchProgressRepository.ownedProgressStore) {}
+        WatchStateOwner.install(OwnerFixture.realStores) {}
         WatchStateOwner.applyStartTargets = progressApplyStartTargets
         IdentityGate.barrierMode = true
         IdentityLocks.strictLockOrder = true
@@ -559,7 +559,7 @@ class BootPublishLoadOrderTest {
         profiles = profileStateFor(signedIn)
         WatchStateOwner.profileState = { profiles }
         WatchStateOwner.launchReload = { reloadPending = true }
-        WatchStateOwner.install(WatchProgressRepository.ownedProgressStore) {}
+        WatchStateOwner.install(OwnerFixture.realStores) {}
         WatchStateOwner.applyStartTargets = progressApplyStartTargets
         IdentityGate.barrierMode = true
     }
@@ -879,7 +879,9 @@ class BootPublishLoadOrderTest {
         var retryLoads = 0
         // The hook's own load (inside the window) is recorded; the retry's load goes through the real select's fan-out.
         IdentityAccountHooks.fanOut = { _ ->
-            synchronized(traceLock) { order += "hook-load window=${IdentityRuntime.snapshot().window != null}" }
+            // The snapshot takes the commit lock: read it before traceLock (a [WatchState] log under commit takes traceLock).
+            val window = IdentityRuntime.snapshot().window != null
+            synchronized(traceLock) { order += "hook-load window=$window" }
             WatchStateOwner.load()
             emptyList()
         }
@@ -887,9 +889,10 @@ class BootPublishLoadOrderTest {
             override fun listedRows() = profiles.profiles
             override fun writeSelection(slot: Int) {}
             override fun fanOut(slot: Int) {
+                val window = IdentityRuntime.snapshot().window != null // before traceLock, as above
                 synchronized(traceLock) {
                     retryLoads++
-                    order += "retry-load-start closeBegun=$closeBegun window=${IdentityRuntime.snapshot().window != null}"
+                    order += "retry-load-start closeBegun=$closeBegun window=$window"
                 }
                 try {
                     WatchStateOwner.load()

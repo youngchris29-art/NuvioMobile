@@ -37,6 +37,12 @@ data class WatchedUiState(
     val watchedKeys: Set<String> = emptySet(),
     val isLoaded: Boolean = false,
     val hasLoadedRemoteItems: Boolean = false,
+    /**
+     * O1b D8: the active source's fully-watched series keys, carried only by the owner's
+     * `WatchView.watched`. `WatchedRepository.uiState` leaves it empty (its own flow is
+     * `fullyWatchedSeriesKeys`), so that flow's values are the tip's.
+     */
+    val fullyWatchedSeriesKeys: Set<String> = emptySet(),
 )
 
 fun MetaPreview.toWatchedItem(markedAtEpochMs: Long): WatchedItem =

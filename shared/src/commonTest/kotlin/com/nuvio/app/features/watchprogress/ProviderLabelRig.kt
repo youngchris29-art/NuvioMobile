@@ -87,7 +87,7 @@ internal class ProviderOwnerRig {
             val ref = ProfileRef.of(OwnerFixture.account, rows.first { it.profileIndex == slot })!!
             OwnerFixture.writeFile(slot, emptyList(), ref.toStoredStamp())
         }
-        WatchStateOwner.install(WatchProgressRepository.ownedProgressStore) {}
+        WatchStateOwner.install(OwnerFixture.realStores) {}
         WatchStateOwner.applyStartTargets = progressApplyStartTargets
         IdentityGate.barrierMode = true
         IdentityLocks.strictLockOrder = true

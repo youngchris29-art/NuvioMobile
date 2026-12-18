@@ -196,7 +196,7 @@ internal class PayloadQuarantine(private val store: QuarantineStore) {
         val index = loadIndex() ?: return
         val expired = index.filterValues { nowEpochMs - it.writtenAt > MAX_AGE_MS }.keys
         if (expired.isEmpty()) return
-        expired.forEach(WatchProgressStorage::removeKey)
+        expired.forEach { store.remove(it) }
         saveIndex(index - expired)
         log.i { "[WatchState] quarantine sweep removed ${expired.size} file(s)" }
     }

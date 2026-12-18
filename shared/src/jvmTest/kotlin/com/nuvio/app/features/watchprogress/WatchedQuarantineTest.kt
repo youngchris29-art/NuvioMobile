@@ -112,6 +112,8 @@ class WatchedQuarantineTest {
         assertNull(WatchedStorage.loadKey(WatchedQuarantine.key(1, stampA) + "-1000"), "the oldest copy is gone")
         WatchedQuarantine.sweep(1_000L + WatchedQuarantine.MAX_AGE_MS + 5)
         assertTrue(index().size < WatchedQuarantine.MAX_PER_SLOT)
+        assertNull(WatchedStorage.loadKey(WatchedQuarantine.key(1, stampA) + "-1002"), "a swept copy is removed from the watched store")
+        assertTrue(WatchedStorage.loadKey(WatchedQuarantine.key(1, stampA) + "-1017") != null, "a copy inside 30 days stays")
     }
 
     @Test

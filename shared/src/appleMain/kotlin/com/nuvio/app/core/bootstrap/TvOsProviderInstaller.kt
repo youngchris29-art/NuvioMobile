@@ -266,10 +266,13 @@ private fun installIdentityBarrier() {
     // Open emission of the gate itself (AddonListOwner.start).
     // Swift installs the revoker in NuvioTVApp.init; without one a profile transition fails closed.
     IdentityRevocation.required = true
-    // Ownership spec O1a (2.6, 2.6.2): the progress store's owner. TPR's request-id bump runs in
-    // the apply-start hook; the owed pull is the coordinator's refresh of the loaded profile.
+    // Ownership spec O1a (2.6, 2.6.2): the owner of the progress store and (O1b D1) the watched store,
+    // loaded together. TPR's request-id bump runs in the apply-start hook (progress only); the owed
+    // pull is the coordinator's refresh of the loaded profile.
     WatchStateOwner.applyStartTargets = com.nuvio.app.features.watchstate.progressApplyStartTargets
-    WatchStateOwner.install(WatchProgressRepository.ownedProgressStore) { seq ->
+    WatchStateOwner.install(
+        com.nuvio.app.features.watchstate.OwnedStores(WatchProgressRepository.ownedProgressStore, WatchedRepository.ownedWatchedStore),
+    ) { seq ->
         val slot = WatchStateOwner.view.value.takeIf { it.seq == seq }?.ref?.slot ?: return@install
         WatchProgressSourceCoordinator.refreshActiveSource(profileId = slot, force = true)
     }

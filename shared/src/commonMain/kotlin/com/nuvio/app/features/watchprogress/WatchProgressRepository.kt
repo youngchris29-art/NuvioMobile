@@ -13,7 +13,7 @@ import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.features.watchstate.Binding
 import com.nuvio.app.features.watchstate.LoadTicket
-import com.nuvio.app.features.watchstate.OwnedProgressStore
+import com.nuvio.app.features.watchstate.OwnedStore
 import com.nuvio.app.features.watchstate.OwnerGuard
 import com.nuvio.app.features.watchstate.OwnerPersistQueue
 import com.nuvio.app.features.watchstate.OwnerTxn
@@ -623,7 +623,8 @@ object WatchProgressRepository {
         )?.let(StagedWrite::of)
 
     /** 2.6: what the owner's load and clear steps call (installed on tvOS by the barrier router). */
-    internal val ownedProgressStore: OwnedProgressStore = object : OwnedProgressStore {
+    internal val ownedProgressStore: OwnedStore<WatchProgressUiState> = object : OwnedStore<WatchProgressUiState> {
+        override val name = "progress"
         override val persistControl: PersistQueueControl<Int> get() = ownedPersistQueue
 
         override fun readSlot(slot: Int): SlotRead {
@@ -633,14 +634,16 @@ object WatchProgressRepository {
             return SlotRead(decoded.owner?.let { FileFound.Stamped(it.toFileStamp()) } ?: FileFound.Unstamped, decoded)
         }
 
-        override fun quarantine(ref: ProfileRef, stamp: FileStamp, read: SlotRead): Boolean {
+        override fun copyAndConfirm(ref: ProfileRef, stamp: FileStamp, read: SlotRead): QuarantineCopy? {
             val entries = (read.decoded as? StoredWatchProgressPayload)?.entries?.size
-            return WatchProgressQuarantine.quarantine(ref.slot, stamp, ref, entries, WatchStateOwner.nowEpochMs())
+            return WatchProgressQuarantine.copyAndConfirm(ref.slot, stamp, ref, entries, WatchStateOwner.nowEpochMs())
         }
+
+        override fun removeIfUnchanged(copy: QuarantineCopy): Boolean = WatchProgressQuarantine.removeIfUnchanged(copy)
 
         override fun sweepQuarantine(nowEpochMs: Long) = WatchProgressQuarantine.sweep(nowEpochMs)
 
-        override fun stage(ref: ProfileRef, read: SlotRead, outcome: LoadOutcome): StagedLoad {
+        override fun stage(ref: ProfileRef, read: SlotRead, outcome: LoadOutcome): StagedLoad<WatchProgressUiState> {
             val payload = when (outcome) {
                 LoadOutcome.Load, LoadOutcome.Adopt -> read.decoded as? StoredWatchProgressPayload
                 LoadOutcome.Quarantine, LoadOutcome.LoadEmpty, LoadOutcome.Hold -> null
@@ -653,9 +656,7 @@ object WatchProgressRepository {
             // Continue Watching enrichment hash start over.
             remoteWriteDeduplicator.clearProfile(ref.slot)
             ContinueWatchingEnrichmentCache.resetForLoad(ref.slot)
-            return object : StagedLoad {
-                override fun installLocked(txn: OwnerTxn): WatchProgressUiState = installOwnedLocked(txn, payload, source)
-            }
+            return StagedLoad { txn -> installOwnedLocked(txn, payload, source) }
         }
 
         override fun clearLocked() = clearOwnedMemoryLocked()

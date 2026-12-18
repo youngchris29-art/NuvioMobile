@@ -15,7 +15,8 @@ import kotlin.test.assertTrue
  * Ownership spec 2.15 and T32 (Kotlin half, I2): a frame renders its header from one value of the
  * profile state and its rows from one value of the owner's view. Every pairing of the two values
  * (that is, every order in which the two flows can deliver) either shows the rows of the header's
- * own profile or shows none.
+ * own profile or shows none. O1b B-T9 (Kotlin half, D8): the same for the watched part and its
+ * per-title reads, which are empty or false unless RowsForDisplay says Show.
  */
 class WatchViewDisplayTest {
     private val account = AccountKey.Account("user-view")
@@ -32,7 +33,7 @@ class WatchViewDisplayTest {
     )
 
     private fun view(ref: ProfileRef?, label: String, seq: Long = 1) =
-        WatchView(ref, seq, fakeUi(listOf("v-$label")), baseMode = false)
+        WatchView(ref, seq, fakeUi(listOf("v-$label")), baseMode = false, watched = fakeWatched(listOf("w-$label")))
 
     private fun refOf(row: NuvioProfile, acct: AccountKey = account) = checkNotNull(ProfileRef.of(acct, row))
 
@@ -62,6 +63,18 @@ class WatchViewDisplayTest {
             } else {
                 assertTrue(rows.entries.isEmpty(), "$where must show no rows")
                 assertNull(v.progressForVideo(displayed, probe), "$where: no per-title read either")
+            }
+            // D8: the watched part follows the same verdict, rows and per-title reads alike.
+            val watchedProbe = v.watched.items.firstOrNull()?.id ?: "none"
+            val watched = v.watchedRows(displayed)
+            if (expected) {
+                assertSame(v.watched, watched, "$where shows the watched rows of its own profile")
+                assertTrue(v.isWatched(displayed, watchedProbe, "movie"), "$where: isWatched agrees")
+                assertTrue(v.isFullyWatchedSeries(displayed, watchedProbe, "series"), "$where: isFullyWatchedSeries agrees")
+            } else {
+                assertTrue(watched.items.isEmpty() && watched.watchedKeys.isEmpty() && watched.fullyWatchedSeriesKeys.isEmpty(), "$where must show no watched rows")
+                assertTrue(!v.isWatched(displayed, watchedProbe, "movie"), "$where: isWatched is false")
+                assertTrue(!v.isFullyWatchedSeries(displayed, watchedProbe, "series"), "$where: isFullyWatchedSeries is false")
             }
             // Never one profile's rows under another's header.
             if (rows.entries.isNotEmpty()) {
@@ -123,6 +136,7 @@ class WatchViewDisplayTest {
         checkEveryPairing("clear", states, views)
         // No header at all (null displayed profile): empty rows in barrier mode, for every view.
         views.forEach { assertTrue(it.progressRows(null).entries.isEmpty()) }
+        views.forEach { assertTrue(it.watchedRows(null).items.isEmpty()) }
         assertTrue(!views[1].shows(null))
     }
 
@@ -138,5 +152,28 @@ class WatchViewDisplayTest {
         checkEveryPairing("guest", states, views)
         assertSame(views[0].progress, views[0].progressRows(WatchStateOwner.displayedActive(states[1])))
         assertTrue(views[0].progressRows(WatchStateOwner.displayedActive(states[2])).entries.isEmpty())
+    }
+
+    @Test
+    fun watchedReadsMatchTheRepositorysKeyShapes() {
+        val a = row(1, "srv-a", "A")
+        val shown = WatchStateOwner.displayedActive(state(listOf(a), 1))
+        val watched = com.nuvio.app.features.watched.WatchedUiState(
+            watchedKeys = setOf(
+                com.nuvio.app.features.watched.watchedItemKey("movie", "tt1"),
+                com.nuvio.app.features.watched.watchedItemKey("series", "tt2", 1, 3),
+            ),
+            fullyWatchedSeriesKeys = setOf(com.nuvio.app.features.watched.watchedItemKey("series", "tt2")),
+        )
+        val v = WatchView(refOf(a), 1, fakeUi(emptyList()), baseMode = false, watched = watched)
+        // Type aliases resolve as WatchedRepository.isWatched does ("film" is a movie, "show" a series).
+        assertTrue(v.isWatched(shown, "tt1", "film"))
+        assertTrue(v.isWatched(shown, "tt2", "show", season = 1, episode = 3))
+        assertTrue(!v.isWatched(shown, "tt2", "series", season = 1, episode = 4))
+        assertTrue(v.isFullyWatchedSeries(shown, "tt2", "tv"))
+        assertTrue(!v.isFullyWatchedSeries(shown, "tt1", "movie"))
+        // The view of no profile shows nothing; a base-mode view passes the rows unfiltered (OW16).
+        assertTrue(!WatchView.empty(1, baseMode = false).isWatched(shown, "tt1", "movie"))
+        assertTrue(v.copy(ref = null, baseMode = true).isWatched(null, "tt1", "movie"))
     }
 }

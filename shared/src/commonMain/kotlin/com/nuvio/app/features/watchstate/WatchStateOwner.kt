@@ -17,6 +17,8 @@ import com.nuvio.app.core.identity.SelectRequest
 import com.nuvio.app.features.profiles.DisplayedProfile
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.profiles.ProfileState
+import com.nuvio.app.features.watched.WatchedUiState
+import com.nuvio.app.features.watchprogress.QuarantineCopy
 import com.nuvio.app.features.watchprogress.WatchProgressUiState
 import com.nuvio.app.features.watchstate.rules.AdmissionChange
 import com.nuvio.app.features.watchstate.rules.AdmissionReason
@@ -53,6 +55,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -63,11 +66,12 @@ import kotlin.time.ExperimentalTime
 
 /*
  * Ownership spec (docs/batch-open-reports-spec-ownership.md, revision 7), O1a: the one owner of the
- * progress store. In barrier mode (tvOS) every change to the owned state happens in an owner
- * section (commit lock, admitted by OwnerAdmission in the same section), or in the load or clear
- * step's install section (2.1). Network work never runs inside a section; a pull applies in a
- * second section bound to the load it was read for (2.6). composeApp never sets barrier mode: every
- * entry runs its block at once, unlocked (OW16).
+ * progress store; O1b (D1) adds the watched store, loaded and cleared with it. In barrier mode
+ * (tvOS) every change to the owned state happens in an owner section (commit lock, admitted by
+ * OwnerAdmission in the same section), or in the load or clear step's install section (2.1).
+ * Network work never runs inside a section; a pull applies in a second section bound to the load
+ * it was read for (2.6). composeApp never sets barrier mode: every entry runs its block at once,
+ * unlocked (OW16).
  *
  * Lock order (2.11): apply → commit → (outbox, O1c) → TPR.publishLock → persist-queue locks →
  * store-internal locks. Nothing under the commit lock waits.
@@ -108,7 +112,7 @@ object WatchStateOwner {
     val installedSeq: StateFlow<Long> = _installedSeq.asStateFlow()
 
     // ---- Wiring (set by the tvOS installer; tests replace them).
-    internal var progressStore: OwnedProgressStore? = null
+    internal var stores: OwnedStores? = null
     internal var profileState: () -> ProfileState = { ProfileRepository.state.value }
     internal var launchReload: (SelectRequest) -> Unit = { request -> scope.launch { IdentityBarrier.selectProfile(request) } }
 
@@ -135,10 +139,10 @@ object WatchStateOwner {
     /**
      * tvOS, once, where the barrier router is installed: registers the apply-start hook and the
      * list-publication hook, and starts the owed-pull driver (2.6). [owedPull] runs one pull bound
-     * to the given load seq.
+     * to the given load seq. O1b D1: both stores from the first install on; there is no one-store path.
      */
-    internal fun install(store: OwnedProgressStore, owedPull: suspend (Long) -> Unit) {
-        progressStore = store
+    internal fun install(stores: OwnedStores, owedPull: suspend (Long) -> Unit) {
+        this.stores = stores
         owedPullRunner = owedPull
         IdentityRuntime.applyStartHooks = IdentityRuntime.applyStartHooks + ::onApplyStartLocked
         IdentityLocks.withCommit { _view.value = WatchView.empty(load.seq, baseMode = false) }
@@ -380,12 +384,13 @@ object WatchStateOwner {
     }
 
     /**
-     * SM's profile pulls (w4p #14): in barrier mode a progress refresh that did not run is not a
+     * SM's profile pulls (w4p #14): in barrier mode a refresh of [store] that did not run is not a
      * failure when the owner will run it, that is when the phase is not `Open` (the driver runs it
-     * on the return) or the load still owes its pull. Watched (legacy until O1b) must still succeed.
+     * on the return) or the load still owes its pull. Watched pulls are not ticketed until O1b W4,
+     * so a watched refresh must still succeed: never covered here.
      */
-    fun progressPullCovered(progressRefreshed: Boolean, watchedRefreshed: Boolean): Boolean {
-        if (!IdentityGate.barrierMode || !watchedRefreshed || progressRefreshed) return false
+    fun pullCovered(store: OwnedStoreId): Boolean {
+        if (!IdentityGate.barrierMode || store == OwnedStoreId.Watched) return false
         return IdentityLocks.withCommit {
             val current = load
             IdentityRuntime.snapshot().phase !is IdentityPhase.Open ||
@@ -401,15 +406,23 @@ object WatchStateOwner {
      * Inside a section (or base mode, from the store's publish): the progress rows changed. Barrier
      * mode: published under the section's ref and seq (2.15). Base mode: the view mirrors with a null ref.
      */
-    fun publishProgress(txn: OwnerTxn?, progress: WatchProgressUiState) {
+    fun publishProgress(txn: OwnerTxn?, progress: WatchProgressUiState) = publishPart(txn, "publishProgress") { it.copy(progress = progress) }
+
+    /** O1b D8: the watched part, as [publishProgress]; the other part is kept when it belongs to the same ref and seq. */
+    fun publishWatched(txn: OwnerTxn?, watched: WatchedUiState) = publishPart(txn, "publishWatched") { it.copy(watched = watched) }
+
+    private fun publishPart(txn: OwnerTxn?, site: String, part: (WatchView) -> WatchView) {
         if (!IdentityGate.barrierMode) {
-            _view.value = WatchView(null, 0, progress, baseMode = true)
+            // Unlocked in base mode: a compare-and-set, so a progress and a watched mirror never drop each other's part.
+            _view.update { part(it.copy(ref = null, seq = 0, baseMode = true)) }
             return
         }
-        OwnerGuard.check("publishProgress")
+        OwnerGuard.check(site)
         val t = txn ?: (load as? LoadState.Loaded)?.let { OwnerTxn(it.ref, it.seq) }
         if (t?.ref == null) return
-        _view.value = WatchView(t.ref, t.seq, progress, baseMode = false)
+        val current = _view.value
+        val same = current.ref == t.ref && current.seq == t.seq && !current.baseMode
+        _view.value = part(if (same) current else WatchView.empty(t.seq, baseMode = false).copy(ref = t.ref))
     }
 
     /**
@@ -427,53 +440,84 @@ object WatchStateOwner {
 
     // ====================================================================================== load step
 
+    /** One store's read in the load step: what it found and what LoadDecision made of it. */
+    private class StoreRead<U>(val store: OwnedStore<U>, val read: SlotRead, val outcome: LoadOutcome) {
+        fun stage(ref: ProfileRef): StagedLoad<U> = store.stage(ref, read, outcome)
+    }
+
+    private fun <U> readStore(store: OwnedStore<U>, ref: ProfileRef, underRecovery: Boolean): StoreRead<U> {
+        store.sweepQuarantine(nowEpochMs())
+        val read = store.readSlot(ref.slot)
+        return StoreRead(store, read, LoadDecision.decide(read.found, ref, underRecovery))
+    }
+
     /**
      * 2.6 load step, from the fan-out's `watchProgress` step: under the apply lock, phase Applying
-     * (a profile apply) or Closed (an account window). Reserve, read, stage, install; an exception in
-     * the read or stage installs `Unloaded(seq + 1)` and is rethrown (the step is must-succeed).
+     * (a profile apply) or Closed (an account window). O1b D1: reserve once, read and decide both
+     * stores, quarantine in two phases across both, stage both, install both in one section; an
+     * exception in either store's read or stage installs `Unloaded(seq + 1)` for both and is
+     * rethrown (the step is must-succeed).
      */
     fun load() {
-        val store = progressStore ?: error("[WatchState] load before install")
-        val reservation = IdentityLocks.withCommit { IdentityLocks.inOwnerSection { reserveLocked(store) } } ?: return
+        val stores = stores ?: error("[WatchState] load before install")
+        val reservation = IdentityLocks.withCommit { IdentityLocks.inOwnerSection { reserveLocked(stores) } } ?: return
         val ref = reservation.ref
         var installed = false
         try {
-            store.sweepQuarantine(nowEpochMs())
-            val read = store.readSlot(ref.slot)
-            val outcome = LoadDecision.decide(read.found, ref, underRecovery = IdentityRuntime.snapshot().hookRecovery)
-            // Spec r8, 2.10: a quarantine that left the live file (copy failed, or the file changed) holds the slot like R-REC.
-            val leftLive = outcome == LoadOutcome.Quarantine && !store.quarantine(ref, (read.found as FileFound.Stamped).stamp, read)
-            if (outcome == LoadOutcome.Hold || leftLive) {
+            val underRecovery = IdentityRuntime.snapshot().hookRecovery
+            val progress = readStore(stores.progress, ref, underRecovery)
+            val watched = readStore(stores.watched, ref, underRecovery)
+            val recovery = progress.outcome == LoadOutcome.Hold || watched.outcome == LoadOutcome.Hold
+            // Spec r8, 2.10, D1: a quarantine that left a live file (a copy failed, or a file changed) holds the slot like R-REC.
+            val leftLive = !recovery && !quarantineAcross(ref, listOf(progress, watched))
+            if (recovery || leftLive) {
                 log.i {
-                    if (leftLive) "[WatchState] held: the quarantine left the live file in place slot=${ref.slot} (copy failed or the file changed)"
-                    else "[WatchState] held under recovery (R-REC) slot=${ref.slot}: the live file is another owner's, left in place"
+                    if (leftLive) "[WatchState] held: the quarantine left a live file in place slot=${ref.slot} (copy failed or the file changed)"
+                    else "[WatchState] held under recovery (R-REC) slot=${ref.slot}: a live file is another owner's, left in place"
                 }
                 val cause = if (leftLive) HoldCause.QuarantineLeftLive else HoldCause.Recovery
                 IdentityLocks.withCommit {
-                    IdentityLocks.inOwnerSection { if (load.seq < reservation.seq) holdLocked(store, ref, reservation.seq, cause) }
+                    IdentityLocks.inOwnerSection { if (load.seq < reservation.seq) holdLocked(stores, ref, reservation.seq, cause) }
                 }
                 installed = true
                 return
             }
-            if (outcome == LoadOutcome.Adopt) log.i { "[WatchState] adopt unstamped file slot=${ref.slot} for $ref" }
-            val staged = store.stage(ref, read, outcome)
+            for (read in listOf(progress, watched)) {
+                if (read.outcome == LoadOutcome.Adopt) log.i { "[WatchState] adopt unstamped ${read.store.name} file slot=${ref.slot} for $ref" }
+            }
+            val stagedProgress = progress.stage(ref)
+            val stagedWatched = watched.stage(ref)
             beforeInstallForTest()
-            IdentityLocks.withCommit { IdentityLocks.inOwnerSection { installLocked(store, reservation, staged) } }
+            IdentityLocks.withCommit { IdentityLocks.inOwnerSection { installLocked(stores, reservation, stagedProgress, stagedWatched) } }
             installed = true
         } finally {
             if (!installed) {
                 IdentityLocks.withCommit {
-                    IdentityLocks.inOwnerSection { if (load.seq < reservation.seq) setNotLoadedLocked(store, LoadState.Unloaded(reservation.seq)) }
+                    IdentityLocks.inOwnerSection { if (load.seq < reservation.seq) setNotLoadedLocked(stores, LoadState.Unloaded(reservation.seq)) }
                 }
             }
         }
     }
 
-    /** Spec r8 (Codex r8 P2): installs the load step's Held and takes HoldExit's one retry per episode. */
-    private fun holdLocked(store: OwnedProgressStore, ref: ProfileRef, seq: Long, cause: HoldCause) {
+    /**
+     * D1 steps 3 and 4, outside every lock: phase A (copy and confirm) for every L1/L3 store, then
+     * phase B (re-read and remove) only when every copy is confirmed. The first failure removes
+     * nothing more; false holds the slot as one episode.
+     */
+    private fun quarantineAcross(ref: ProfileRef, reads: List<StoreRead<*>>): Boolean {
+        val copies = mutableListOf<Pair<OwnedStore<*>, QuarantineCopy>>()
+        for (read in reads) {
+            if (read.outcome != LoadOutcome.Quarantine) continue
+            copies += read.store to (read.store.copyAndConfirm(ref, (read.read.found as FileFound.Stamped).stamp, read.read) ?: return false)
+        }
+        return copies.all { (store, copy) -> store.removeIfUnchanged(copy) }
+    }
+
+    /** Spec r8 (Codex r8 P2): installs the load step's Held and takes HoldExit's one retry per episode (one per slot, D1). */
+    private fun holdLocked(stores: OwnedStores, ref: ProfileRef, seq: Long, cause: HoldCause) {
         val prev = load
         val used = if (prev is LoadState.Held && prev.cause == cause && prev.account == ref.account && prev.slot == ref.slot) prev.retries + 1 else 0
-        setNotLoadedLocked(store, LoadState.Held(ref.account, ref.slot, seq, cause, used))
+        setNotLoadedLocked(stores, LoadState.Held(ref.account, ref.slot, seq, cause, used))
         when (HoldExit.decide(cause, used)) {
             HoldExitAction.Stay -> Unit
             HoldExitAction.Retry -> {
@@ -487,7 +531,7 @@ object WatchStateOwner {
         }
     }
 
-    private fun reserveLocked(store: OwnedProgressStore): Reservation? {
+    private fun reserveLocked(stores: OwnedStores): Reservation? {
         val phase = IdentityRuntime.snapshot().phase
         if (IdentityLocks.applyDepth == 0 || (phase !is IdentityPhase.Applying && phase !is IdentityPhase.Closed)) {
             val message = "[WatchState] load outside an apply (phase=$phase applyDepth=${IdentityLocks.applyDepth})"
@@ -503,32 +547,37 @@ object WatchStateOwner {
             // N1 (spec r8): no load runs under no account; nothing is read, adopted or quarantined.
             val message = "[WatchState] load under no account refused (N1) slot=${context.slot}"
             log.e { message }
-            setNotLoadedLocked(store, LoadState.Unloaded(seq))
+            setNotLoadedLocked(stores, LoadState.Unloaded(seq))
             if (IdentityLocks.strictLockOrder) error(message)
             return null
         }
         if (LoadReservation.listOfOtherAccount(context.listAccount, context.account)) {
             log.w { "[WatchState] load refused (ListOfOtherAccount): the profile list of slot ${context.slot} belongs to another account" }
-            setNotLoadedLocked(store, LoadState.Unloaded(seq))
+            setNotLoadedLocked(stores, LoadState.Unloaded(seq))
             return null
         }
         val row = state.profiles.firstOrNull { it.profileIndex == context.slot }
         if (row == null) {
             log.i { "[WatchState] load: slot ${context.slot} not listed, nothing loaded" }
-            setNotLoadedLocked(store, LoadState.Unloaded(seq))
+            setNotLoadedLocked(stores, LoadState.Unloaded(seq))
             return null
         }
         val ref = ProfileRef.of(context.account, row)
         if (ref == null) {
             // 2.10, AM: a signed-in row with no server id never loads.
             log.i { "[WatchState] load: slot ${context.slot} has no server id, held" }
-            setNotLoadedLocked(store, LoadState.Held(context.account, context.slot, seq))
+            setNotLoadedLocked(stores, LoadState.Held(context.account, context.slot, seq))
             return null
         }
         return Reservation(context, ref, seq)
     }
 
-    private fun installLocked(store: OwnedProgressStore, reservation: Reservation, staged: StagedLoad) {
+    private fun installLocked(
+        stores: OwnedStores,
+        reservation: Reservation,
+        stagedProgress: StagedLoad<WatchProgressUiState>,
+        stagedWatched: StagedLoad<WatchedUiState>,
+    ) {
         val snapshot = IdentityRuntime.snapshot()
         val slot = reservation.context.slot
         val state = profileState()
@@ -547,31 +596,35 @@ object WatchStateOwner {
             ReservationOutcome.Install -> {
                 val txn = OwnerTxn(ref, reservation.seq)
                 load = LoadState.Loaded(ref, reservation.seq)
-                val progress = staged.installLocked(txn)
+                // D1 step 5: both staged parts in this one section, under the one txn, then both queues opened.
+                val progress = stagedProgress.installLocked(txn)
+                val watched = stagedWatched.installLocked(txn)
                 sourceGeneration += 1
                 reloadRequestedFor = null
-                store.persistControl.reopen(ref.account)
-                store.persistControl.open(slot, reservation.seq)
-                _view.value = WatchView(ref, reservation.seq, progress, baseMode = false)
+                for (store in stores.all) {
+                    store.persistControl.reopen(ref.account)
+                    store.persistControl.open(slot, reservation.seq)
+                }
+                _view.value = WatchView(ref, reservation.seq, progress, baseMode = false, watched = watched)
                 _installedSeq.value = reservation.seq
                 log.i { "[WatchState] installed $ref seq=${reservation.seq}" }
             }
             is ReservationOutcome.Abandon -> {
                 log.i { "[WatchState] load abandoned (${outcome.reason}) for $ref" }
-                setNotLoadedLocked(store, LoadState.Unloaded(reservation.seq))
+                setNotLoadedLocked(stores, LoadState.Unloaded(reservation.seq))
             }
             ReservationOutcome.Retry -> {
                 log.i { "[WatchState] load retry: the row at slot $slot changed" }
-                setNotLoadedLocked(store, LoadState.Held(ref.account, slot, reservation.seq))
+                setNotLoadedLocked(stores, LoadState.Held(ref.account, slot, reservation.seq))
                 requestReloadLocked(slot, "row changed during the load")
             }
         }
     }
 
-    /** Nothing loaded or shown: memory emptied, an empty view under no ref. */
-    private fun setNotLoadedLocked(store: OwnedProgressStore, state: LoadState) {
+    /** Nothing loaded or shown: both stores' memory emptied, an empty view (both parts) under no ref. */
+    private fun setNotLoadedLocked(stores: OwnedStores, state: LoadState) {
         load = state
-        store.clearLocked()
+        stores.all.forEach { it.clearLocked() }
         _view.value = WatchView.empty(state.seq, baseMode = false)
     }
 
@@ -579,33 +632,34 @@ object WatchStateOwner {
 
     /**
      * 2.6 clear step (the account wipe, in its window body): (1) the outbox (O1c); (2) a commit
-     * section: `Unloaded(seq + 1)`, memory cleared, an empty view; (3) every account's queue closed
-     * outside the commit lock, waiting for a write in flight; (4) the file erase follows in the wipe.
+     * section: `Unloaded(seq + 1)`, both stores' memory cleared, an empty view; (3) both queues
+     * closed for every account either has work for (D1), outside the commit lock, waiting for a
+     * write in flight; (4) the file erase follows in the wipe.
      */
     fun clear() {
-        val store = progressStore ?: return
+        val stores = stores ?: return
         val accounts = IdentityLocks.withCommit {
             IdentityLocks.inOwnerSection {
-                val accounts = store.persistControl.accountsWithWork().toMutableSet()
+                val accounts = stores.all.flatMapTo(mutableSetOf()) { it.persistControl.accountsWithWork() }
                 when (val current = load) {
                     is LoadState.Loaded -> accounts += current.ref.account
                     is LoadState.Held -> accounts += current.account
                     is LoadState.Unloaded -> Unit
                 }
-                setNotLoadedLocked(store, LoadState.Unloaded(load.seq + 1))
+                setNotLoadedLocked(stores, LoadState.Unloaded(load.seq + 1))
                 lastPulledSeq = -1
                 reloadRequestedFor = null
                 accounts
             }
         }
-        accounts.forEach { account ->
-            if (!store.persistControl.close(account)) log.e { "[WatchState] clear: close of ${account.logName()} did not complete" }
+        for (account in accounts) for (store in stores.all) {
+            if (!store.persistControl.close(account)) log.e { "[WatchState] clear: ${store.name} close of ${account.logName()} did not complete" }
         }
     }
 
     /** R-REC (spec r8): after a failed publish's recovery, no load of any account but [shown]; memory and view only. */
     fun unloadUnless(shown: AccountKey) {
-        val store = progressStore ?: return
+        val stores = stores ?: return
         if (!IdentityGate.barrierMode) return
         IdentityLocks.withCommit {
             IdentityLocks.inOwnerSection {
@@ -616,7 +670,7 @@ object WatchStateOwner {
                 }
                 if (holder != null && holder != shown) {
                     log.i { "[WatchState] recovery unloads a load of another account (R-REC)" }
-                    setNotLoadedLocked(store, LoadState.Unloaded(load.seq + 1))
+                    setNotLoadedLocked(stores, LoadState.Unloaded(load.seq + 1))
                 }
             }
         }
@@ -630,7 +684,7 @@ object WatchStateOwner {
      * reload after the unlock. A held slot whose row gains an id requests its reload too.
      */
     internal fun onListPublishedLocked() {
-        if (!IdentityGate.barrierMode || progressStore == null) return
+        if (!IdentityGate.barrierMode || stores == null) return
         val state = profileState()
         val current = load
         val loadAccount = when (current) {
@@ -723,7 +777,7 @@ object WatchStateOwner {
             publishers.clear()
             draining = false
         }
-        progressStore = null
+        stores = null
         owedPullRunner = null
         profileState = { ProfileRepository.state.value }
         launchReload = { request -> scope.launch { IdentityBarrier.selectProfile(request) } }

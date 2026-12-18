@@ -83,6 +83,22 @@ class ComposeWatchStateUnchangedTest {
     }
 
     @Test
+    fun publishWatchedMirrorsIntoTheBaseModeViewBesideTheProgressPart() {
+        val progress = fakeUi(listOf("r1"))
+        val watched = fakeWatched(listOf("w1"))
+        WatchStateOwner.publishProgress(null, progress)
+        WatchStateOwner.publishWatched(null, watched)
+        val view = WatchStateOwner.view.value
+        assertTrue(view.baseMode)
+        assertNull(view.ref)
+        assertSame(progress, view.progress, "O1b D8: the watched mirror keeps the progress part")
+        assertSame(watched, view.watchedRows(other()), "O1b D8: base mode passes the watched rows unfiltered")
+        assertTrue(view.isWatched(null, "w1", "movie"))
+        WatchStateOwner.publishProgress(null, fakeUi(listOf("r2")))
+        assertSame(watched, WatchStateOwner.view.value.watched, "O1b D8: the progress mirror keeps the watched part")
+    }
+
+    @Test
     fun publishProgressMirrorsIntoABaseModeViewThatPassesRowsUnfiltered() {
         val ui = fakeUi(listOf("r1", "r2"))
         WatchStateOwner.publishProgress(null, ui)

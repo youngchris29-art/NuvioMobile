@@ -15,6 +15,10 @@ import com.nuvio.app.core.identity.TransitionKind
 import com.nuvio.app.core.identity.resetIdentityForTest
 import com.nuvio.app.features.profiles.NuvioProfile
 import com.nuvio.app.features.profiles.ProfileState
+import com.nuvio.app.features.watched.WatchedItem
+import com.nuvio.app.features.watched.WatchedUiState
+import com.nuvio.app.features.watched.watchedItemKey
+import com.nuvio.app.features.watchprogress.QuarantineCopy
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressUiState
 import com.nuvio.app.features.watchstate.rules.FileFound
@@ -56,15 +60,21 @@ internal class FakeFile(val stamp: FileStamp?, val rows: List<String>, val tag: 
 internal class FakeInstall(val ref: ProfileRef, val seq: Long, val rows: List<String>)
 
 /**
- * An in-memory [OwnedProgressStore]. Memory ([memory]) is changed only inside owner sections (the
- * mutators call [OwnerGuard]); files live in [files] and are written by the REAL [OwnerPersistQueue]
- * through [writeHook] (hold a write mid-flight by suspending in it).
+ * An in-memory [OwnedStore]. Memory ([memory]) is changed only inside owner sections (the mutators
+ * call [OwnerGuard]); files live in [files] and are written by the REAL [OwnerPersistQueue] through
+ * [writeHook] (hold a write mid-flight by suspending in it). [publish] puts the store's part into the
+ * owner's view.
  */
-internal class FakeProgressStore : OwnedProgressStore {
+internal open class FakeStore<U>(
+    override val name: String,
+    private val toUi: (List<String>) -> U,
+    private val publish: (OwnerTxn, U) -> Unit,
+) : OwnedStore<U> {
     private val lock = SynchronizedObject()
     private val fileMap = mutableMapOf<Int, FakeFile>()
     private val quarantineList = mutableListOf<Pair<Int, FileStamp>>()
     private val installList = mutableListOf<FakeInstall>()
+    private val pendingCopies = mutableMapOf<Int, Pair<FileStamp, FakeFile>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @Volatile
@@ -76,11 +86,28 @@ internal class FakeProgressStore : OwnedProgressStore {
     @Volatile
     var failStage: Boolean = false
 
+    /** O1b B-T1: true makes [readSlot] throw. */
+    @Volatile
+    var failRead: Boolean = false
+
+    /** O1b B-T1: every quarantine phase step and install, in order (shared by a harness's stores). */
+    @Volatile
+    var steps: StepLog = StepLog()
+
+    /** Every [clearLocked], counted. */
+    @Volatile
+    var clears: Int = 0
+
+    private val installTxnList = mutableListOf<OwnerTxn>()
+
+    /** The txn each install ran under, in order (B-T1: both stores install under one). */
+    val installTxns: List<OwnerTxn> get() = synchronized(lock) { installTxnList.toList() }
+
     /** Runs inside the queue's write, before the file changes; return false for an IO error. */
     @Volatile
     var writeHook: suspend (PersistRequest<Int, FakeFile>) -> Boolean = { true }
 
-    val queue = OwnerPersistQueue<Int, FakeFile>("fake", scope) { request ->
+    val queue = OwnerPersistQueue<Int, FakeFile>(name, scope) { request ->
         val ok = writeHook(request)
         if (ok) setFile(request.key, request.payload)
         ok
@@ -96,52 +123,72 @@ internal class FakeProgressStore : OwnedProgressStore {
 
     fun seedFile(slot: Int, ref: ProfileRef?, rows: List<String>) = setFile(slot, FakeFile(ref?.fileStamp(), rows, "seed"))
 
-    fun copyFilesFrom(other: FakeProgressStore) = other.files.forEach { (slot, file) -> setFile(slot, file) }
+    fun copyFilesFrom(other: FakeStore<*>) = other.files.forEach { (slot, file) -> setFile(slot, file) }
 
     override fun readSlot(slot: Int): SlotRead {
+        if (failRead) error("fake read failure")
         val file = synchronized(lock) { fileMap[slot] } ?: return SlotRead(FileFound.None, null)
         return SlotRead(file.stamp?.let(FileFound::Stamped) ?: FileFound.Unstamped, file)
     }
 
-    /** Spec r8: true makes the quarantine copy fail (the real store returns false and leaves the live file). */
+    /** Spec r8: true makes the quarantine copy (phase A) fail (the real store returns null and leaves the live file). */
     @Volatile
     var quarantineFails: Boolean = false
 
-    /** Every quarantine attempt, successful or not (slot to stamp). */
+    /** O1b D1: true makes phase B find the live file changed after its copy (the live file stays). */
+    @Volatile
+    var changedAfterCopy: Boolean = false
+
+    /** Every quarantine attempt (phase A), successful or not (slot to stamp). */
     private val quarantineAttemptList = mutableListOf<Pair<Int, FileStamp>>()
     val quarantineAttempts: List<Pair<Int, FileStamp>> get() = synchronized(lock) { quarantineAttemptList.toList() }
 
-    override fun quarantine(ref: ProfileRef, stamp: FileStamp, read: SlotRead): Boolean {
+    override fun copyAndConfirm(ref: ProfileRef, stamp: FileStamp, read: SlotRead): QuarantineCopy? {
         synchronized(lock) {
+            steps.add("A:$name")
             quarantineAttemptList += ref.slot to stamp
-            if (quarantineFails) return false
-            quarantineList += ref.slot to stamp
-            fileMap.remove(ref.slot)
+            if (quarantineFails) return null
+            val live = fileMap[ref.slot] ?: return QuarantineCopy(ref.slot, null, "", "")
+            pendingCopies[ref.slot] = stamp to live
+            return QuarantineCopy(ref.slot, live.tag, "fake", "fake")
+        }
+    }
+
+    override fun removeIfUnchanged(copy: QuarantineCopy): Boolean {
+        synchronized(lock) {
+            steps.add("B:$name")
+            val (stamp, copied) = pendingCopies.remove(copy.slot) ?: return true
+            if (changedAfterCopy || fileMap[copy.slot] !== copied) return false
+            quarantineList += copy.slot to stamp
+            fileMap.remove(copy.slot)
             return true
         }
     }
 
     override fun sweepQuarantine(nowEpochMs: Long) = Unit
 
-    override fun stage(ref: ProfileRef, read: SlotRead, outcome: LoadOutcome): StagedLoad {
+    override fun stage(ref: ProfileRef, read: SlotRead, outcome: LoadOutcome): StagedLoad<U> {
         if (failStage) error("fake stage failure")
         val rows = when (outcome) {
             LoadOutcome.Load, LoadOutcome.Adopt -> (read.decoded as FakeFile).rows
             LoadOutcome.Quarantine, LoadOutcome.LoadEmpty, LoadOutcome.Hold -> emptyList()
         }
-        return object : StagedLoad {
-            override fun installLocked(txn: OwnerTxn): WatchProgressUiState {
-                OwnerGuard.check("fake.install")
-                memory = rows
-                synchronized(lock) { installList += FakeInstall(txn.ref!!, txn.seq, rows) }
-                return fakeUi(rows)
+        return StagedLoad { txn ->
+            OwnerGuard.check("fake.install")
+            memory = rows
+            steps.add("install:$name")
+            synchronized(lock) {
+                installTxnList += txn
+                installList += FakeInstall(txn.ref!!, txn.seq, rows)
             }
+            toUi(rows)
         }
     }
 
     override fun clearLocked() {
         OwnerGuard.check("fake.clear")
         memory = emptyList()
+        clears += 1
     }
 
     /** A section's own write: memory and its publication. */
@@ -149,7 +196,7 @@ internal class FakeProgressStore : OwnedProgressStore {
         OwnerGuard.check("fake.put")
         memory = memory + row
         memoryWrites += 1
-        WatchStateOwner.publishProgress(txn, fakeUi(memory))
+        publish(txn, toUi(memory))
     }
 
     /** A section's persist request: the whole memory, stamped with the section's ref. */
@@ -162,10 +209,37 @@ internal class FakeProgressStore : OwnedProgressStore {
     fun close() = scope.cancel()
 }
 
+/** "A:<store>", "B:<store>" (quarantine phases) and "install:<store>", in order. */
+internal class StepLog {
+    private val lock = SynchronizedObject()
+    private val list = mutableListOf<String>()
+
+    fun add(step: String) = synchronized(lock) { list += step }
+
+    fun clear() = synchronized(lock) { list.clear() }
+
+    val all: List<String> get() = synchronized(lock) { list.toList() }
+}
+
+/** The progress store's fake (O1a's tests). */
+internal class FakeProgressStore : FakeStore<WatchProgressUiState>("progress", ::fakeUi, WatchStateOwner::publishProgress)
+
+/** O1b: the watched store's fake; each row is a movie item id. */
+internal class FakeWatchedStore : FakeStore<WatchedUiState>("watched", ::fakeWatched, WatchStateOwner::publishWatched)
+
+internal fun fakeWatched(rows: List<String>) = WatchedUiState(
+    items = rows.map { WatchedItem(id = it, type = "movie", name = it, markedAtEpochMs = 1_000L) },
+    watchedKeys = rows.mapTo(linkedSetOf()) { watchedItemKey("movie", it) },
+    isLoaded = true,
+    fullyWatchedSeriesKeys = rows.mapTo(linkedSetOf()) { watchedItemKey("series", it) },
+)
+
 /** Drives the real owner over [store]: barrier mode, the runtime's phases, the real load step. */
 internal class OwnerHarness(
     val store: FakeProgressStore = FakeProgressStore(),
     private val owedPull: suspend (Long) -> Unit = {},
+    /** O1b D1: the second store, loaded, held and cleared with [store]; its steps go into [store]'s list. */
+    val watched: FakeWatchedStore = FakeWatchedStore().also { it.steps = store.steps },
 ) {
     val account: AccountKey = AccountKey.Account("user-harness")
 
@@ -215,7 +289,7 @@ internal class OwnerHarness(
         setRows(rows, slot)
         WatchStateOwner.profileState = { profiles }
         WatchStateOwner.launchReload = { request -> synchronized(reloadLock) { reloadList += request } }
-        WatchStateOwner.install(store, owedPull)
+        WatchStateOwner.install(OwnedStores(store, watched), owedPull)
         IdentityGate.barrierMode = true
         IdentityLocks.strictLockOrder = true
         setRuntime(open(slot))
@@ -271,6 +345,7 @@ internal class OwnerHarness(
         IdentityGate.barrierMode = false
         WatchStateOwner.resetForTest()
         store.close()
+        watched.close()
         resetIdentityForTest()
     }
 }
