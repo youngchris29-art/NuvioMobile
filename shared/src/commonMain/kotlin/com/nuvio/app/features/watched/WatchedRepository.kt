@@ -1661,6 +1661,8 @@ object WatchedRepository {
         if (!IdentityGate.barrierMode) return action()
         if (ref == null) return null.also { log.i { "[WatchState] watched action refused op=$site ref=none" } }
         ensureLoaded()
+        // C3 (code round 1): the progress reads and clears an action makes inside its section skip their load.
+        WatchProgressRepository.ensureLoaded()
         return mutate(site, ref) { action() }
     }
 

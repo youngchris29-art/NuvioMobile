@@ -1009,6 +1009,8 @@ object ContinueWatchingNextUp {
                 if (captured == null) {
                     WatchProgressRepository.clearProgress(videoId = card.videoId, parentMetaId = card.parentMetaId)
                 } else {
+                    // C3 (code round 1): clearProgress skips its load inside the section.
+                    WatchProgressRepository.ensureLoaded()
                     WatchStateOwner.section(Binding.Profile(captured), "cwRemove") {
                         WatchProgressRepository.clearProgress(videoId = card.videoId, parentMetaId = card.parentMetaId)
                     }

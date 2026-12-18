@@ -12,6 +12,7 @@ import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.features.watchstate.Binding
 import com.nuvio.app.features.watchstate.LoadTicket
 import com.nuvio.app.features.watchstate.OwnedStore
@@ -50,6 +51,7 @@ import com.nuvio.app.features.watching.sync.ProgressDeltaEvent
 import com.nuvio.app.features.watching.sync.ProgressSyncRecord
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
 import com.nuvio.app.features.watching.sync.SupabaseProgressSyncAdapter
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
@@ -724,11 +726,19 @@ object WatchProgressRepository {
             }
         }
 
+    /** C3 (code round 1): the slot the tracking inputs were last loaded for outside a section; null since a wipe. */
+    @Volatile
+    private var inputsLoadedFor: Int? = null
+
     fun ensureLoaded() {
+        // C3 (code round 1), as WR.ensureLoaded: never under a section's commit lock (a tracker's
+        // credential load may read the Keychain); an action loads these inputs before its section.
+        if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth > 0) return inputsSkippedInSection()
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.ensureLoaded()
         TrackingSettingsRepository.ensureLoaded()
         TrackingProviderRegistry.progressProviders().forEach(TrackingProgressProvider::ensureLoaded)
+        if (IdentityGate.barrierMode) inputsLoadedFor = IdentityRuntime.activeSlot()
         // Ownership spec 2.6: in barrier mode only the owner's load step loads.
         if (!hasLoaded && !IdentityGate.barrierMode) {
             updateActiveSource(
@@ -739,6 +749,14 @@ object WatchProgressRepository {
             )
             loadFromDisk(ProfileRepository.activeProfileId)
         }
+    }
+
+    /** C3: a skipped load is right only when the section's slot had its inputs loaded before it. */
+    private fun inputsSkippedInSection() {
+        if (inputsLoadedFor != null && inputsLoadedFor == WatchStateOwner.loadedTxnLocked()?.ref?.slot) return
+        val message = "[WatchState] progress inputs not loaded before an owner section"
+        log.e { message }
+        if (IdentityLocks.strictLockOrder) error(message)
     }
 
     fun onProfileChanged(profileId: Int) {
@@ -764,6 +782,7 @@ object WatchProgressRepository {
     }
 
     fun clearLocalState() {
+        inputsLoadedFor = null
         if (IdentityGate.barrierMode) {
             clearLocalStateOwned()
             return
