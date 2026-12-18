@@ -1,7 +1,6 @@
 package com.nuvio.app.features.watching.application
 
 import com.nuvio.app.core.media.isEpisodicType
-import com.nuvio.app.core.identity.IdentityGate
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.features.cloud.CloudLibraryContentType
@@ -258,7 +257,10 @@ object WatchingActions {
     internal fun onProgressEntryCompletedLocked(entry: WatchProgressEntry, syncRemote: Boolean, txn: OwnerTxn) {
         if (!entry.isCompleted) return
         WatchedRepository.markFromCompletionLocked(txn, watchedItemFromProgress(entry, markedAtEpochMs = entry.lastUpdatedEpochMs), syncRemote)
-        if (syncRemote && entry.isEpisode) txn.afterUnlock { reconcileSeriesAfterMetaFetch(entry, txn.ref) }
+        if (!syncRemote || !entry.isEpisode) return
+        // 4.13: the token of the section that made the mark, checked again in the reconcile's section.
+        val markedFor = WatchedRepository.scopeToken()
+        txn.afterUnlock { reconcileSeriesAfterMetaFetch(entry, txn.ref, markedFor) }
     }
 
     /**
@@ -267,10 +269,16 @@ object WatchingActions {
      * pending, and the reconcile must then be dropped rather than read and write the other
      * profile's (or source's) watched state. Shared by playback completion and the manual mark.
      * O1b D5: barrier mode writes in one section bound to [ref], captured where the action started
-     * (refused: dropped, logged); base mode keeps the scope token.
+     * (refused: dropped, logged). 4.13: the ref is added to the tip's scope token, not in its place.
+     * [startedFor] is read in the section that made the mark (the cascade leaf or the manual mark's
+     * section) and compared again inside the reconcile's own section, so a source change during the
+     * meta fetch drops it in both modes, as at the tip.
      */
-    private fun reconcileSeriesAfterMetaFetch(entry: WatchProgressEntry, ref: ProfileRef? = null) {
-        val startedFor = WatchedRepository.scopeToken()
+    private fun reconcileSeriesAfterMetaFetch(
+        entry: WatchProgressEntry,
+        ref: ProfileRef? = null,
+        startedFor: WatchedScopeToken = WatchedRepository.scopeToken(),
+    ) {
         launchAction {
             val meta = try {
                 fetchMeta(entry.parentMetaType, entry.parentMetaId)
@@ -280,11 +288,13 @@ object WatchingActions {
                 log.e(error) { "Fetching meta to reconcile ${entry.parentMetaType}:${entry.parentMetaId} failed" }
                 null
             } ?: return@launchAction
-            if (!IdentityGate.barrierMode && !reconcileScopeStillCurrent(startedFor, WatchedRepository.scopeToken())) {
-                log.w { "Series reconcile for ${entry.parentMetaId} dropped: profile or watched source changed while the meta loaded" }
-                return@launchAction
+            WatchedRepository.inActionSection("reconcileSeries", ref) {
+                if (!reconcileScopeStillCurrent(startedFor, WatchedRepository.scopeToken())) {
+                    log.w { "Series reconcile for ${entry.parentMetaId} dropped: profile or watched source changed while the meta loaded" }
+                    return@inActionSection
+                }
+                reconcileSeriesWatchedState(meta = meta)
             }
-            WatchedRepository.inActionSection("reconcileSeries", ref) { reconcileSeriesWatchedState(meta = meta) }
         }
     }
 
@@ -299,14 +309,16 @@ object WatchingActions {
     /** O1b D5: the mark and the progress clear in one section bound to [ref]; the reconcile bound to it too. */
     fun markProgressEntryWatched(entry: WatchProgressEntry, nowEpochMs: Long, ref: ProfileRef?) {
         val plan = continueWatchingMarkWatchedPlan(entry, nowEpochMs)
-        WatchedRepository.inActionSection("markProgressEntry", ref) {
+        // 4.13: the scope token read in the mark's own section, for the reconcile's check.
+        val markedFor = WatchedRepository.inActionSection("markProgressEntry", ref) {
             WatchedRepository.markWatched(plan.item)
             if (plan.clearProgress) {
                 WatchProgressRepository.clearProgress(videoId = entry.videoId, parentMetaId = entry.parentMetaId)
             }
+            WatchedRepository.scopeToken()
         } ?: return
         if (!plan.reconcileSeries) return
-        reconcileSeriesAfterMetaFetch(entry, ref)
+        reconcileSeriesAfterMetaFetch(entry, ref, markedFor)
     }
 
     private fun toggleEpisodesWatched(

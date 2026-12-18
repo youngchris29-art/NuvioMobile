@@ -3,8 +3,17 @@ package com.nuvio.app.features.watchstate
 import co.touchlab.kermit.LogWriter
 import co.touchlab.kermit.Logger
 import co.touchlab.kermit.Severity
+import com.nuvio.app.core.account.AccountDataCleaner
+import com.nuvio.app.core.account.AccountDataCleanerProvider
+import com.nuvio.app.core.auth.AuthState
+import com.nuvio.app.core.identity.AccountKey
+import com.nuvio.app.core.identity.AccountToken
 import com.nuvio.app.core.identity.BarrierState
 import com.nuvio.app.core.identity.IdentityEpoch
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.IdentityImmediate
+import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.core.identity.IdentityPhase
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.IdentityScope
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
@@ -17,13 +26,18 @@ import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
 import com.nuvio.app.features.watchprogress.RecordingSyncAdapter
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
+import com.nuvio.app.features.watchprogress.WatchProgressStorage
 import com.nuvio.app.features.watchprogress.sweepSession
 import com.nuvio.app.features.watchprogress.sweepSnapshot
+import com.nuvio.app.features.watchprogress.watchProgressPayloadKey
 import com.nuvio.app.testing.PersistedSignInKeys
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -41,6 +55,16 @@ import kotlin.test.assertTrue
  * Production lines: WatchProgressRepository.kt upsert (the `loadedTxnLocked()` call into
  * `WatchingActions.onProgressEntryCompletedLocked`); WatchedRepository.kt `markFromCompletionLocked`
  * (the `isLoaded` check and its log line, the push handed to `txn.afterUnlock`).
+ *
+ * Spec B-T7, revision 4.13 (the last three groups below):
+ *  1. atomicity (invariant): a completing upsert held at its progress leaf keeps a profile switch
+ *     and an account wipe waiting; both writes land in one owner section (no unlock between the
+ *     progress guard and the watched guard), so the switch leaves both with the outgoing profile and
+ *     the wipe erases both;
+ *  2. nothing loaded (invariant): Held, Unloaded and the wipe's clear step running; a completion
+ *     writes neither store, changes neither file and loads nothing (a sentinel on disk never shows);
+ *  3. a characterisation of the tip (O2 inverts it): a late completion after the next account opened
+ *     in the same slot writes into that account.
  */
 class CompletionCascadeBoundTest {
     private class RecordingAdapter : WatchedSyncAdapter {
@@ -60,10 +84,14 @@ class CompletionCascadeBoundTest {
     private lateinit var originalProgressAdapter: ProgressSyncAdapter
     private var savedWriters: List<LogWriter> = emptyList()
     private val lines = CopyOnWriteArrayList<String>()
+    private lateinit var originalCleaner: AccountDataCleaner
+    private val other: AccountKey = AccountKey.Account("user-other")
 
     @BeforeTest
     fun enter() {
         PersistedSignInKeys.blank("CompletionCascadeBoundTest")
+        originalCleaner = AccountDataCleanerProvider.cleaner
+        WatchProgressStorage.removeKey(watchProgressPayloadKey(2))
         originalProgressAdapter = WatchProgressRepository.syncAdapter
         WatchProgressRepository.syncAdapter = progressAdapter
         OwnerFixture.enter(slot = 1)
@@ -86,6 +114,12 @@ class CompletionCascadeBoundTest {
     @AfterTest
     fun leave() {
         try {
+            IdentityLocks.lockTraceForTest = null
+            WatchProgressRepository.ownedPersistQueue.onOutput = {}
+            if (::originalCleaner.isInitialized) AccountDataCleanerProvider.cleaner = originalCleaner
+            // A write a test left queued lands before the files are blanked below (best-effort).
+            runCatching { awaitBothPersisted("CompletionCascadeBoundTest.leave") }
+            WatchProgressStorage.removeKey(watchProgressPayloadKey(2))
             Logger.setLogWriters(savedWriters)
             WatchedRepository.syncAdapter = originalAdapter
             WatchedRepository.clearLocalState()
@@ -191,5 +225,357 @@ class CompletionCascadeBoundTest {
         val rows = listOf(OwnerFixture.row(1), OwnerFixture.row(2))
         OwnerFixture.profiles = OwnerFixture.profiles.copy(profiles = rows, activeProfile = rows.first { it.profileIndex == slot })
         OwnerFixture.loadInApply(slot, transitionId = 2, open = IdentityRuntime.snapshot())
+    }
+
+    // ============================================================ B-T7 rev 4.13 (1): atomicity
+
+    /**
+     * Invariant. A completing upsert, held at its progress leaf (the `upsertLocalEntry` guard) with
+     * the commit lock held, keeps a profile switch waiting; released, it writes both stores for slot 1
+     * in that one section, then the switch loads slot 2. Slot 1's files hold both writes; slot 2's
+     * view and files hold neither.
+     */
+    @Test
+    fun atomicityASwitchWaitsForTheHeldCompletionAndBothWritesStayWithTheOutgoingProfile() {
+        val id = "tt-atomic-switch"
+        val upsert = heldUpsert(id)
+        val switcher = Worker("switch") {
+            IdentityRuntime.setForTest(open(slot = 2, epoch = 2))
+            IdentityRuntime.activeSlot = { 2 }
+            ownerLoad(2)
+        }
+        upsert.releaseAndJoinAfterTheOtherWaited(switcher)
+        upsert.assertBothLeavesInOneSection()
+
+        val loaded = WatchStateOwner.loadStateForTest()
+        assertTrue(loaded is LoadState.Loaded && loaded.ref.slot == 2, "the switch did not load slot 2: $loaded")
+        assertFalse(progressInView(id), "the incoming profile's view shows the progress row")
+        assertFalse(watchedInView(id), "the incoming profile's view shows the watched mark")
+        awaitBothPersisted("atomicity switch")
+        assertTrue(progressPersisted(1, id), "slot 1's progress file lacks the row: ${progressFile(1)}")
+        assertTrue(persisted(1, id), "slot 1's watched file lacks the mark: ${WatchedStorage.loadPayload(1)}")
+        assertFalse(progressPersisted(2, id), "slot 2's progress file holds the row")
+        assertFalse(persisted(2, id), "slot 2's watched file holds the mark")
+    }
+
+    /**
+     * Invariant. The same held completion keeps an account wipe waiting (its window opens under the
+     * commit lock); released, both writes land in one section and the wipe then erases both: slot 1's
+     * files and the view hold neither, and the next account on slot 1 sees neither.
+     */
+    @Test
+    fun atomicityAWipeWaitsForTheHeldCompletionAndErasesBothWrites() {
+        val id = "tt-atomic-wipe"
+        val upsert = heldUpsert(id)
+        val wiper = Worker("wipe") {
+            wipe {
+                memoryClear()
+                eraseAllFiles()
+            }
+        }
+        upsert.releaseAndJoinAfterTheOtherWaited(wiper)
+        upsert.assertBothLeavesInOneSection()
+
+        assertFalse(IdentityGate.state.value.phase is IdentityPhase.Open, "the wipe's window did not stay open")
+        assertFalse(isLoaded(), "the store is loaded after the wipe")
+        assertFalse(progressInView(id), "the view shows the progress row after the wipe")
+        assertFalse(watchedInView(id), "the view shows the watched mark after the wipe")
+        awaitBothPersisted("atomicity wipe")
+        for (slot in 1..2) {
+            assertFalse(progressPersisted(slot, id), "slot $slot's progress file holds the row after the wipe: ${progressFile(slot)}")
+            assertFalse(persisted(slot, id), "slot $slot's watched file holds the mark after the wipe")
+        }
+
+        openNextAccount()
+        assertFalse(progressInView(id), "the next account sees the progress row")
+        assertFalse(watchedInView(id), "the next account sees the watched mark")
+        awaitBothPersisted("atomicity wipe, next account")
+        assertFalse(progressPersisted(1, id), "the next account's progress file holds the row")
+        assertFalse(persisted(1, id), "the next account's watched file holds the mark")
+    }
+
+    // ===================================================== B-T7 rev 4.13 (2): nothing loaded
+
+    /**
+     * Invariant. Held (the loaded row was replaced in a list publication: the owner holds the slot,
+     * nothing is loaded). A sentinel sits in both of slot 1's files behind the owner's back; the
+     * completion writes neither store, leaves both files byte-equal, stays Held, and never shows the
+     * sentinel (it read no file into the view).
+     */
+    @Test
+    fun nothingLoadedHeldACompletionWritesNeitherStoreAndReadsNoFile() {
+        val sentinel = seedSentinelFiles()
+        memoryClear()
+        eraseAllFiles()
+        OwnerFixture.loadInApply(1, transitionId = 2)
+        assertTrue(isLoaded(), "the reload of the empty slot did not load")
+        WatchedStorage.savePayload(1, checkNotNull(sentinel.watched))
+        WatchProgressStorage.saveKey(watchProgressPayloadKey(1), checkNotNull(sentinel.progress))
+        val replaced = OwnerFixture.row(1, id = "srv-replaced-1")
+        OwnerFixture.profiles = OwnerFixture.profiles.copy(profiles = listOf(replaced), activeProfile = replaced)
+        IdentityLocks.withCommit { WatchStateOwner.onListPublishedLocked() }
+        assertTrue(WatchStateOwner.loadStateForTest() is LoadState.Held, "not held: ${WatchStateOwner.loadStateForTest()}")
+        val before = files(1)
+        assertEquals(sentinel, before)
+
+        completeThroughTheUpsert("tt-held")
+
+        assertCompletionWroteNothing("tt-held", before)
+        assertTrue(WatchStateOwner.loadStateForTest() is LoadState.Held, "no longer held: ${WatchStateOwner.loadStateForTest()}")
+    }
+
+    /**
+     * Invariant. Unloaded after the owner's clear step, the identity still Open (the gate admits; the
+     * owner refuses on the load state). The sentinel is in both files; the completion writes neither,
+     * both files stay byte-equal, nothing loads and the sentinel never shows.
+     */
+    @Test
+    fun nothingLoadedUnloadedACompletionWritesNeitherStoreAndReadsNoFile() {
+        val sentinel = seedSentinelFiles()
+        memoryClear()
+        assertTrue(IdentityGate.state.value.phase is IdentityPhase.Open, "the identity is not open")
+        assertTrue(WatchStateOwner.loadStateForTest() is LoadState.Unloaded, "not unloaded: ${WatchStateOwner.loadStateForTest()}")
+        assertFalse(watchedInView(SENTINEL) || progressInView(SENTINEL), "the clear left the sentinel in the view")
+        val before = files(1)
+        assertEquals(sentinel, before)
+
+        completeThroughTheUpsert("tt-unloaded-store")
+
+        assertCompletionWroteNothing("tt-unloaded-store", before)
+        assertTrue(WatchStateOwner.loadStateForTest() is LoadState.Unloaded, "the store left Unloaded: ${WatchStateOwner.loadStateForTest()}")
+    }
+
+    /**
+     * Invariant. The wipe's clear step running: the wipe thread is held inside
+     * `WatchStateOwner.clear()` at its queue-close step (after its commit section emptied memory and
+     * set Unloaded, before the file erase), and a completion runs on a third thread meanwhile. It
+     * writes neither store, both files (still holding the sentinel) stay byte-equal, nothing loads.
+     * The wipe's window is open here, so the section is phase-rejected before the owner's admission.
+     */
+    @Test
+    fun nothingLoadedWhileTheWipesClearRunsACompletionWritesNeitherStoreAndReadsNoFile() {
+        seedSentinelFiles()
+        val gate = Gate("clear step")
+        val wiperThread = AtomicReference<Thread?>()
+        WatchProgressRepository.ownedPersistQueue.onOutput = {
+            if (Thread.currentThread() === wiperThread.get() && gate.arrived.count > 0L) gate.hold()
+        }
+        val wiper = Worker("wipe-clear", start = false) {
+            wipe {
+                memoryClear()
+                eraseAllFiles()
+            }
+        }
+        wiperThread.set(wiper.thread)
+        wiper.thread.start()
+        try {
+            assertTrue(gate.arrived.await(10, TimeUnit.SECONDS), "the wipe never reached its clear step's queue close")
+            assertFalse(isLoaded(), "loaded inside the clear step")
+            val before = files(1)
+            assertTrue(before.progress.orEmpty().contains(SENTINEL) && before.watched.orEmpty().contains(SENTINEL), "the files lost the sentinel before the erase")
+
+            val completion = Worker("completion-during-clear") { completeThroughTheUpsert("tt-during-clear") }
+            completion.join()
+
+            assertFalse(progressInView("tt-during-clear"), "progress row in the view")
+            assertFalse(watchedInView("tt-during-clear"), "watched mark in the view")
+            assertFalse(progressInView(SENTINEL) || watchedInView(SENTINEL), "the sentinel showed in the view")
+            awaitWatchedPersisted("nothing loaded, clear running")
+            assertEquals(before, files(1), "a completion during the clear step changed a file")
+            assertFalse(isLoaded(), "the completion loaded the store")
+        } finally {
+            gate.release.countDown()
+            wiper.join()
+            WatchProgressRepository.ownedPersistQueue.onOutput = {}
+        }
+        assertFalse(isLoaded(), "loaded after the wipe")
+        awaitBothPersisted("nothing loaded, clear running (after)")
+        assertFalse(progressPersisted(1, "tt-during-clear") || persisted(1, "tt-during-clear"), "the completion reached a file after the wipe")
+        assertTrue(adapter.pushed.none { "tt-during-clear" in it.second }, adapter.pushed.toString())
+    }
+
+    // =========================================== B-T7 rev 4.13 (3): characterisation (O2 inverts)
+
+    /**
+     * Characterisation, not an invariant: this pins the tip's behaviour. Account A's player session
+     * for slot 1 outlives a wipe; account B opens on slot 1; A's late completed save then lands and
+     * is written into B's slot 1, both stores (progress since O1a; watched through the tip's in-section
+     * stamp: the cascade leaf binds to the section's loaded ref, which is B's). Owner: O2, which
+     * captures the ref at session start and inverts this test (the save is then dropped).
+     */
+    @Test
+    fun characterisationALateCompletionAfterTheNextAccountOpenedInTheSameSlotWritesIntoIt_O2Inverts() {
+        val id = "tt-late-a"
+        val sessionOfA = sweepSession(id, profileId = 1)
+        completeThroughTheUpsert("tt-a-own", syncRemote = false)
+        awaitBothPersisted("characterisation, account A")
+
+        wipe {
+            memoryClear()
+            eraseAllFiles()
+        }
+        openNextAccount()
+        val loaded = WatchStateOwner.loadStateForTest()
+        assertTrue(loaded is LoadState.Loaded && loaded.ref.account == other && loaded.ref.slot == 1, "B is not loaded on slot 1: $loaded")
+
+        WatchProgressRepository.upsertPlaybackProgress(sessionOfA, sweepSnapshot(1_200_000L), syncRemote = true)
+
+        assertTrue(progressInView(id), "today's tip writes A's late progress row into B's view (O2 inverts)")
+        assertTrue(watchedInView(id), "today's tip writes A's late watched mark into B's view (O2 inverts)")
+        awaitBothPersisted("characterisation, account B")
+        assertTrue(progressPersisted(1, id), "today's tip persists A's late progress row into B's slot 1 file (O2 inverts)")
+        assertTrue(persisted(1, id), "today's tip persists A's late watched mark into B's slot 1 file (O2 inverts)")
+        assertFalse(progressPersisted(1, "tt-a-own") || persisted(1, "tt-a-own"), "A's own data survived the wipe")
+    }
+
+    // ====================================================================== helpers (rev 4.13)
+
+    private companion object {
+        const val SENTINEL = "tt-sentinel"
+        /** The progress leaf's owner guard site in the upsert (`WatchProgressRepository.upsertLocalEntry`). */
+        const val PROGRESS_GUARD = "guard:upsertLocalEntry"
+        const val WATCHED_GUARD = "guard:watched.mark"
+        const val WAIT_MS = 10_000L
+    }
+
+    private class Gate(val name: String) {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        fun hold() {
+            arrived.countDown()
+            check(release.await(WAIT_MS, TimeUnit.MILLISECONDS)) { "$name: never released" }
+        }
+    }
+
+    /** A body on its own thread; [join] fails the test on a timeout and rethrows what the body threw. */
+    private class Worker(name: String, start: Boolean = true, body: () -> Unit) {
+        val error = AtomicReference<Throwable?>()
+        val thread = Thread({ try { body() } catch (t: Throwable) { error.set(t) } }, name)
+        init { if (start) thread.start() }
+        fun join() {
+            thread.join(WAIT_MS)
+            assertFalse(thread.isAlive, "${thread.name} did not finish in $WAIT_MS ms (deadlock?)")
+            error.get()?.let { throw AssertionError("${thread.name} threw", it) }
+        }
+    }
+
+    /** A completing upsert of [id] for slot 1 on its own thread, traced on that thread and held at its progress guard. */
+    private inner class HeldUpsert(id: String) {
+        val events = CopyOnWriteArrayList<String>()
+        val gate = Gate("upsert")
+        val worker = Worker("held-upsert", start = false) { completeThroughTheUpsert(id) }
+
+        init {
+            IdentityLocks.lockTraceForTest = { name ->
+                if (Thread.currentThread() === worker.thread) {
+                    events += name
+                    if (name == PROGRESS_GUARD && gate.arrived.count > 0L) gate.hold()
+                }
+            }
+            worker.thread.start()
+            assertTrue(gate.arrived.await(WAIT_MS, TimeUnit.MILLISECONDS), "the upsert never reached its progress guard: $events")
+        }
+
+        /** [other] started while this upsert is held: still waiting after 300 ms, then both run to the end. */
+        fun releaseAndJoinAfterTheOtherWaited(other: Worker) {
+            try {
+                Thread.sleep(300)
+                assertTrue(other.thread.isAlive, "${other.thread.name} did not wait for the held upsert (error: ${other.error.get()})")
+                assertTrue(worker.thread.isAlive, "the upsert is not held")
+            } finally {
+                gate.release.countDown()
+            }
+            worker.join()
+            other.join()
+            IdentityLocks.lockTraceForTest = null
+        }
+
+        /** The watched guard after the progress guard, with no outermost commit acquisition between: one section. */
+        fun assertBothLeavesInOneSection() {
+            val trace = events.toList()
+            val progress = trace.indexOf(PROGRESS_GUARD)
+            val watched = trace.indexOf(WATCHED_GUARD)
+            assertTrue(progress >= 0, "no progress guard on the upsert thread: $trace")
+            assertTrue(watched > progress, "no watched guard after the progress guard: $trace")
+            assertFalse("commit" in trace.subList(progress, watched), "the commit lock was released and retaken between the two leaves: $trace")
+        }
+    }
+
+    private fun heldUpsert(id: String) = HeldUpsert(id)
+
+    private data class Files(val progress: String?, val watched: String?)
+
+    private fun files(slot: Int) = Files(progressFile(slot), WatchedStorage.loadPayload(slot))
+    private fun progressFile(slot: Int): String? = WatchProgressStorage.loadKey(watchProgressPayloadKey(slot))
+    private fun progressPersisted(slot: Int, id: String): Boolean = progressFile(slot).orEmpty().contains(id)
+    private fun isLoaded(): Boolean = WatchStateOwner.loadStateForTest() is LoadState.Loaded
+
+    /** Both owned queues idle: the progress queue the same way [awaitWatchedPersisted] waits for the watched one. */
+    private fun awaitBothPersisted(what: String) {
+        awaitWatchedPersisted(what)
+        val until = System.currentTimeMillis() + 5_000
+        while (WatchProgressRepository.ownedPersistQueue.accountsWithWork().isNotEmpty()) {
+            check(System.currentTimeMillis() < until) { "progress persist still queued after 5000 ms ($what)" }
+            Thread.sleep(5)
+        }
+    }
+
+    /** A completed [SENTINEL] through the loaded store, persisted to both of slot 1's files; returns them. */
+    private fun seedSentinelFiles(): Files {
+        completeThroughTheUpsert(SENTINEL, syncRemote = false)
+        awaitBothPersisted("seed the sentinel")
+        val seeded = files(1)
+        assertTrue(seeded.progress.orEmpty().contains(SENTINEL), "seed: the progress file lacks the sentinel")
+        assertTrue(seeded.watched.orEmpty().contains(SENTINEL), "seed: the watched file lacks the sentinel")
+        return seeded
+    }
+
+    private fun assertCompletionWroteNothing(id: String, before: Files) {
+        assertFalse(progressInView(id), "progress row in the view")
+        assertFalse(watchedInView(id), "watched mark in the view")
+        assertFalse(progressInView(SENTINEL) || watchedInView(SENTINEL), "the sentinel showed in the view: a file was read")
+        awaitBothPersisted("nothing loaded: $id")
+        assertEquals(before, files(1), "a file changed")
+        assertFalse(isLoaded(), "the completion loaded the store")
+        Thread.sleep(100)
+        assertTrue(adapter.pushed.none { id in it.second }, adapter.pushed.toString())
+    }
+
+    /** The wipe's memory clear in barrier mode: the owner's clear step, then WR's scope rotation (the installer's order). */
+    private fun memoryClear() {
+        WatchStateOwner.clear()
+        WatchedRepository.clearLocalState()
+    }
+
+    /** The wipe's file erase for both stores (the installer's step 2 erases the progress file through AccountDataStores). */
+    private fun eraseAllFiles() {
+        for (slot in 1..2) {
+            WatchedStorage.savePayload(slot, "")
+            WatchProgressStorage.removeKey(watchProgressPayloadKey(slot))
+        }
+    }
+
+    /** The production wrapper with a cleaner running [body] (as CompletionCascadeWipeWindowTest does). */
+    private fun wipe(body: () -> Unit) {
+        AccountDataCleanerProvider.cleaner = AccountDataCleaner { body() }
+        IdentityImmediate.accountWipe { AccountDataCleanerProvider.cleaner.wipe() }
+    }
+
+    /** The next account opens through publishAuth and chainEnded, then its owner load of slot 1. */
+    private fun openNextAccount() {
+        IdentityRuntime.authSerial = { 2 }
+        IdentityImmediate.publishAuth(AuthState.Authenticated("user-other", null, isAnonymous = false)) { }
+        IdentityImmediate.chainEnded()
+        val published = IdentityGate.state.value
+        assertTrue(published.phase is IdentityPhase.Open, "the gate did not open for the next account: ${published.phase}")
+        assertEquals(other, published.scope.account, "the gate opened on the wrong account")
+        ownerLoad(other, 1)
+    }
+
+    /** [account]'s owner load of [slot] from the runtime's current Open state. */
+    private fun ownerLoad(account: AccountKey, slot: Int) {
+        val row = OwnerFixture.row(slot, id = "srv-next-$slot")
+        OwnerFixture.profiles = OwnerFixture.profiles.copy(profiles = listOf(row), activeProfile = row, listToken = AccountToken(account, 2))
+        OwnerFixture.loadInApply(slot, transitionId = 3, open = IdentityRuntime.snapshot())
     }
 }

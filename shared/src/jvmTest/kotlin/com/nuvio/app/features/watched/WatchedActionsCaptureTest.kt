@@ -10,6 +10,7 @@ import com.nuvio.app.core.identity.IdentityScope
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.home.MetaPreview
+import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.watching.application.WatchingActions
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
@@ -21,6 +22,7 @@ import com.nuvio.app.features.watchprogress.watchProgressPayloadKey
 import com.nuvio.app.features.watchstate.LoadState
 import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.ProfileRef
+import com.nuvio.app.features.watchstate.SectionResult
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.awaitWatchedPersisted
 import com.nuvio.app.testing.PersistedSignInKeys
@@ -31,6 +33,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -56,6 +59,10 @@ class WatchedActionsCaptureTest {
     private val seriesPreview = MetaPreview(id = "show", type = "series", name = "Show")
     private val moviePreview = MetaPreview(id = "tt-movie", type = "movie", name = "Movie")
     private val progressRow = sweepEntry("show:1:1", parentMetaId = "show", type = "series", season = 1, episode = 1)
+
+    /** A series whose only episode is [episode1]: marking it makes the reconcile mark the series. */
+    private val oneEpisodeMeta = MetaDetails(id = "show", type = "series", name = "Show", videos = listOf(episode1))
+    private val reconcileDrops = CopyOnWriteArrayList<String>()
 
     private lateinit var refA: ProfileRef
     private lateinit var savedWatchedAdapter: WatchedSyncAdapter
@@ -83,6 +90,7 @@ class WatchedActionsCaptureTest {
         Logger.addLogWriter(object : LogWriter() {
             override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
                 if ("[WatchState]" in message) lines += message
+                if ("Series reconcile for show dropped" in message) reconcileDrops += message
             }
         })
     }
@@ -182,6 +190,59 @@ class WatchedActionsCaptureTest {
         assertTrue(trace.events.any { it.progressLeaf }, "no progress leaf was traced: ${trace.events}")
         trace.assertLockOrder("series toggle")
         trace.assertOneSection("series toggle")
+    }
+
+    // ================================================ 4.13 (B-T7 (4)): the reconcile's scope token
+
+    private fun seriesMarked(): Boolean = WatchStateOwner.view.value.watched.items.any { it.id == "show" && it.season == null && it.episode == null }
+
+    /** The manual mark of the episode (Continue Watching > Mark as Watched), bound to slot 1's ref. */
+    private fun markTheEpisodeManually() = WatchingActions.markProgressEntryWatched(progressRow, nowEpochMs = 1_700_000_000_000L, ref = refA)
+
+    /** The completion cascade of the episode inside an upsert's section (what the player's completed save runs). */
+    private fun completeTheEpisodeThroughTheCascade() = assertIs<SectionResult.Done<Unit>>(
+        WatchStateOwner.sectionCurrent("test.cascade") { txn ->
+            WatchingActions.onProgressEntryCompletedLocked(progressRow.copy(isCompleted = true), syncRemote = true, txn = txn)
+        },
+    )
+
+    /** The meta fetch, during which the watched source changes to Simkl (the ref still holds). */
+    private fun aSourceChangeDuringTheFetch() {
+        val seq = checkNotNull(WatchStateOwner.loadedSeq())
+        WatchingActions.fetchMeta = { _, _ ->
+            assertTrue(WatchedRepository.activateSourceFor(seq, WatchProgressSource.SIMKL), "the source did not change")
+            oneEpisodeMeta
+        }
+    }
+
+    /** Control: with nothing changed the manual mark's reconcile runs and marks the series. */
+    @Test
+    fun theManualMarksReconcileMarksTheSeriesWhenNothingChanged() {
+        WatchingActions.fetchMeta = { _, _ -> oneEpisodeMeta }
+        markTheEpisodeManually()
+        runBlocking { pending.single()() }
+        assertTrue(seriesMarked(), "the reconcile did not mark the series")
+        assertTrue(reconcileDrops.isEmpty(), reconcileDrops.toString())
+    }
+
+    /** 4.13: a source change during the manual mark's meta fetch drops the reconcile, as at the tip (the ref still holds). */
+    @Test
+    fun aSourceChangeDuringTheManualMarksMetaFetchDropsTheReconcile() {
+        aSourceChangeDuringTheFetch()
+        markTheEpisodeManually()
+        runBlocking { pending.single()() }
+        assertEquals(1, reconcileDrops.size, "the reconcile was not dropped: $reconcileDrops")
+        assertFalse(seriesMarked(), "the reconcile wrote")
+    }
+
+    /** 4.13: the same for the completion cascade; its token is read in the upsert's section. */
+    @Test
+    fun aSourceChangeDuringTheCascadesMetaFetchDropsTheReconcile() {
+        aSourceChangeDuringTheFetch()
+        completeTheEpisodeThroughTheCascade()
+        runBlocking { pending.single()() }
+        assertEquals(1, reconcileDrops.size, "the reconcile was not dropped: $reconcileDrops")
+        assertFalse(seriesMarked(), "the reconcile wrote")
     }
 
     @Test
