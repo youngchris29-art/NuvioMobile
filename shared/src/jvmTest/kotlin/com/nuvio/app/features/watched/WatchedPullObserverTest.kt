@@ -8,6 +8,10 @@ import com.nuvio.app.core.identity.DrainedOp
 import com.nuvio.app.core.identity.DrainedStage
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.features.profiles.NuvioProfile
+import com.nuvio.app.features.tracking.TrackingSettingsRepository
+import com.nuvio.app.features.watchstate.LoadState
+import kotlinx.coroutines.Job
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.TransitionKind
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -610,6 +614,133 @@ class WatchedPullObserverTest {
         eventually("and back again, still without a reinstall") { simkl.keys.subscriptionCount.value == 1 }
         eventually("the restarted observer applies") { "alias-2" in viewKeys() }
         assertEquals(s, seq(), "one load throughout")
+    }
+
+    // ==================================================== 4.15 (B-T5): refusal before a fetch
+
+    /** The observer for Simkl on the current load, subscribed. */
+    private fun observingSimkl(): Long {
+        WatchedRepository.watchedAdapters = { listOf(trakt, simkl, mdbList) }
+        val s = enter()
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL))
+        eventually("observing") { simkl.keys.subscriptionCount.value == 1 }
+        return s
+    }
+
+    /**
+     * 4.15: a switch started while the observer is mid-collect. The pull in flight finishes and its
+     * apply is refused; an emission after the switch began pulls nothing for the outgoing profile.
+     */
+    @Test
+    fun aSwitchStartedMidCollectPullsNothingMoreForTheOutgoingProfile() {
+        val s = observingSimkl()
+        val inFlight = gate().also { simkl.pullGate = it }
+        simkl.pullEntered = CompletableDeferred()
+        simkl.items = listOf(item("old"))
+        simkl.keys.value = setOf("alias-1")
+        runBlocking { withTimeout(5_000) { simkl.pullEntered.await() } }
+        applying() // the switch begins: the phase leaves Open, the old load stays Loaded until the install
+        inFlight.complete(Unit)
+        Thread.sleep(300)
+        assertFalse("alias-1" in viewKeys(), "the in-flight pull's apply was not refused")
+        simkl.pullGate = null
+        simkl.keys.value = setOf("alias-2")
+        Thread.sleep(300)
+        assertEquals(1, simkl.pulls.get(), "an emission after the switch began pulled for the outgoing profile")
+        OwnerFixture.loadInApply(1, transitionId = 2, open = checkNotNull(open))
+        assertTrue(seq() > s)
+        assertFalse("alias-1" in viewKeys() || "alias-2" in viewKeys(), "the outgoing load's emissions applied")
+    }
+
+    /** 4.15: a closed window with the same seq is not a drop: the emission waits and pulls after Open. */
+    @Test
+    fun aClosedWindowWithTheSameSeqMakesTheEmissionWaitAndPullAfterOpen() {
+        val s = observingSimkl()
+        applying()
+        simkl.items = listOf(item("later"))
+        simkl.keys.value = setOf("alias-w")
+        Thread.sleep(300)
+        assertEquals(0, simkl.pulls.get(), "pulled while the phase was closed")
+        reopen()
+        eventually("the emission pulled and applied after Open") { simkl.pulls.get() == 1 && "alias-w" in viewKeys() }
+        assertEquals(s, seq())
+        assertEquals(1, simkl.keys.subscriptionCount.value, "the observer is still running")
+    }
+
+    private fun heldThenEmit(rows: List<NuvioProfile>) {
+        observingSimkl()
+        OwnerFixture.profiles = OwnerFixture.profiles.copy(profiles = rows, activeProfile = rows.firstOrNull())
+        IdentityLocks.withCommit { WatchStateOwner.onListPublishedLocked() }
+        assertIs<LoadState.Held>(WatchStateOwner.loadStateForTest())
+        simkl.keys.value = setOf("alias-h")
+        eventually("the observer ended") { simkl.keys.subscriptionCount.value == 0 }
+        assertEquals(0, simkl.pulls.get(), "the emission pulled for a held slot")
+        assertFalse("alias-h" in viewKeys())
+    }
+
+    /** 4.15: `Loaded -> Held` (the slot left the list): the next emission pulls nothing and the observer ends. */
+    @Test
+    fun heldBecauseTheSlotLeftTheListTheNextEmissionPullsNothingAndTheObserverEnds() =
+        heldThenEmit(listOf(OwnerFixture.row(2)))
+
+    /** 4.15: `Loaded -> Held` (the profile was replaced): the same. */
+    @Test
+    fun heldBecauseTheProfileWasReplacedTheNextEmissionPullsNothingAndTheObserverEnds() =
+        heldThenEmit(listOf(OwnerFixture.row(1, id = "srv-replaced-1")))
+
+    /**
+     * 4.15: a stale `refreshWatchedFor` is refused before the provider and settings loads: no fetch,
+     * no job end, and it reaches no failure handler (not counted as a Trakt retry).
+     */
+    @Test
+    fun aStaleRefreshWatchedForLoadsNothingFetchesNothingAndIsNotCounted() {
+        WatchedRepository.watchedAdapters = { listOf(trakt, simkl, mdbList) }
+        val s = enter()
+        settle()
+        val callsBefore = nuvio.deltaCalls.get()
+        TrackingSettingsRepository.clearLocalState()
+        try {
+            val end = runBlocking { WatchedRepository.refreshWatchedFor(s - 1, forceSnapshot = true) }
+            assertNull(end, "a stale seq ended a job")
+            assertFalse(TrackingSettingsRepository.isLoaded, "the stale pull loaded the tracking settings")
+        } finally {
+            TrackingSettingsRepository.ensureLoaded()
+        }
+        assertEquals(listOf(0, 0, 0), listOf(trakt, simkl, mdbList).map { it.pulls.get() }, "a provider was fetched")
+        assertEquals(callsBefore, nuvio.deltaCalls.get(), "Nuvio was fetched")
+        assertTrue(failedPulls.isEmpty(), "the stale pull reached the failure handler: $failedPulls")
+    }
+
+    /**
+     * 4.15: a dropped observer stops only itself. A newer binding (here set directly: in the app the
+     * newer start cancels the older job first, so this guards the gap between the drop check and its
+     * stop) keeps its job and its binding.
+     */
+    @Test
+    fun aDroppedObserverDoesNotStopANewerOne() {
+        val s = observingSimkl()
+        val generation = IdentityLocks.withCommit { WatchStateOwner.sourceGenerationLocked(OwnedStoreId.Watched) }
+        // The slot is replaced: Loaded -> Held, so the running observer's ticket drops (StaleLoad) at its next emission.
+        val replaced = OwnerFixture.row(1, id = "srv-replaced-1")
+        OwnerFixture.profiles = OwnerFixture.profiles.copy(profiles = listOf(replaced), activeProfile = replaced)
+        IdentityLocks.withCommit { WatchStateOwner.onListPublishedLocked() }
+        assertIs<LoadState.Held>(WatchStateOwner.loadStateForTest())
+        // A newer observer's binding and job, as a newer load's start would have set them.
+        val newer = Job()
+        fun field(name: String) = WatchedRepository::class.java.getDeclaredField(name).apply { isAccessible = true }
+        IdentityLocks.withCommit {
+            field("observerBinding").set(WatchedRepository, (s + 1) to generation)
+            field("extraKeysObserverJob").set(WatchedRepository, newer)
+        }
+        try {
+            simkl.keys.value = setOf("alias-d")
+            eventually("the dropped observer ended itself") { simkl.keys.subscriptionCount.value == 0 }
+            assertEquals(0, simkl.pulls.get(), "the dropped observer pulled")
+            assertTrue(newer.isActive, "the newer observer's job was cancelled")
+            assertEquals((s + 1) to generation, IdentityLocks.withCommit { field("observerBinding").get(WatchedRepository) }, "the newer binding was cleared")
+        } finally {
+            newer.cancel()
+        }
     }
 
     @Test

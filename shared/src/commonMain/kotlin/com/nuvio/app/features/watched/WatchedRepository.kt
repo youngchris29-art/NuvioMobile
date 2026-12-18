@@ -64,6 +64,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -636,6 +637,8 @@ object WatchedRepository {
      * null when no ticket was issued.
      */
     internal suspend fun refreshWatchedFor(seq: Long, forceSnapshot: Boolean, expected: WatchProgressSource? = null): PullJobEnd? {
+        // 4.15: a stale seq is refused before the provider and settings loads, as a refused ticket is (no end, no retry counted).
+        if (WatchStateOwner.loadedSeq() != seq) return null
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.ensureLoaded()
         TrackingSettingsRepository.ensureLoaded()
@@ -1546,7 +1549,8 @@ object WatchedRepository {
         IdentityLocks.withCommit {
             val loaded = WatchStateOwner.loadedTxnLocked()
                 ?.takeIf { it.seq == seq && WatchStateOwner.sourceGenerationLocked(OwnedStoreId.Watched) == generation }
-            if (loaded == null || observerBinding == seq to generation || !scope.isActive) return@withCommit
+            if (loaded == null || !scope.isActive) return@withCommit
+            if (observerBinding == seq to generation && extraKeysObserverJob?.isActive == true) return@withCommit
             stopExtraKeysObserver()
             val adapter = adapters.firstOrNull { it.providerId == activeSource.providerId } ?: return@withCommit
             val ticket = LoadTicket(seq, loaded.ref, generation, OwnedStoreId.Watched)
@@ -1561,6 +1565,7 @@ object WatchedRepository {
     /** The observer's body; barrier mode applies each emission under its [ticket] (seq, source generation), base mode as the tip. */
     private suspend fun collectExtraKeys(adapter: TrackingWatchedProvider, ticket: LoadTicket?) {
         val providerId = adapter.providerId
+        val self = currentCoroutineContext()[Job] // the observer's own job: a drop cancels it, so collection ends
         adapter.observeExtraWatchedKeys(ticket?.ref?.slot ?: currentProfileId)
             .distinctUntilChanged()
             .collectLatest { extraKeys ->
@@ -1569,6 +1574,10 @@ object WatchedRepository {
                     current = extraKeys,
                 )
                 if (!keysChanged) return@collectLatest
+                if (ticket != null && observerDropped(ticket)) {
+                    self?.cancel()
+                    return@collectLatest
+                }
                 val freshItems = watchedProviderRefreshOrNull(
                     refresh = {
                         adapter.pull(
@@ -1600,6 +1609,19 @@ object WatchedRepository {
                 }
                 if (ticket == null) mutate("watched.observer", block = apply) else WatchStateOwner.observerApply(ticket, "watched.observer", apply)
             }
+    }
+
+    /**
+     * 4.15: before every observer pull, wait for `Open` and check the ticket. True on a drop (stale
+     * load or a changed source): the caller skips the pull and cancels its own job. The binding is
+     * cleared only if it is still this ticket's, so a newer observer is never stopped.
+     */
+    private suspend fun observerDropped(ticket: LoadTicket): Boolean {
+        WatchStateOwner.awaitOpen()
+        val drop = WatchStateOwner.ticketDrop(ticket) ?: return false
+        log.i { "[WatchState] watched observer ended seq=${ticket.seq} reason=$drop" }
+        IdentityLocks.withCommit { if (observerBinding == ticket.seq to ticket.sourceGeneration) stopExtraKeysObserver() }
+        return true
     }
 
     private fun stopExtraKeysObserver() {
