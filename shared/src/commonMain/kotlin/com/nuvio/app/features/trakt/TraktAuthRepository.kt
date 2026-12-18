@@ -413,11 +413,15 @@ object TraktAuthRepository : TrackingAuthProvider {
      * [TraktHeadersRefused] instead of returning null, so a caller keeps what it has.
      */
     internal suspend fun authorizedHeadersChecked(profileId: Int = currentProfileId): Map<String, String>? =
-        accessTokenFor(TokenAsk.Slot(profileId))?.let(::bearerHeaders)
+        accessTokenFor(TokenAsk.Slot(profileId)).token?.let(::bearerHeaders)
+
+    /** O1b D7 (H18): as [authorizedHeadersChecked], with the lookup's class; headers only for `Token`. */
+    internal suspend fun classifiedHeaders(profileId: Int = currentProfileId): Pair<TraktTokenClass, Map<String, String>?> =
+        accessTokenFor(TokenAsk.Slot(profileId)).let { it.tokenClass to it.token?.let(::bearerHeaders) }
 
     /** O1a r6 (R8): a flow's own send: the token of the sign-in [owner] holds, or null. */
     private suspend fun authorizedHeadersFor(owner: FlowOwner): Map<String, String>? =
-        accessTokenFor(TokenAsk.Owner(owner))?.let(::bearerHeaders)
+        accessTokenFor(TokenAsk.Owner(owner)).token?.let(::bearerHeaders)
 
     private fun bearerHeaders(accessToken: String): Map<String, String> =
         mapOf(
@@ -626,29 +630,35 @@ object TraktAuthRepository : TrackingAuthProvider {
      * tokens from the state that admission leaves, and returns the fresh token or the one to spend,
      * so a switch cannot land between the check and the read. A refused slot lookup throws
      * [TraktHeadersRefused] unless the slot is the held one and its token is fresh.
+     *
+     * O1b D7 (H18): every exit is classified by [TraktTokenClass]; the token goes out only with `Token`.
      */
-    private suspend fun accessTokenFor(ask: TokenAsk): String? = refreshMutex.withLock {
-        if (!hasRequiredCredentials()) return@withLock null
+    private suspend fun accessTokenFor(ask: TokenAsk): TokenFor = refreshMutex.withLock {
+        if (!hasRequiredCredentials()) return@withLock TokenFor(TraktTokenClass.SignedOut)
         val profileId = when (ask) { is TokenAsk.Slot -> ask.id; is TokenAsk.Owner -> ask.owner.slot }
-        var sendNow: String? = null
         var spender: FlowOwner? = null
-        val refreshToken = IdentityLocks.withCommit {
+        val (step, spend) = IdentityLocks.withCommit {
             val admitted = when (ask) {
                 is TokenAsk.Slot -> admit(profileId)
                 is TokenAsk.Owner -> holds(ask.owner, "tokenFor")
             }
             val fresh = currentProfileId == profileId && !isTokenExpiredOrExpiring(authState)
-            when {
-                !admitted && ask is TokenAsk.Owner -> null
-                !admitted && !fresh -> throw TraktHeadersRefused()
-                !authState.isAuthenticated -> null
-                fresh -> { sendNow = authState.accessToken?.trim()?.takeIf { it.isNotBlank() }; null }
-                !admitted -> throw TraktHeadersRefused()
-                else -> authState.refreshToken?.takeIf { it.isNotBlank() }
-                    ?.also { spender = FlowOwner(profileId, ANY_GENERATION, liveAccount()) }
-            }
-        } ?: return@withLock sendNow
-        val refreshOwner = spender ?: return@withLock null
+            if (!admitted && ask is TokenAsk.Slot && !fresh) throw TraktHeadersRefused()
+            val step = TraktTokenClass.beforeRefresh(
+                clientCredentials = true,
+                ownerAskRefused = !admitted && ask is TokenAsk.Owner,
+                authenticated = authState.isAuthenticated,
+                fresh = fresh,
+                accessTokenBlank = authState.accessToken.isNullOrBlank(),
+                refreshTokenBlank = authState.refreshToken.isNullOrBlank(),
+            )
+            if (step == TraktTokenStep.Refresh) spender = FlowOwner(profileId, ANY_GENERATION, liveAccount())
+            step to if (fresh) authState.accessToken?.trim() else authState.refreshToken
+        }
+        if (step is TraktTokenStep.Done) return@withLock TokenFor(step.tokenClass, spend?.takeIf { step.tokenClass == TraktTokenClass.Token })
+        val refreshToken = checkNotNull(spend)
+        fun exit(exit: TraktRefreshExit, token: String? = null) = TokenFor(TraktTokenClass.afterRefresh(exit), token)
+        val refreshOwner = spender ?: return@withLock exit(TraktRefreshExit.NoRefreshOwner)
 
         val body = json.encodeToString(
             TraktRefreshTokenRequest(
@@ -672,22 +682,22 @@ object TraktAuthRepository : TrackingAuthProvider {
         }.onFailure { error ->
             if (error is CancellationException) throw error
             log.w { "Trakt token refresh transport failure: ${error.message}" }
-        }.getOrNull() ?: return@withLock null
+        }.getOrNull() ?: return@withLock exit(TraktRefreshExit.TransportFailure)
 
         if (!IdentityGate.barrierMode && (ProfileRepository.activeProfileId != profileId || authState.refreshToken != refreshToken)) {
-            return@withLock null
+            return@withLock TokenFor(TraktTokenClass.SignedOut) // D7: base mode only, the tip's null
         }
 
         when (traktTokenRefreshResponseAction(response.status)) {
             TraktTokenRefreshResponseAction.INVALIDATE -> {
                 log.w { "Trakt rejected the refresh token with HTTP 400; clearing local credentials" }
-                invalidateCredentials(refreshOwner, refreshToken)
-                return@withLock null
+                val cleared = invalidateCredentials(refreshOwner, refreshToken)
+                return@withLock exit(if (cleared) TraktRefreshExit.RejectedCleared else TraktRefreshExit.RejectedClearRefused)
             }
 
             TraktTokenRefreshResponseAction.TRANSIENT_FAILURE -> {
                 log.w { "Trakt token refresh failed with HTTP ${response.status}" }
-                return@withLock null
+                return@withLock exit(TraktRefreshExit.HttpFailure)
             }
 
             TraktTokenRefreshResponseAction.ACCEPT -> Unit
@@ -695,7 +705,7 @@ object TraktAuthRepository : TrackingAuthProvider {
 
         val parsed = runCatching {
             json.decodeFromString<TraktTokenResponse>(response.body)
-        }.getOrNull() ?: return@withLock null
+        }.getOrNull() ?: return@withLock exit(TraktRefreshExit.ParseFailure)
 
         if (!writeFor(refreshOwner, "tokenRefresh", refreshToken) {
         authState = authState.copy(
@@ -704,15 +714,20 @@ object TraktAuthRepository : TrackingAuthProvider {
             tokenType = parsed.tokenType,
             createdAt = parsed.createdAt,
             expiresIn = parsed.expiresIn,
-        ) }) return@withLock null
+        ) }) return@withLock exit(TraktRefreshExit.WriteRefused)
         publish()
         parsed.accessToken.trim().takeIf { it.isNotBlank() }
+            ?.let { exit(TraktRefreshExit.Accepted, it) } ?: exit(TraktRefreshExit.AcceptedBlankToken)
     }
 
-    private suspend fun invalidateCredentials(refreshOwner: FlowOwner, refreshToken: String) {
+    /** O1b D7: [accessTokenFor]'s class, with the token only for [TraktTokenClass.Token]. */
+    private class TokenFor(val tokenClass: TraktTokenClass, val token: String? = null)
+
+    /** D7: true only when `establish` admitted the clear of [refreshToken]'s sign-in. */
+    private suspend fun invalidateCredentials(refreshOwner: FlowOwner, refreshToken: String): Boolean {
         // O1a r6 (R3): the clear is a new sign-in state (generation bumped in its section), so the
         // remote delete below goes out only while the slot is still this cleared one.
-        val cleared = establish(refreshOwner, "invalidate", refreshToken) { authState = TraktAuthState() } ?: return
+        val cleared = establish(refreshOwner, "invalidate", refreshToken) { authState = TraktAuthState() } ?: return false
         publish(
             isLoading = false,
             statusMessage = null,
@@ -722,6 +737,7 @@ object TraktAuthRepository : TrackingAuthProvider {
             ),
         )
         TraktCredentialSync.deleteRemote(cleared.slot) { owns(cleared, "invalidateRemote") && sessionIs(cleared.account) }
+        return true
     }
 
     private fun loadFromDisk(profileId: Int) {

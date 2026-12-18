@@ -6,6 +6,7 @@ import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.testing.drainTraktAuthLaunches
 import com.nuvio.app.core.identity.CredentialContext
 import com.nuvio.app.core.identity.DrainedOp
+import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.DrainedStage
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.TransitionKind
@@ -99,6 +100,10 @@ class WatchedRefusedHeadersTest {
     /** The library's header seam as found; restored after each test. */
     private val libraryHeaders = TraktLibraryRepository.authorizedHeadersSource
 
+    /** O1b 4.14: every D7 retry this class's pulls schedule (none may be scheduled for a refusal). */
+    private val retryWaits = java.util.concurrent.CopyOnWriteArrayList<kotlin.time.Duration>()
+    private val savedRetryWait = WatchedRepository.retryWait
+
     @BeforeTest
     fun enter() {
         // O1b isolation (addendum 3, C2), before the first profile select: no owner, WR or action job
@@ -121,6 +126,7 @@ class WatchedRefusedHeadersTest {
         drainTraktAuthLaunches()
         fake = FakeTraktHttps()
         WatchedRepository.clearLocalState()
+        WatchedRepository.retryWait = { retryWaits += it; kotlinx.coroutines.awaitCancellation() }
         seedExpiredSignIn(1)
         seedStoredTraktWatched(1)
         OwnerFixture.enter(slot = 1)
@@ -144,6 +150,7 @@ class WatchedRefusedHeadersTest {
         try {
             fake.releaseAll()
             WatchedRepository.clearLocalState()
+            WatchedRepository.retryWait = savedRetryWait
             OwnerFixture.exit(slot = 1)
             // A load or refresh this test's fan-out started must finish before the next test's fake exists.
             drainTraktAuthLaunches()
@@ -191,6 +198,10 @@ class WatchedRefusedHeadersTest {
         assertFalse(applied, "a refused lookup is a failed refresh")
         assertTrue(fake.requests.isEmpty(), "a refusal sends nothing: ${fake.requests.map { it.path + " from " + it.caller }}")
         assertEquals(emptySet(), runBlocking { TraktWatchedSyncAdapter.pullExtraWatchedKeys(1) }, "the adapter's keys were never touched")
+        // O1b 4.14: nothing here schedules a retry (these refusals come before a pull is issued; the
+        // cause rule itself is TraktWatchedUnavailableTest.onlyATransientCauseSetsUpARetry).
+        Thread.sleep(200)
+        assertTrue(retryWaits.isEmpty(), "a refused lookup schedules no retry: $retryWaits")
     }
 
     @Test
@@ -212,11 +223,15 @@ class WatchedRefusedHeadersTest {
      * so the header lookup returns null, exactly as in base. Base behaviour: the pull is an empty
      * success, the adapter's extra keys become empty, and the empty snapshot is merged over the stored
      * Trakt items and persisted. The fix must not change this.
+     *
+     * O1b D7 (H18): in barrier mode a failed refresh is `Unavailable(Transient)` and keeps the items
+     * (`TraktWatchedUnavailableTest`); this control now pins the base-mode half, which is unchanged.
      */
     @Test
     fun controlOpenWithAFailedRefreshStillPullsEmptyAndMergesIt() {
         fake.reply("/oauth/token", 500, "{}")
-        val (applied, active) = refreshTrakt()
+        IdentityGate.barrierMode = false
+        val (applied, active) = try { refreshTrakt() } finally { IdentityGate.barrierMode = true }
         assertTrue(active)
         assertTrue(applied, "an empty pull is still a successful pull")
         // Exactly one: the pull's own call (one call does not retry: a 500 returns false once). The

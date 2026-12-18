@@ -132,7 +132,9 @@ class WatchedPullObserverTest {
 
     private lateinit var savedProviderFor: (TrackingProviderId) -> TrackingWatchedProvider?
     private lateinit var savedAdapters: () -> List<TrackingWatchedProvider>
-    private lateinit var savedFailed: (Long) -> Unit
+    private lateinit var savedFailed: (Long, com.nuvio.app.features.trakt.TraktTokenUnavailableCause?) -> Unit
+    private val savedRetryWait = WatchedRepository.retryWait
+    private val savedRetryPull = WatchedRepository.retryPull
     private val failedPulls = CopyOnWriteArrayList<Long>()
     private val writes = AtomicInteger()
     private val ends = CopyOnWriteArrayList<PullJobEnd?>()
@@ -160,7 +162,7 @@ class WatchedPullObserverTest {
         savedSyncAdapter = WatchedRepository.syncAdapter
         WatchedRepository.watchedProviderFor = { fakes[it] }
         WatchedRepository.watchedAdapters = { emptyList() }
-        WatchedRepository.onWatchedPullFailed = { failedPulls += it }
+        WatchedRepository.onWatchedPullFailed = { s, _ -> failedPulls += s }
         WatchedRepository.ownedWatchedQueue.onOutput = { if (it is PersistOutput.Write) writes.incrementAndGet() }
     }
 
@@ -174,6 +176,8 @@ class WatchedPullObserverTest {
             WatchedRepository.watchedProviderFor = savedProviderFor
             WatchedRepository.watchedAdapters = savedAdapters
             WatchedRepository.onWatchedPullFailed = savedFailed
+            WatchedRepository.retryWait = savedRetryWait
+            WatchedRepository.retryPull = savedRetryPull
             WatchedRepository.syncAdapter = savedSyncAdapter
             savedAuth?.let { authState.value = it }
             WatchedRepository.clearLocalState()
@@ -398,6 +402,55 @@ class WatchedPullObserverTest {
             assertEquals(round + 1, tickets.size, "a failed pull schedules nothing at its end")
             assertTrue(owed(), "the load still owes its pull (D7's bounded retry is W6's)")
         }
+    }
+
+    /**
+     * O1b 4.14 (B-T8): a D7 retry is a ticket like any other. Its successful end reaches
+     * `OwedPullAfterJob`, so observer debt raised while it ran is pulled by one fresh owed job. The
+     * driver's own job at the return to `Open` fails here, so only the retry's end can issue the third.
+     */
+    @Test
+    fun aRetryThatEndsSuccessfulReachesOwedPullAfterJobSoDebtRaisedWhileItRanIsPulled() {
+        val retryGate = gate()
+        val retryTickets = CopyOnWriteArrayList<LoadTicket>()
+        val tickets = CopyOnWriteArrayList<LoadTicket>()
+        WatchedRepository.onWatchedPullFailed = savedFailed // the real D7 retry policy
+        WatchedRepository.retryWait = {}
+        WatchedRepository.retryPull = { s ->
+            val ticket = assertIs<SectionResult.Done<LoadTicket>>(
+                WatchStateOwner.section(Binding.Load(s), "test.retry", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, OwnedStoreId.Watched) },
+            ).value
+            retryTickets += ticket
+            retryGate.await()
+            markPulled(ticket)
+            PullJobEnd(ticket.stamp, OwedPullJobOutcome.Succeeded)
+        }
+        runner = { s ->
+            val ticket = assertIs<SectionResult.Done<LoadTicket>>(
+                WatchStateOwner.section(Binding.Load(s), "test.job", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, OwnedStoreId.Watched) },
+            ).value
+            tickets += ticket
+            when (tickets.size) {
+                1 -> WatchedRepository.onWatchedPullFailed(s, com.nuvio.app.features.trakt.TraktTokenUnavailableCause.Transient).let { PullJobEnd(ticket.stamp, OwedPullJobOutcome.Failed) }
+                2 -> PullJobEnd(ticket.stamp, OwedPullJobOutcome.Failed)
+                else -> { markPulled(ticket); PullJobEnd(ticket.stamp, OwedPullJobOutcome.Succeeded) }
+            }
+        }
+        enter()
+        eventually("the owed pull failed and its retry issued a ticket") { tickets.size == 1 && retryTickets.size == 1 }
+        // Debt raised after the retry's ticket: a phase refusal of an observer emission.
+        applying()
+        assertNull(WatchStateOwner.observerApply(retryTickets[0], "test.observer") { error("applied") })
+        reopen()
+        eventually("the driver's job at the return to Open ran and failed") { tickets.size == 2 }
+        Thread.sleep(300)
+        assertEquals(2, tickets.size)
+        assertTrue(owed())
+        retryGate.complete(Unit)
+        eventually("the retry's end issued one fresh owed pull") { tickets.size == 3 && !owed() }
+        Thread.sleep(300)
+        assertEquals(3, tickets.size, "exactly one more")
+        assertEquals(1, retryTickets.size, "no second retry")
     }
 
     @Test

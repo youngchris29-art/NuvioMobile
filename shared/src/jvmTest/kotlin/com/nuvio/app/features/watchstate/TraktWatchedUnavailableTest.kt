@@ -1,0 +1,305 @@
+package com.nuvio.app.features.watchstate
+
+import com.nuvio.app.core.identity.CredentialContext
+import com.nuvio.app.features.library.LibrarySourceMode
+import com.nuvio.app.features.tracking.TrackingProviderId
+import com.nuvio.app.features.tracking.WatchProgressSource
+import com.nuvio.app.features.trakt.TraktAuthRepository
+import com.nuvio.app.features.trakt.TraktAuthState
+import com.nuvio.app.features.trakt.TraktAuthStorage
+import com.nuvio.app.features.trakt.TraktLibraryRepository
+import com.nuvio.app.features.trakt.TraktSettingsRepository
+import com.nuvio.app.features.trakt.TraktTokenUnavailableCause
+import com.nuvio.app.features.watched.StoredProviderWatchedPayload
+import com.nuvio.app.features.watched.StoredWatchedPayload
+import com.nuvio.app.features.watched.WatchedItem
+import com.nuvio.app.features.watched.WatchedRepository
+import com.nuvio.app.features.watched.WatchedStorage
+import com.nuvio.app.features.watched.compactExtraWatchedKeys
+import com.nuvio.app.features.watched.compactProviderWatchedItems
+import com.nuvio.app.features.watched.expandExtraWatchedKeys
+import com.nuvio.app.features.watched.expandProviderWatchedItems
+import com.nuvio.app.features.watched.watchedItemKey
+import com.nuvio.app.testing.PersistedSignInKeys
+import com.nuvio.app.testing.drainTraktAuthLaunches
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * O1b D7 (H18, decision CD; B-T8, the real-seam half): a watched pull of the Trakt source in barrier
+ * mode, through the real `TraktAuthRepository` refresh against [FakeTraktHttps]. Only a confirmed
+ * sign-out (an HTTP 400 whose clear `establish` admitted) empties the stored Trakt items; every
+ * `Unavailable` fails the pull and leaves the persisted payload byte-equal, and a `Transient` one is
+ * retried at most twice in the load seq (60 s, then 5 min; the wait is the test's).
+ *
+ * Tokens are fakes and are compared for equality only; no failure message carries a token or the
+ * payload (decision BJ). The setup follows `WatchedRefusedHeadersTest`.
+ */
+class TraktWatchedUnavailableTest {
+    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+    private lateinit var fake: FakeTraktHttps
+    private val waits = CopyOnWriteArrayList<Duration>()
+    private val savedWait = WatchedRepository.retryWait
+    private val libraryHeaders = TraktLibraryRepository.authorizedHeadersSource
+
+    private val seededItem = WatchedItem(id = "tt0111161", type = "movie", name = "Seeded Movie", markedAtEpochMs = 1_700_000_000_000L)
+    private val seededEpisode = WatchedItem(
+        id = "tt0944947", type = "series", name = "Seeded Show", season = 1, episode = 2, markedAtEpochMs = 1_700_000_100_000L,
+    )
+    private val seededExtraKey = watchedItemKey(type = "movie", id = "tmdb:278")
+
+    private fun signIn(slot: Int, refresh: String, expired: Boolean, slug: String) = TraktAuthStorage.savePayload(
+        slot,
+        json.encodeToString(
+            TraktAuthState(
+                accessToken = "access-$refresh", refreshToken = refresh, tokenType = "bearer",
+                createdAt = if (expired) 1_000L else 4_000_000_000L, expiresIn = if (expired) 100 else 1_000_000_000,
+                username = "user-$slug", userSlug = slug,
+            ),
+        ),
+    )
+
+    private fun seedStoredTraktWatched(slot: Int) {
+        val provider = StoredProviderWatchedPayload(
+            itemGroups = compactProviderWatchedItems(listOf(seededItem, seededEpisode)),
+            extraWatchedKeyGroups = compactExtraWatchedKeys(setOf(seededExtraKey)),
+        )
+        WatchedStorage.savePayload(
+            slot,
+            json.encodeToString(StoredWatchedPayload(providerPayloads = mapOf(TrackingProviderId.TRAKT.storageId to provider))),
+        )
+    }
+
+    private fun storedTraktItems(slot: Int): Set<WatchedItem> {
+        val payload = json.decodeFromString<StoredWatchedPayload>(WatchedStorage.loadPayload(slot).orEmpty())
+        val provider = payload.providerPayloads[TrackingProviderId.TRAKT.storageId] ?: return emptySet()
+        return (provider.items + expandProviderWatchedItems(provider.itemGroups)).toSet()
+    }
+
+    private fun storedTraktExtraKeys(slot: Int): Set<String> {
+        val payload = json.decodeFromString<StoredWatchedPayload>(WatchedStorage.loadPayload(slot).orEmpty())
+        val provider = payload.providerPayloads[TrackingProviderId.TRAKT.storageId] ?: return emptySet()
+        return provider.extraWatchedKeys + expandExtraWatchedKeys(provider.extraWatchedKeyGroups)
+    }
+
+    private var before: String? = null
+
+    @BeforeTest
+    fun enter() {
+        PersistedSignInKeys.blank("TraktWatchedUnavailableTest")
+        // As WatchedRefusedHeadersTest: no process-wide observer may send its own Trakt request.
+        TraktLibraryRepository.authorizedHeadersSource = { null }
+        TraktSettingsRepository.applyFromRemoteSync(WatchProgressSource.NUVIO_SYNC, LibrarySourceMode.LOCAL, null)
+        drainTraktAuthLaunches()
+        fake = FakeTraktHttps()
+        WatchedRepository.clearLocalState()
+        // Default: a retry waits until the test's teardown cancels it (the wipe's scope cancel).
+        WatchedRepository.retryWait = { waits += it; awaitCancellation() }
+        signIn(1, refresh = "refresh-1", expired = true, slug = "slug-1")
+        seedStoredTraktWatched(1)
+        OwnerFixture.enter(slot = 1)
+        CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
+        assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
+        drainTraktAuthLaunches()
+        fake.requests.clear()
+        assertEquals(setOf(seededItem, seededEpisode), storedTraktItems(1))
+        assertEquals(setOf(seededExtraKey), storedTraktExtraKeys(1))
+        before = WatchedStorage.loadPayload(1)
+    }
+
+    @AfterTest
+    fun leave() {
+        TraktLibraryRepository.authorizedHeadersSource = libraryHeaders
+        try {
+            fake.releaseAll()
+            WatchedRepository.clearLocalState()
+            WatchedRepository.retryWait = savedWait
+            OwnerFixture.exit(slot = 1)
+            drainTraktAuthLaunches()
+            WatchedStorage.savePayload(1, "")
+        } finally {
+            try {
+                PersistedSignInKeys.blank("TraktWatchedUnavailableTest")
+            } finally {
+                fake.close()
+            }
+        }
+    }
+
+    private fun tokenPosts() = fake.requests.count { it.method == "POST" && it.path == "/oauth/token" }
+
+    private fun refreshTrakt(): Boolean = runBlocking {
+        withTimeout(60_000) { WatchedRepository.refreshForSource(profileId = 1, source = WatchProgressSource.TRAKT, forceSnapshot = true) }
+    }
+
+    private fun eventually(what: String, timeoutMs: Long = 20_000, condition: () -> Boolean) {
+        val until = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < until) Thread.sleep(10)
+        assertTrue(condition(), what)
+    }
+
+    /** Barrier-mode saves go through the watched queue: assert the file only once it is idle. */
+    private fun queueIdle() = eventually("the watched queue went idle") { WatchedRepository.ownedWatchedQueue.accountsWithWork().isEmpty() }
+
+    private fun assertKeptByteEqual() {
+        queueIdle()
+        assertTrue(WatchedStorage.loadPayload(1) == before, "the persisted watched payload changed")
+        assertEquals(setOf(seededItem, seededEpisode), storedTraktItems(1), "stored Trakt items")
+    }
+
+    /** A refresh whose answer is held until the slot's credentials were replaced by another sign-in. */
+    private fun refreshAcrossAReplacedSignIn(status: Int, body: String): Boolean {
+        val hold = fake.hold("/oauth/token", status, body)
+        val pull = CoroutineScope(Dispatchers.Default).async {
+            WatchedRepository.refreshForSource(profileId = 1, source = WatchProgressSource.TRAKT, forceSnapshot = true)
+        }
+        assertTrue(hold.awaitArrived(), "the refresh reached the server")
+        signIn(1, refresh = "refresh-new", expired = false, slug = "slug-new")
+        CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
+        assertEquals("slug-new", TraktAuthRepository.currentUserSlug())
+        hold.release()
+        return runBlocking { withTimeout(60_000) { pull.await() } }
+    }
+
+    @Test
+    fun aFailedRefreshFailsThePullKeepsTheItemsByteEqualAndRetriesAtMostTwice() {
+        fake.reply("/oauth/token", 500, "{}")
+        WatchedRepository.retryWait = { waits += it }
+        assertFalse(refreshTrakt(), "an unavailable token is a failed pull")
+        eventually("the pull and its two retries each sent one refresh") { tokenPosts() == 3 }
+        Thread.sleep(500)
+        assertEquals(3, tokenPosts(), "no third retry")
+        assertEquals(listOf(60.seconds, 5.minutes), waits.toList(), "60 s, then 5 min")
+        assertKeptByteEqual()
+    }
+
+    /**
+     * 4.14: only one retry waits at a time. A `Transient` failure while one waits schedules nothing and
+     * is not counted: the waiting retry's own failure still schedules the second, 5 min retry.
+     */
+    @Test
+    fun aTransientFailureWhileARetryWaitsSchedulesNothingAndIsNotCounted() {
+        fake.reply("/oauth/token", 500, "{}")
+        val first = CompletableDeferred<Unit>()
+        WatchedRepository.retryWait = { waits += it; if (waits.size == 1) first.await() }
+        assertFalse(refreshTrakt())
+        eventually("the first retry waits") { waits.size == 1 }
+        assertFalse(refreshTrakt(), "a second Transient failure while the retry waits")
+        Thread.sleep(300)
+        assertEquals(listOf(60.seconds), waits.toList(), "nothing scheduled while one waits")
+        assertEquals(2, tokenPosts())
+        first.complete(Unit)
+        eventually("the waiting retry ran, failed and scheduled the second") { waits.size == 2 && tokenPosts() == 4 }
+        Thread.sleep(500)
+        assertEquals(listOf(60.seconds, 5.minutes), waits.toList(), "the second failure was not counted")
+        assertEquals(4, tokenPosts(), "no third retry")
+        assertKeptByteEqual()
+    }
+
+    /**
+     * 4.14: only a `Transient` cause sets up a retry. A refused lookup (`TraktHeadersRefused`) and any
+     * other failed pull reach the policy with no cause (WR's catch maps only `TraktPullUnavailable`);
+     * `BlankToken`, `NoRefreshToken` and `NotOwned` carry theirs. None of those is retried. Driven at
+     * the policy seam: `WatchedRefusedHeadersTest`'s refusals are refused before a pull is issued.
+     */
+    @Test
+    fun onlyATransientCauseSetsUpARetry() {
+        val seq = checkNotNull(WatchStateOwner.loadedSeq())
+        WatchedRepository.onWatchedPullFailed(seq, null)
+        WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.BlankToken)
+        WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.NoRefreshToken)
+        WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.NotOwned)
+        Thread.sleep(200)
+        assertTrue(waits.isEmpty(), "a refused lookup, BlankToken, NoRefreshToken and NotOwned are not retried: $waits")
+        WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.Transient)
+        eventually("a Transient failure schedules one retry") { waits.size == 1 }
+        assertEquals(listOf(60.seconds), waits.toList())
+    }
+
+    /** 4.14: the count is per load seq; a new load starts it at zero. */
+    @Test
+    fun aNewLoadSeqStartsTheRetryCountAtZero() {
+        fake.reply("/oauth/token", 500, "{}")
+        WatchedRepository.retryWait = { waits += it }
+        assertFalse(refreshTrakt())
+        eventually("two retries in the first load") { waits.size == 2 && tokenPosts() == 3 }
+        val first = WatchStateOwner.loadedSeq()
+        OwnerFixture.loadInApply(1, transitionId = 2)
+        assertTrue(checkNotNull(WatchStateOwner.loadedSeq()) > checkNotNull(first), "a new load seq")
+        assertFalse(refreshTrakt())
+        eventually("two more in the new load") { waits.size == 4 }
+        Thread.sleep(500)
+        assertEquals(listOf(60.seconds, 5.minutes, 60.seconds, 5.minutes), waits.toList(), "the new seq started at zero, and is capped at two")
+    }
+
+    @Test
+    fun aParseFailureIsTransientAndKeepsTheItems() {
+        fake.reply("/oauth/token", 200, "not json")
+        assertFalse(refreshTrakt())
+        eventually("one retry scheduled") { waits.size == 1 }
+        assertEquals(listOf(60.seconds), waits.toList())
+        assertEquals(1, tokenPosts())
+        assertKeptByteEqual()
+    }
+
+    @Test
+    fun aBlankTokenFromAnAcceptedRefreshKeepsTheItemsAndIsNotRetried() {
+        fake.reply(
+            "/oauth/token", 200,
+            """{"access_token":"","refresh_token":"refresh-2","token_type":"bearer","expires_in":1000000000,"created_at":4000000000}""",
+        )
+        assertFalse(refreshTrakt())
+        Thread.sleep(300)
+        assertEquals(1, tokenPosts())
+        assertTrue(waits.isEmpty(), "BlankToken is not retried")
+        assertKeptByteEqual()
+    }
+
+    @Test
+    fun http400WhoseClearIsAdmittedEmptiesAsSignedOutInTheSameCall() {
+        fake.reply("/oauth/token", 400, "{}")
+        assertTrue(refreshTrakt(), "a confirmed sign-out is an empty successful pull")
+        assertEquals(1, tokenPosts())
+        assertNull(TraktAuthRepository.currentUserSlug(), "the sign-in was cleared")
+        eventually("the emptied snapshot reached the file") { storedTraktItems(1).isEmpty() }
+        assertEquals(emptySet(), storedTraktItems(1), "signed out: the stored Trakt items are emptied")
+        assertEquals(emptySet(), storedTraktExtraKeys(1))
+        assertTrue(waits.isEmpty())
+    }
+
+    @Test
+    fun http400WhoseClearEstablishRefusesIsNotOwnedAndKeepsTheItems() {
+        assertFalse(refreshAcrossAReplacedSignIn(400, "{}"), "a refused clear is not a sign-out")
+        assertEquals("slug-new", TraktAuthRepository.currentUserSlug(), "the new sign-in was not cleared")
+        assertKeptByteEqual()
+        assertTrue(waits.isEmpty(), "NotOwned is not retried")
+    }
+
+    @Test
+    fun credentialsReplacedDuringTheRefreshRefuseItsWriteAndKeepTheItems() {
+        val accepted = """{"access_token":"access-r","refresh_token":"refresh-r","token_type":"bearer","expires_in":1000000000,"created_at":4000000000}"""
+        assertFalse(refreshAcrossAReplacedSignIn(200, accepted), "the refresh's write is refused: not owned")
+        assertEquals("slug-new", TraktAuthRepository.currentUserSlug())
+        assertKeptByteEqual()
+        assertTrue(waits.isEmpty())
+    }
+}

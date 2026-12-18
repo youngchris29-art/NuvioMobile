@@ -824,16 +824,16 @@ object WatchStateOwner {
         return synchronized(owedPullLock) {
             val running = owedPullJobs[store]
             if (running != null && running.first == seq && running.second.isActive) return running.second
-            scope.launch { afterOwedJob(store, runner(seq)) }.also { owedPullJobs[store] = seq to it }
+            scope.launch { afterPullJob(store, runner(seq)) }.also { owedPullJobs[store] = seq to it }
         }
     }
 
     /**
-     * D4 (rev 4, round 3 #2): when an owed-pull job ends, `OwedPullAfterJob` on its outcome: one fresh
-     * ticket for debt the ended ticket could not cover, now when `Open`; at the next `Open` the driver
-     * finds it owed. A failure schedules nothing (its own retry policy, W6).
+     * D4 (rev 4, round 3 #2): when an owed-pull job or a D7 retry (4.14) ends, `OwedPullAfterJob` on its
+     * outcome: one fresh ticket for debt the ended ticket could not cover, now when `Open`; at the next
+     * `Open` the driver finds it owed. A failure schedules nothing (its own retry policy, W6).
      */
-    private suspend fun afterOwedJob(store: OwnedStoreId, end: PullJobEnd?) {
+    internal suspend fun afterPullJob(store: OwnedStoreId, end: PullJobEnd?) {
         val action = end?.let {
             IdentityLocks.withCommit {
                 val debt = OwedPullDebt((load as? LoadState.Loaded)?.seq, lastPulledSeq[store.ordinal], observerDebt?.takeIf { store == OwnedStoreId.Watched })

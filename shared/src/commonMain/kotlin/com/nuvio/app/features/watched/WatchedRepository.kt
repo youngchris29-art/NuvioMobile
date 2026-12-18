@@ -51,7 +51,10 @@ import com.nuvio.app.features.tracking.effectiveWatchProgressSource
 import com.nuvio.app.features.tracking.providerId
 import com.nuvio.app.features.watchprogress.ContinueWatchingNextUp
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
+import com.nuvio.app.features.trakt.TraktTokenClass
+import com.nuvio.app.features.trakt.TraktTokenUnavailableCause
 import com.nuvio.app.features.watching.sync.SupabaseWatchedSyncAdapter
+import com.nuvio.app.features.watching.sync.TraktPullUnavailable
 import com.nuvio.app.features.watching.sync.WatchedDeltaEvent
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -61,6 +64,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,6 +75,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlin.time.Duration
 
 enum class WatchedTrackerHistorySync {
     Mirror,
@@ -317,6 +322,7 @@ object WatchedRepository {
             }
         }
         previousAccountJob.cancel()
+        synchronized(retryLock) { retries = Triple(-1L, 0, false) }
         stopExtraKeysObserver()
         // O1b D3: in barrier mode the memory is the owner's to clear (its clear step, run by the
         // progress store's wipe before this one); only the old account's scope is cancelled here, so a
@@ -637,24 +643,61 @@ object WatchedRepository {
             if (expected != null && activeSource != expected) return@section null
             WatchedPull(WatchStateOwner.ticketLocked(txn, OwnedStoreId.Watched), activeSource, deltaCursorEventId, deltaInitialized)
         } as? SectionResult.Done)?.value ?: return null
+        var unavailable: TraktTokenUnavailableCause? = null
         val applied = try {
             fetchAndApply(pull, forceSnapshot)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
+            // D7 (H18): an unavailable Trakt token fails the pull; nothing is merged, published or persisted.
+            unavailable = (error as? TraktPullUnavailable)?.reason
             log.e(error) { "Failed to refresh watched items from ${pull.source}" }
             null
         }
         val outcome = when (applied) {
             is TicketApply.Applied -> OwedPullJobOutcome.Succeeded
             is TicketApply.Dropped -> OwedPullJobOutcome.Obsolete(applied.reason)
-            null -> OwedPullJobOutcome.Failed.also { onWatchedPullFailed(seq) }
+            null -> OwedPullJobOutcome.Failed.also { onWatchedPullFailed(seq, unavailable) }
         }
         return PullJobEnd(pull.ticket.stamp, outcome)
     }
 
-    /** D7 seam (W6): a failed watched pull of a load seq. Its bounded retries go through tickets; nothing is scheduled at job end. */
-    internal var onWatchedPullFailed: (Long) -> Unit = { seq -> log.i { "[WatchState] watched pull failed seq=$seq" } }
+    /** D7 seam: a failed watched pull of a load seq, with its Trakt token cause; nothing is scheduled at job end. */
+    internal var onWatchedPullFailed: (Long, TraktTokenUnavailableCause?) -> Unit = { seq, cause -> retryFailedPull(seq, cause) }
+
+    /** D7: the wait before a retry (tests replace it). */
+    internal var retryWait: suspend (Duration) -> Unit = { delay(it) }
+
+    /** D7: a retry's pull of a load seq (tests replace it); its end goes to `OwedPullAfterJob` (4.14). */
+    internal var retryPull: suspend (Long) -> PullJobEnd? = { seq -> refreshWatchedFor(seq, forceSnapshot = true, expected = WatchProgressSource.TRAKT) }
+    private val retryLock = SynchronizedObject()
+
+    /** D7: (load seq, retries scheduled for it, one waiting). Reset by the wipe. */
+    private var retries = Triple(-1L, 0, false)
+
+    /**
+     * D7: at most two retries per load seq for a `Transient` failure, 60 s then 5 min, each from the
+     * failure before it, one waiting at a time. Each runs through a ticket of [seq], so a switch makes
+     * it moot and none runs outside `Open`; the wipe's scope cancel stops a waiting one. A retry is a
+     * ticket like any other: its successful or obsolete end reaches `OwedPullAfterJob` (4.14), which
+     * covers observer debt raised while it ran; a failed one ends through the counter above.
+     */
+    private fun retryFailedPull(seq: Long, cause: TraktTokenUnavailableCause?) {
+        log.i { "[WatchState] watched pull failed seq=$seq cause=${cause ?: "other"}" }
+        val wait = synchronized(retryLock) {
+            val (_, used, waiting) = retries.takeIf { it.first == seq } ?: Triple(seq, 0, false)
+            val next = cause?.takeIf { !waiting }?.let { TraktTokenClass.retryDelay(it, used) } ?: return
+            retries = Triple(seq, used + 1, true)
+            next
+        }
+        log.i { "[WatchState] watched pull retry seq=$seq in=$wait" }
+        accountScopeSnapshot().launch {
+            retryWait(wait)
+            synchronized(retryLock) { if (retries.first == seq) retries = retries.copy(third = false) }
+            if (WatchStateOwner.loadedSeq() != seq || !WatchStateOwner.isPullOwed(OwnedStoreId.Watched)) return@launch
+            WatchStateOwner.afterPullJob(OwnedStoreId.Watched, retryPull(seq))
+        }
+    }
 
     /** D4: the fetches of [pull], in the tip's order, then one apply; null is a failed pull. */
     private suspend fun fetchAndApply(pull: WatchedPull, forceSnapshot: Boolean): TicketApply<Unit>? {

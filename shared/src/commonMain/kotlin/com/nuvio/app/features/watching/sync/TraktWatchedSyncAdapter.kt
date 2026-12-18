@@ -6,7 +6,10 @@ import com.nuvio.app.features.addons.httpRequestRaw
 import com.nuvio.app.features.tmdb.TmdbService
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingWatchedProvider
+import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.features.trakt.TraktAuthRepository
+import com.nuvio.app.features.trakt.TraktTokenClass
+import com.nuvio.app.features.trakt.TraktTokenUnavailableCause
 import com.nuvio.app.features.trakt.TraktEpisodeMappingService
 import com.nuvio.app.features.trakt.TraktPlatformClock
 import com.nuvio.app.features.trakt.TraktWatchedHttpEngine
@@ -40,6 +43,8 @@ private val platformTraktWatchedHttpEngine = TraktWatchedHttpEngine { url, heade
     )
 }
 
+/** O1b D7 (H18): a watched pull whose Trakt token is unavailable; WR's catch fails the pull and keeps the items. */
+internal class TraktPullUnavailable(val reason: TraktTokenUnavailableCause) : IllegalStateException("Trakt token unavailable: $reason")
 
 object TraktWatchedSyncAdapter : TrackingWatchedProvider {
     override val providerId: TrackingProviderId = TrackingProviderId.TRAKT
@@ -59,7 +64,10 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
         pageSize: Int,
     ): List<WatchedItem> {
         // Spec 2.6.2 (O1a r5): a refusal throws to the caller's catch, keeping the stored items and keys.
-        val headers = TraktAuthRepository.authorizedHeadersChecked() ?: run {
+        val (tokenClass, found) = TraktAuthRepository.classifiedHeaders()
+        // O1b D7 (H18): in barrier mode only a sign-out reads as an empty pull; Unavailable fails it.
+        if (IdentityGate.barrierMode && tokenClass is TraktTokenClass.Unavailable) throw TraktPullUnavailable(tokenClass.cause)
+        val headers = found ?: run {
             setExtraWatchedKeys(profileId, emptySet())
             return emptyList()
         }
