@@ -1091,12 +1091,13 @@ object WatchedRepository {
         source.providerId?.let(loadedProviders::contains) ?: nuvioHasLoaded
 
     // ---- O1b D5: the action entry points with the frame's ref (barrier mode: one section bound to it;
-    // without a ref the unbound overloads below are leaves of a caller's section, or refused and logged).
-    fun toggleWatched(item: WatchedItem, ref: ProfileRef) { inActionSection("watched.toggle", ref) { toggleWatched(item) } }
-    fun markWatched(item: WatchedItem, ref: ProfileRef) = markWatched(listOf(item), ref)
-    fun markWatched(items: Collection<WatchedItem>, ref: ProfileRef) { inActionSection("watched.mark", ref) { markWatched(items) } }
-    fun unmarkWatched(item: WatchedItem, ref: ProfileRef) = unmarkWatched(listOf(item), ref)
-    fun unmarkWatched(items: Collection<WatchedItem>, ref: ProfileRef) { inActionSection("watched.unmark", ref) { unmarkWatched(items) } }
+    // without a ref the unbound overloads below are leaves of a caller's section, or refused and logged;
+    // a nil ref here, the frame's actionRef when it names no profile of its own, is refused and logged).
+    fun toggleWatched(item: WatchedItem, ref: ProfileRef?) { inActionSection("watched.toggle", ref) { toggleWatched(item) } }
+    fun markWatched(item: WatchedItem, ref: ProfileRef?) = markWatched(listOf(item), ref)
+    fun markWatched(items: Collection<WatchedItem>, ref: ProfileRef?) { inActionSection("watched.mark", ref) { markWatched(items) } }
+    fun unmarkWatched(item: WatchedItem, ref: ProfileRef?) = unmarkWatched(listOf(item), ref)
+    fun unmarkWatched(items: Collection<WatchedItem>, ref: ProfileRef?) { inActionSection("watched.unmark", ref) { unmarkWatched(items) } }
 
     fun toggleWatched(item: WatchedItem) {
         ensureLoaded()

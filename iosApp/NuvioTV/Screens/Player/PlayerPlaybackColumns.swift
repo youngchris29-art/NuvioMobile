@@ -125,8 +125,8 @@ struct PlayerEpisodesColumn: View {
         for episode in sortedEpisodes {
             guard let s = episode.season?.value, let e = episode.episode?.value else { continue }
             let season = KotlinInt(int: Int32(s)), number = KotlinInt(int: Int32(e))
-            let marked = WatchedRepository.shared.isWatched(
-                id: engine.parentMetaId, type: engine.contentType, season: season, episode: number)
+            let marked = ProfileFrameModel.shared.frame?.isWatched(
+                id: engine.parentMetaId, type: engine.contentType, season: season, episode: number) ?? false
             let completed = WatchProgressRepository.shared.progressForVideo(
                 videoId: "\(engine.parentMetaId):\(s):\(e)", parentMetaId: engine.parentMetaId,
                 seasonNumber: season, episodeNumber: number)?.isEffectivelyCompleted == true

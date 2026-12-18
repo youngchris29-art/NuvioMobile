@@ -273,9 +273,6 @@ final class HomeViewModel: ObservableObject, SessionOwned {
     private var posterPatternWatcher: FlowWatcher?
     private var posterScreensWatcher: FlowWatcher?
     private var traktSettingsWatcher: FlowWatcher?
-    /// Up Next: finished episodes and next-up dismissals change which next episodes belong in the
-    /// row without touching an in-progress entry.
-    private var watchedWatcher: FlowWatcher?
     private var cwPreferencesWatcher: FlowWatcher?
     /// Up Next: the provider-aware in-progress row and the resolved next-up entries, merged into
     /// `continueWatching` by `publishContinueWatching()`.
@@ -959,12 +956,8 @@ final class HomeViewModel: ObservableObject, SessionOwned {
             self.refreshContinueWatching()
         }
 
-        // Up Next: an episode marked watched (history) or a next-up dismissed / a next-up
-        // preference changed (profile-synced, so also from the phone) re-resolves the next-up cards.
-        watchedWatcher = FlowWatcherKt.watch(WatchedRepository.shared.uiState) { [weak self] _ in
-            guard let self, self.pipelineGeneration == gen else { return }
-            self.scheduleNextUpRefresh()
-        }
+        // Up Next: an episode marked watched rides the frame (the view's seq): `refreshContinueWatching(from:)`
+        // schedules the refresh. A next-up preference change (profile-synced) re-resolves the cards here.
         cwPreferencesWatcher = FlowWatcherKt.watch(ContinueWatchingPreferencesRepository.shared.uiState) { [weak self] _ in
             guard let self, self.pipelineGeneration == gen else { return }
             // A dismissal (Remove on an Up Next card, here or synced from the phone) drops its card
@@ -1248,7 +1241,6 @@ final class HomeViewModel: ObservableObject, SessionOwned {
         posterPatternWatcher?.cancel()
         posterScreensWatcher?.cancel()
         traktSettingsWatcher?.cancel()
-        watchedWatcher?.cancel()
         cwPreferencesWatcher?.cancel()
         nextUpScheduler.reset()
         collectionsWatcher?.cancel()
@@ -1263,7 +1255,6 @@ final class HomeViewModel: ObservableObject, SessionOwned {
         posterPatternWatcher = nil
         posterScreensWatcher = nil
         traktSettingsWatcher = nil
-        watchedWatcher = nil
         cwPreferencesWatcher = nil
         lastTraktContinueWatchingDaysCap = nil
         collectionsWatcher = nil

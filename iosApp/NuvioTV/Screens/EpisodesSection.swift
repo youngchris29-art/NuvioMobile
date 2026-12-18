@@ -721,12 +721,12 @@ private struct EpisodeHoldMenuItems: View {
                 switch action {
                 case .episode:
                     WatchingActions.shared.toggleEpisodeWatched(
-                        meta: meta, episode: episode, isCurrentlyWatched: action.labelState)
+                        meta: meta, episode: episode, isCurrentlyWatched: action.labelState, ref: ProfileFrameModel.shared.frame?.actionRef)
                 case .previousEpisodes:
                     // `episodes` is a Kotlin `Collection<MetaVideo>` (bridged as `Any`): pass the
                     // `[MetaVideo]` array the shared extension returned, as is.
                     WatchingActions.shared.togglePreviousEpisodesWatched(
-                        meta: meta, episodes: previous, areCurrentlyWatched: action.labelState)
+                        meta: meta, episodes: previous, areCurrentlyWatched: action.labelState, ref: ProfileFrameModel.shared.frame?.actionRef)
                 case .season:
                     break // never in an episode menu (`episodeActions`)
                 }
@@ -765,7 +765,7 @@ private struct SeasonHoldMenuItems: View {
                 id: \.self) { action in
             Button {
                 WatchingActions.shared.toggleSeasonWatched(
-                    meta: meta, episodes: released, areCurrentlyWatched: action.labelState)
+                    meta: meta, episodes: released, areCurrentlyWatched: action.labelState, ref: ProfileFrameModel.shared.frame?.actionRef)
             } label: {
                 Label(action.title, systemImage: action.systemImage)
             }

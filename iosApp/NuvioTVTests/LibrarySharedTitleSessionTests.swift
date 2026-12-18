@@ -47,6 +47,39 @@ final class LibrarySharedTitleSessionTests: XCTestCase {
         return try XCTUnwrap(frames.frame)
     }
 
+    /// A's frame whose view carries [watched] (the owner's view keeps that object across progress-only publishes).
+    private func frame(seq: Int64, rows: [WatchProgressEntry], watched: WatchedUiState) throws -> CurrentProfileFrame {
+        frames.receive(state: ProfileState(profiles: [Self.a, Self.b], activeProfile: Self.a, isLoaded: true,
+                                           hasEverSelectedProfile: true, rememberLastProfileEnabled: false,
+                                           listToken: Self.token, activeRowRevision: 0))
+        let progress = WatchProgressUiState(source: .nuvioSync, entries: rows, hiddenContentIds: [], hasLoadedRemoteProgress: true)
+        let ref = ProfileRef(account: Self.account, slot: 1, incarnation: IncarnationServer(id: Self.a.id))
+        frames.receive(view: WatchView(ref: ref, seq: seq, progress: progress, baseMode: false, watched: watched))
+        return try XCTUnwrap(frames.frame)
+    }
+
+    /// W7b: Library's per-title watched cache survives a progress-only frame (the same watched object,
+    /// as a playback save publishes) and drops on a new watched part, with no set bridged to compare.
+    /// The fixture reads canned watch states and never fills the cache, so the test seeds it.
+    func testAProgressOnlyFrameKeepsTheWatchedCacheAndAWatchedChangeDropsIt() throws {
+        let model = LibraryViewModel(fixture: .local, pickStore: .discard, frameSource: frames)
+        model.start()
+        let session = SessionFixtures.session(1, profile: "A")
+        session.start()
+        let marks = WatchedUiState(items: [], watchedKeys: [], isLoaded: true, hasLoadedRemoteItems: true, fullyWatchedSeriesKeys: [])
+        model.applyProgressFrame(try frame(seq: 1, rows: [], watched: marks))
+        model.watchedByEntryID = ["seeded": true]
+
+        model.applyProgressFrame(try frame(seq: 1, rows: [Self.entry(positionMs: 360_000)], watched: marks))
+        XCTAssertEqual(model.watchedByEntryID, ["seeded": true], "a progress-only frame (the same watched object) keeps the cache")
+
+        // Equal contents, a new object: what the owner publishes when the watched part changes.
+        let changed = WatchedUiState(items: [], watchedKeys: [], isLoaded: true, hasLoadedRemoteItems: true, fullyWatchedSeriesKeys: [])
+        model.applyProgressFrame(try frame(seq: 1, rows: [Self.entry(positionMs: 360_000)], watched: changed))
+        XCTAssertTrue(model.watchedByEntryID.isEmpty, "a new watched part drops the cache")
+        session.end()
+    }
+
     private func progress(_ model: LibraryViewModel) throws -> Double? {
         try XCTUnwrap(model.entries.first { $0.item.id == Self.titleId }).state.progress
     }

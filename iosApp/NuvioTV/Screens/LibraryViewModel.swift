@@ -142,7 +142,8 @@ final class LibraryViewModel: ObservableObject {
     /// Watched flag per entry id. `WatchedRepository.isWatched` runs the tracker registry's
     /// `ensureLoaded` on every call, so it is asked once per title and again only after the watched
     /// flows emit, not on every library, progress or filter change.
-    private var watchedByEntryID: [String: Bool] = [:]
+    var watchedByEntryID: [String: Bool] = [:]
+    private var watchedSeen: WatchedUiState?
     private var watchers: [FlowWatcher] = []
     /// Progress rows and the displayed profile, paired (ownership 2.15).
     private var profileContext: CurrentProfileContext?
@@ -200,17 +201,6 @@ final class LibraryViewModel: ObservableObject {
             self.rememberedType = state.selectedType
             self.rememberedSource = state.selectionSourceMode
             if !unchanged { self.scheduleRepublish() }
-        })
-        // Watched marks are read per title in `republish` through the repository's own
-        // `isWatched` / `isFullyWatchedSeries` (the hold menu's test) and cached; these two only
-        // drop the cache and trigger.
-        watchers.append(FlowWatcherKt.watch(WatchedRepository.shared.uiState) { [weak self] _ in
-            self?.watchedByEntryID.removeAll()
-            self?.scheduleRepublish()
-        })
-        watchers.append(FlowWatcherKt.watch(WatchedRepository.shared.fullyWatchedSeriesKeys) { [weak self] _ in
-            self?.watchedByEntryID.removeAll()
-            self?.scheduleRepublish()
         })
         let progressContext = CurrentProfileContext(source: frameSource) { [weak self] frame in
             self?.applyProgressFrame(frame)
@@ -465,6 +455,9 @@ final class LibraryViewModel: ObservableObject {
     /// beside the new header; the same profile's re-emissions keep the coalesced republish.
     func applyProgressFrame(_ frame: CurrentProfileFrame) {
         progressByContentId = Self.newestProgress(frame.progress)
+        // Watched marks are read per title in `republish` from the frame and cached. A progress-only publish keeps
+        // the view's watched part (the same object), so the cache drops only on a new one, with no set bridged.
+        if frame.watched !== watchedSeen { watchedSeen = frame.watched; watchedByEntryID.removeAll() }
         guard frame.identity != progressIdentity else { return scheduleRepublish() }
         progressIdentity = frame.identity
         republish()
@@ -667,8 +660,8 @@ final class LibraryViewModel: ObservableObject {
     private func isWatched(_ item: LibraryItem, entryID: String) -> Bool {
         if let cached = watchedByEntryID[entryID] { return cached }
         let isSeries = TitleHoldMenuPolicy.isSeries(type: item.type)
-        let marked = WatchedRepository.shared.isWatched(id: item.id, type: item.type, season: nil, episode: nil)
-        let fully = isSeries ? WatchedRepository.shared.isFullyWatchedSeries(id: item.id, type: item.type) : false
+        let marked = frameSource.frame?.isWatched(id: item.id, type: item.type, season: nil, episode: nil) ?? false
+        let fully = isSeries ? frameSource.frame?.isFullyWatchedSeries(id: item.id, type: item.type) ?? false : false
         let watched = TitleHoldMenuPolicy.effectiveWatched(titleMarked: marked, fullyWatchedSeries: fully, isSeries: isSeries)
         watchedByEntryID[entryID] = watched
         return watched

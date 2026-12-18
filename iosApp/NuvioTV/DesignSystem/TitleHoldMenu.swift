@@ -379,9 +379,9 @@ private struct TitleHoldMenuItems: View {
 
     private static func liveWatched(_ preview: MetaPreview, isSeries: Bool) -> Bool {
         TitleHoldMenuPolicy.effectiveWatched(
-            titleMarked: WatchedRepository.shared.isWatched(id: preview.id, type: preview.type, season: nil, episode: nil),
+            titleMarked: ProfileFrameModel.shared.frame?.isWatched(id: preview.id, type: preview.type, season: nil, episode: nil) ?? false,
             fullyWatchedSeries: isSeries
-                ? WatchedRepository.shared.isFullyWatchedSeries(id: preview.id, type: preview.type)
+                ? ProfileFrameModel.shared.frame?.isFullyWatchedSeries(id: preview.id, type: preview.type) ?? false
                 : false,
             isSeries: isSeries
         )
@@ -415,15 +415,15 @@ private struct TitleHoldMenuItems: View {
                 print("[HoldMenu] watched action skipped for \(preview.type):\(preview.id): label offered \(TitleHoldMenuPolicy.watchedAction(isWatched: labelIsWatched)), watched is now \(liveIsWatched)")
                 return
             }
-            WatchingActions.shared.togglePosterWatchedAsync(preview: preview)
+            WatchingActions.shared.togglePosterWatchedAsync(preview: preview, ref: ProfileFrameModel.shared.frame?.actionRef)
             return
         }
         // Movies have explicit entry points, so no live read is needed. The repo stamps
         // `markedAtEpochMs` itself, so 0 (same as Detail's toggleWatched).
         let item = preview.toWatchedItem(markedAtEpochMs: 0)
         switch TitleHoldMenuPolicy.watchedAction(isWatched: labelIsWatched) {
-        case .mark: WatchedRepository.shared.markWatched(item: item)
-        case .unmark: WatchedRepository.shared.unmarkWatched(item: item)
+        case .mark: WatchedRepository.shared.markWatched(item: item, ref: ProfileFrameModel.shared.frame?.actionRef)
+        case .unmark: WatchedRepository.shared.unmarkWatched(item: item, ref: ProfileFrameModel.shared.frame?.actionRef)
         }
     }
 }

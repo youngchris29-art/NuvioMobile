@@ -101,7 +101,6 @@ final class DetailViewModel: ObservableObject {
     private let ownerToken = UUID()
 
     private var detailWatcher: FlowWatcher?
-    private var watchedWatcher: FlowWatcher?
     private var libraryWatcher: FlowWatcher?
     private var progressWatcher: CurrentProfileContext?
     private var cwPrefsWatcher: FlowWatcher?
@@ -121,6 +120,7 @@ final class DetailViewModel: ObservableObject {
     private var latestProgressEntries: [WatchProgressEntry] = []
     private var latestWatchedItems: [WatchedItem] = []
     private var latestWatchedKeys: Set<String> = []
+    private var latestWatched: WatchedUiState?
     private var latestCwPrefs: ContinueWatchingPreferencesUiState?
     private var latestShuffleProfile: EpisodeShuffleProfile?
     /// The shuffle pick the user just started playing, and when (epoch ms). Once watch progress
@@ -230,14 +230,6 @@ final class DetailViewModel: ObservableObject {
         WatchProgressRepository.shared.ensureLoaded()
         // Hydrate Trakt-sourced per-episode completion for this title (no-op/cached otherwise).
         WatchProgressRepository.shared.refreshEpisodeProgress(contentId: id, forceRefresh: false)
-        watchedWatcher = FlowWatcherKt.watch(WatchedRepository.shared.uiState) { [weak self] emitted in
-            guard let self else { return }
-            if let state = emitted as? WatchedUiState {
-                self.latestWatchedItems = state.items
-                self.latestWatchedKeys = state.watchedKeys
-            }
-            self.refreshFlags()
-        }
         libraryWatcher = FlowWatcherKt.watch(LibraryRepository.shared.uiState) { [weak self] _ in
             guard let self else { return }
             self.refreshFlags(episodes: false)
@@ -245,6 +237,12 @@ final class DetailViewModel: ObservableObject {
         let progressContext = CurrentProfileContext { [weak self] frame in
             guard let self else { return }
             self.latestProgressEntries = frame.entries
+            // A progress-only publish keeps the watched part (the same object): bridge its sets only when it is new.
+            if frame.watched !== self.latestWatched {
+                self.latestWatched = frame.watched
+                self.latestWatchedItems = frame.watched.items
+                self.latestWatchedKeys = frame.watched.watchedKeys
+            }
             self.refreshFlags()
         }
         progressContext.start()
@@ -294,7 +292,6 @@ final class DetailViewModel: ObservableObject {
 
     func stop() {
         detailWatcher?.cancel(); detailWatcher = nil
-        watchedWatcher?.cancel(); watchedWatcher = nil
         libraryWatcher?.cancel(); libraryWatcher = nil
         progressWatcher?.stop(); progressWatcher = nil
         cwPrefsWatcher?.cancel(); cwPrefsWatcher = nil
@@ -571,7 +568,7 @@ final class DetailViewModel: ObservableObject {
     /// (a Kotlin extension → Swift instance method; matches mobile's Detail screen). The repo stamps
     /// `markedAtEpochMs` itself, so we pass 0.
     func toggleWatched() {
-        WatchedRepository.shared.toggleWatched(item: preview.toWatchedItem(markedAtEpochMs: 0))
+        WatchedRepository.shared.toggleWatched(item: preview.toWatchedItem(markedAtEpochMs: 0), ref: ProfileFrameModel.shared.frame?.actionRef)
     }
 
     /// Toggle library membership. Prefers the enriched `meta`, falling back to the preview card;
@@ -599,7 +596,7 @@ final class DetailViewModel: ObservableObject {
     /// 1,000+ on a long series) for emissions that cannot change it: library, add-ons,
     /// continue-watching prefs, shuffle settings. Only the detail, watched and progress flows can.
     private func refreshFlags(episodes: Bool = true) {
-        assign(\.isWatched, WatchedRepository.shared.isWatched(id: id, type: type, season: nil, episode: nil))
+        assign(\.isWatched, ProfileFrameModel.shared.frame?.isWatched(id: id, type: type, season: nil, episode: nil) ?? false)
         // Issue #17: also match the IMDb/TMDB id, so a title Trakt saved under its `tt` id still
         // reads "In Library" on a page opened by an add-on id (and the reverse).
         let libraryIds = LibraryModelsKt.libraryItemForDetail(meta: meta, preview: preview, savedAtEpochMs: 0)
@@ -864,7 +861,7 @@ final class DetailViewModel: ObservableObject {
             guard let key = TitleHoldMenuPolicy.episodeKey(season: s, episode: e) else { continue }
             let season = s.map { KotlinInt(int: Int32($0)) }
             let number = e.map { KotlinInt(int: Int32($0)) }
-            let marked = WatchedRepository.shared.isWatched(id: id, type: type, season: season, episode: number)
+            let marked = ProfileFrameModel.shared.frame?.isWatched(id: id, type: type, season: season, episode: number) ?? false
             // The shared `buildPlaybackVideoId` rule: "id:s:e" with both numbers, else the video's
             // own id (else the title's).
             let videoId: String
@@ -886,7 +883,6 @@ final class DetailViewModel: ObservableObject {
 
     deinit {
         detailWatcher?.cancel()
-        watchedWatcher?.cancel()
         libraryWatcher?.cancel()
         progressWatcher?.stop()
         cwPrefsWatcher?.cancel()

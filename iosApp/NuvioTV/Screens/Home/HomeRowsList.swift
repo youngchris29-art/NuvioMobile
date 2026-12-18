@@ -70,7 +70,8 @@ enum ContinueWatchingMark {
         // and reconciles series watched state for an episode, as a finished playback does.
         WatchingActions.shared.markProgressEntryWatched(
             entry: entry,
-            nowEpochMs: Int64(Date().timeIntervalSince1970 * 1000)
+            nowEpochMs: Int64(Date().timeIntervalSince1970 * 1000),
+            ref: frame?.actionRef
         )
     }
 }

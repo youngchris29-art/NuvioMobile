@@ -223,6 +223,21 @@ final class CurrentProfileContextTests: XCTestCase {
         XCTAssertNil(CurrentProfileFrame(state: aState, view: Self.view(of: nil, seq: 3, staleRowsTag: "A")).ref)
     }
 
+    /// O1b D5, the nil-ref rule: `actionRef` is the view's ref only when the view's rows are the frame's
+    /// own profile's. A view of another profile (the list ahead of the owner) and a view under no ref
+    /// both give nil, which every action passes as is and Kotlin refuses (`WatchedNilRefActionTest`).
+    func testActionRefIsNilUnlessTheViewIsTheFramesOwnProfile() throws {
+        let aState = Self.state(active: Self.a, rows: [Self.a, Self.b])
+        let own = CurrentProfileFrame(state: aState, view: Self.view(of: Self.a, seq: 1))
+        XCTAssertEqual(own.actionRef, own.ref, "the frame's own profile: the view's ref")
+        XCTAssertNotNil(own.actionRef)
+        let foreign = CurrentProfileFrame(state: aState, view: Self.view(of: Self.b, seq: 2))
+        XCTAssertNotNil(foreign.ref, "the view names B")
+        XCTAssertNil(foreign.actionRef, "B's ref under A's header is never an action's")
+        XCTAssertNil(CurrentProfileFrame(state: aState, view: Self.view(of: nil, seq: 3, staleRowsTag: "A")).actionRef,
+                     "no ref: nil")
+    }
+
     func testMatchingFrameReadsItsRowsThroughProgressForVideo() throws {
         var pairing = CurrentProfilePairing()
         _ = pairing.receive(state: Self.state(active: Self.a, rows: [Self.a]))
@@ -415,5 +430,77 @@ final class WatchProgressReadLintTests: XCTestCase {
         }
         XCTAssertGreaterThan(scanned, 50, "the lint found the sources")
         XCTAssertEqual(offenders, [], "progress rows read outside CurrentProfileContext")
+    }
+}
+
+/// O1b D8 source lint: a screen reads watched marks only from the profile frame and acts only through
+/// the ref overloads (no-ref forms are not usable from NuvioTV).
+final class WatchedReadLintTests: XCTestCase {
+    private static let ensureLoadedReason = "barrier mode: loads the tracking registry and settings the owner's stage reads for the watched source (WR:294-296); removal needs a tvOS fan-out test across a sign-out and sign-in"
+    /// File -> the banned forms it may keep (exactly once), each with a reason; `CurrentProfileContext.swift` is skipped whole.
+    private static let allowlist: [String: [String: String]] = [
+        "WatchedBadgeIndex.swift": ["WatchedRepository.shared.ensureLoaded": ensureLoadedReason],
+        "DetailViewModel.swift": ["WatchedRepository.shared.ensureLoaded": ensureLoadedReason],
+        "LibraryViewModel.swift": ["WatchedRepository.shared.ensureLoaded": ensureLoadedReason],
+        "PlayerPlaybackColumns.swift": ["WatchedRepository.shared.ensureLoaded": ensureLoadedReason],
+    ]
+    private static let banned = [
+        "WatchedRepository.shared.uiState", "WatchedRepository.shared.fullyWatchedSeriesKeys",
+        "WatchedRepository.shared.isWatched", "WatchedRepository.shared.isFullyWatchedSeries",
+        "WatchedRepository.shared.ensureLoaded",
+    ]
+    private static let actionPrefixes = [
+        "WatchedRepository.shared.toggleWatched(", "WatchedRepository.shared.markWatched(", "WatchedRepository.shared.unmarkWatched(",
+        "WatchingActions.shared.",
+    ]
+
+    /// The text of the call starting at `open` (the index after its "("), up to the matching ")".
+    private static func arguments(of source: String, from open: String.Index) -> String {
+        var depth = 1
+        var index = open
+        while index < source.endIndex, depth > 0 {
+            if source[index] == "(" { depth += 1 } else if source[index] == ")" { depth -= 1 }
+            index = source.index(after: index)
+        }
+        return String(source[open..<index])
+    }
+
+    func testNoScreenReadsOrWritesWatchedOutsideTheFrame() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("NuvioTV")
+        let walker = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+        var scanned = 0
+        var offenders: [String] = []
+        for case let file as URL in walker where file.pathExtension == "swift" {
+            scanned += 1
+            let name = file.lastPathComponent
+            if name == "CurrentProfileContext.swift" { continue }
+            let allowed = Self.allowlist[name] ?? [:]
+            let source = try String(contentsOf: file, encoding: .utf8)
+            for pattern in Self.banned where allowed[pattern] == nil && source.contains(pattern) {
+                offenders.append("\(name): \(pattern)")
+            }
+            for pattern in Self.banned where allowed[pattern] != nil {
+                let count = source.components(separatedBy: pattern).count - 1
+                if count != 1 { offenders.append("\(name): \(pattern) allowlisted once, found \(count)") }
+            }
+            for prefix in Self.actionPrefixes {
+                var from = source.startIndex
+                while let hit = source.range(of: prefix, range: from..<source.endIndex) {
+                    from = hit.upperBound
+                    var open = hit.upperBound
+                    if !prefix.hasSuffix("(") {
+                        guard let paren = source[open...].firstIndex(of: "("),
+                              !source[open..<paren].contains(where: { !$0.isLetter && !$0.isNumber }) else { continue }
+                        open = source.index(after: paren)
+                    }
+                    if !Self.arguments(of: source, from: open).contains("ref:") {
+                        offenders.append("\(name): \(prefix)… without ref:")
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(scanned, 50, "the lint found the sources")
+        XCTAssertEqual(offenders, [], "watched read or action outside the profile frame")
     }
 }

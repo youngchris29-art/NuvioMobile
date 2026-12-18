@@ -75,6 +75,10 @@ struct CurrentProfileFrame {
     /// it may name another profile while the list runs ahead of the owner, so an action pairs it with
     /// `shows(builtFor:)` before acting.
     var ref: ProfileRef? { view.ref }
+
+    /// O1b D5: the ref an action passes, nil unless the view's rows are this frame's own profile's (no
+    /// ref, or one the list ran ahead of). Passed as is: a nil is refused and logged in Kotlin, in one place.
+    var actionRef: ProfileRef? { shows(builtFor: view.ref) ? view.ref : nil }
 }
 
 /// The pairing decision as a pure value: remembers the last state and view it was given and yields a
