@@ -1,5 +1,8 @@
 package com.nuvio.app.features.watchprogress
 
+import com.nuvio.app.core.identity.CommitKind
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.WorkStamp
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -205,16 +208,32 @@ object ContinueWatchingPreferencesRepository {
 
     fun removeDismissedNextUpKeysForContent(contentId: String) {
         ensureLoaded()
+        if (removeDismissedKeys(contentId)) persist()
+    }
+
+    /**
+     * O1b D5 (barrier mode, after a watched mark's unlock): the memory change in a section bound to
+     * [stamp], dropped when it no longer holds; the file write after that section, never under the
+     * commit lock. The keys stay slot-keyed until O5 (best-effort).
+     */
+    internal fun removeDismissedNextUpKeysForContent(contentIds: List<String>, stamp: WorkStamp?) {
+        ensureLoaded()
+        var changed = false
+        IdentityGate.commitBound(stamp, CommitKind.LocalWrite, "watched.dismissedRestore") { contentIds.forEach { changed = removeDismissedKeys(it) || changed } }
+        if (changed) persist()
+    }
+
+    /** The memory half: whether any dismissed key of [contentId] was removed. */
+    private fun removeDismissedKeys(contentId: String): Boolean {
         val normalizedContentId = contentId.trim()
-        if (normalizedContentId.isBlank()) return
+        if (normalizedContentId.isBlank()) return false
         val prefix = "$normalizedContentId|"
         val matches: (String) -> Boolean = { it == normalizedContentId || it.startsWith(prefix) }
         val previous = _uiState.getAndUpdate { state ->
             val filtered = state.dismissedNextUpKeys.filterNot(matches).toSet()
             if (filtered.size == state.dismissedNextUpKeys.size) state else state.copy(dismissedNextUpKeys = filtered)
         }
-        if (previous.dismissedNextUpKeys.none(matches)) return
-        persist()
+        return previous.dismissedNextUpKeys.any(matches)
     }
 
     private fun persist() {

@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watched
 
+import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.features.tracking.TrackingProviderId
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -19,6 +20,7 @@ internal class WatchedItemsStore {
             dirtyProviderKeys: Map<TrackingProviderId, Set<String>>,
         ) -> T,
     ): T = synchronized(lock) {
+        IdentityLocks.lockTraceForTest?.invoke("watched.items")
         block(nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys)
     }
 
@@ -30,6 +32,7 @@ internal class WatchedItemsStore {
             dirtyProviderKeys: MutableMap<TrackingProviderId, MutableSet<String>>,
         ) -> T,
     ): T = synchronized(lock) {
+        IdentityLocks.lockTraceForTest?.invoke("watched.items")
         block(nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys)
     }
 }

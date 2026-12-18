@@ -120,6 +120,7 @@ object TraktSettingsRepository {
     val uiState: StateFlow<TraktSettingsUiState> = _uiState.asStateFlow()
 
     private var hasLoaded = false
+    internal val isLoaded: Boolean get() = hasLoaded
 
     fun ensureLoaded() {
         if (hasLoaded) return

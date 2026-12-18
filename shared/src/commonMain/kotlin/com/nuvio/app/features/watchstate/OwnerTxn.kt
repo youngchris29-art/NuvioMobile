@@ -46,6 +46,7 @@ object OwnerGuard {
 
     fun check(site: String) {
         if (!IdentityGate.barrierMode) return
+        IdentityLocks.lockTraceForTest?.invoke("guard:$site")
         if (IdentityLocks.ownerSectionDepth > 0 && IdentityLocks.commitDepth > 0) return
         log.e { "[WatchState] unowned write site=$site" }
         if (IdentityLocks.strictLockOrder) error("[WatchState] unowned write site=$site")

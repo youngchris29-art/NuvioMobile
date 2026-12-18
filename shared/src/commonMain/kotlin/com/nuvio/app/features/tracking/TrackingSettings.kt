@@ -22,6 +22,9 @@ object TrackingSettingsRepository {
 
     fun ensureLoaded() = TraktSettingsRepository.ensureLoaded()
 
+    /** O1b D5: whether the settings are loaded (the completion cascade reads them, never loads them). */
+    internal val isLoaded: Boolean get() = TraktSettingsRepository.isLoaded
+
     fun onProfileChanged() = TraktSettingsRepository.onProfileChanged()
 
     fun clearLocalState() = TraktSettingsRepository.clearLocalState()

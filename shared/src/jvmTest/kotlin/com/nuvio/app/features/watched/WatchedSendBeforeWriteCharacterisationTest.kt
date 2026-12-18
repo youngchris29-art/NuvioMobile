@@ -9,6 +9,7 @@ import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
 import com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator
 import com.nuvio.app.features.watchstate.OwnerFixture
+import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
 import com.nuvio.app.testing.PersistedSignInKeys
@@ -42,7 +43,8 @@ import kotlin.test.assertTrue
  * the slot from disk. The next snapshot pull then runs, and the test asserts what the code does today:
  * - **delete of a dirty item: the gap.** The server has no copy and the old file still holds the item
  *   as dirty, so the snapshot merge keeps it: the unmark comes back, still dirty in memory, the view and
- *   the file. At the tip the write landed before the send and the item stayed gone.
+ *   the file. At the tip the write landed before the send and the item stayed gone. Nothing re-sends
+ *   it today: the server sees no push and no delete from the reload through the next pull.
  * - delete of a clean item: the server's delete wins; the item is gone, as at the tip.
  * - mark of a dirty item and of a clean item: the server holds the new mark; the pull restores it and
  *   acknowledges it (clean), as at the tip.
@@ -99,7 +101,7 @@ class WatchedSendBeforeWriteCharacterisationTest {
         WatchedRepository.watchedAdapters = { emptyList() }
         savedAuth = authState.value
         authState.value = AuthState.Authenticated("characterisation-user", null, isAnonymous = false)
-        OwnerFixture.enter(slot = 1)
+        ref = OwnerFixture.enter(slot = 1)
         WatchedRepository.activateSourceFor(seq(), WatchProgressSource.NUVIO_SYNC)
     }
 
@@ -153,10 +155,13 @@ class WatchedSendBeforeWriteCharacterisationTest {
 
     private fun deletes(id: String) = server.calls.count { it == "delete:$id" }
 
+    /** O1b W5 (D5): the frame's ref the barrier-mode actions carry (the fixture's; a reload keeps the row). */
+    private lateinit var ref: ProfileRef
+
     /** The old file holds [id], dirty (its push failed) or clean (its push acknowledged). */
     private fun seed(id: String, dirty: Boolean) {
         server.failPush = dirty
-        WatchedRepository.markWatched(item(id))
+        WatchedRepository.markWatched(item(id), ref)
         eventually("the seeding push ran") { pushes(id) == 1 }
         eventually("the seeded file holds $id, dirty=$dirty") { storedItem(id) != null && dirtyInFile(id) == dirty }
         queueIdle()
@@ -167,13 +172,16 @@ class WatchedSendBeforeWriteCharacterisationTest {
     /**
      * The kill: [mutation]'s send reaches the server ([sent]); then the file goes back to [oldFile] (its
      * write, and any acknowledging write, never landed) and the owner reloads the slot from disk.
+     * Returns the server's calls just before the reload.
      */
-    private fun killAfterTheSend(oldFile: String?, sent: () -> Boolean, mutation: () -> Unit) {
+    private fun killAfterTheSend(oldFile: String?, sent: () -> Boolean, mutation: () -> Unit): List<String> {
         mutation()
         eventually("the send reached the server") { sent() }
         queueIdle()
+        val callsBeforeTheReload = server.calls.toList()
         WatchedStorage.saveKey(watchedPayloadKey(1), checkNotNull(oldFile))
         OwnerFixture.loadInApply(1, transitionId = ++reloads)
+        return callsBeforeTheReload
     }
 
     /** The next pull after the reload (the install's owed snapshot pull, as TvOsProviderInstaller runs it). */
@@ -189,7 +197,7 @@ class WatchedSendBeforeWriteCharacterisationTest {
     fun aDirtyItemsUnmarkComesBackAfterAKillBetweenItsSendAndItsWrite() {
         seed("dirty-unmark", dirty = true)
         val old = file()
-        killAfterTheSend(old, sent = { deletes("dirty-unmark") == 1 }) { WatchedRepository.unmarkWatched(item("dirty-unmark")) }
+        val callsBeforeTheReload = killAfterTheSend(old, sent = { deletes("dirty-unmark") == 1 }) { WatchedRepository.unmarkWatched(item("dirty-unmark"), ref) }
         assertTrue(inView("dirty-unmark"), "the reload reads the old file: the item is back before the pull")
         assertFalse(server.rows.containsKey(keyOf(item("dirty-unmark"))), "the server has no copy")
 
@@ -197,6 +205,7 @@ class WatchedSendBeforeWriteCharacterisationTest {
         assertTrue(inView("dirty-unmark"), "today: the snapshot merge keeps the dirty item, so the unmark comes back")
         assertNotNull(storedItem("dirty-unmark"), "today: the file holds it again")
         assertTrue(dirtyInFile("dirty-unmark"), "today: still dirty, so every later snapshot pull keeps it too")
+        assertEquals(callsBeforeTheReload, server.calls.toList(), "today: nothing re-sends it (no push, no delete) and the server stays without it")
     }
 
     /** As at the tip: the unmark of a clean item stays gone (the server's delete wins). */
@@ -204,7 +213,7 @@ class WatchedSendBeforeWriteCharacterisationTest {
     fun aCleanItemsUnmarkStaysGoneAfterAKillBetweenItsSendAndItsWrite() {
         seed("clean-unmark", dirty = false)
         val old = file()
-        killAfterTheSend(old, sent = { deletes("clean-unmark") == 1 }) { WatchedRepository.unmarkWatched(item("clean-unmark")) }
+        killAfterTheSend(old, sent = { deletes("clean-unmark") == 1 }) { WatchedRepository.unmarkWatched(item("clean-unmark"), ref) }
         assertTrue(inView("clean-unmark"), "the reload reads the old file")
 
         nextPull()
@@ -228,7 +237,7 @@ class WatchedSendBeforeWriteCharacterisationTest {
         seed(id, dirty)
         val old = file()
         val oldMarkedAt = assertNotNull(storedItem(id)).markedAtEpochMs
-        killAfterTheSend(old, sent = { pushes(id) == 2 && server.rows.containsKey(keyOf(item(id))) }) { WatchedRepository.markWatched(item(id)) }
+        killAfterTheSend(old, sent = { pushes(id) == 2 && server.rows.containsKey(keyOf(item(id))) }) { WatchedRepository.markWatched(item(id), ref) }
         val serverMarkedAt = assertNotNull(server.rows[keyOf(item(id))]).markedAtEpochMs
         assertNotEquals(oldMarkedAt, serverMarkedAt, "the server holds the newer mark")
         assertEquals(oldMarkedAt, assertNotNull(storedItem(id)).markedAtEpochMs, "the kill left the old file")

@@ -2047,10 +2047,9 @@ object WatchProgressRepository {
             )
         ) {
             if (IdentityGate.barrierMode) {
-                // 2.14, O1a r6 (finding 6): after the outermost unlock, bound to the identity this
-                // section ran under; the watched write checks it in its own section.
-                val owner = IdentityGate.stamp()
-                afterOwnedUnlock { WatchingActions.onProgressEntryUpdated(entry, syncRemote = syncRemote, bound = true, owner = owner) }
+                // O1b D5 (spec 2.7): the cascade's watched write is a sibling leaf in this section, after
+                // the progress leaf above returned; its push and series reconcile follow the unlock.
+                WatchStateOwner.loadedTxnLocked()?.let { WatchingActions.onProgressEntryCompletedLocked(entry, syncRemote, it) }
             } else {
                 WatchingActions.onProgressEntryUpdated(entry, syncRemote = syncRemote)
             }

@@ -3,13 +3,9 @@ package com.nuvio.app.features.watched
 import com.nuvio.app.core.media.isEpisodicType
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.core.identity.CommitKind
-import com.nuvio.app.core.identity.CommitResult
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityLocks
-import com.nuvio.app.core.identity.IdentityRuntime
-import com.nuvio.app.core.identity.WorkStamp
 import com.nuvio.app.features.watchstate.Binding
-import com.nuvio.app.features.watchstate.CredentialLoadGate
 import com.nuvio.app.features.watchstate.LoadState
 import com.nuvio.app.features.watchstate.LoadTicket
 import com.nuvio.app.features.watchstate.OwnedStoreId
@@ -287,6 +283,8 @@ object WatchedRepository {
     internal var watchedProviderFor: (TrackingProviderId) -> TrackingWatchedProvider? = { TrackingProviderRegistry.watchedProvider(it) }
 
     fun ensureLoaded() {
+        // O1b D5: never under a section's commit lock; an action loads these inputs before its section.
+        if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth > 0) return
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.ensureLoaded()
         TrackingSettingsRepository.ensureLoaded()
@@ -1046,6 +1044,14 @@ object WatchedRepository {
     private fun hasLoadedSource(source: WatchProgressSource): Boolean =
         source.providerId?.let(loadedProviders::contains) ?: nuvioHasLoaded
 
+    // ---- O1b D5: the action entry points with the frame's ref (barrier mode: one section bound to it;
+    // without a ref the unbound overloads below are leaves of a caller's section, or refused and logged).
+    fun toggleWatched(item: WatchedItem, ref: ProfileRef) { inActionSection("watched.toggle", ref) { toggleWatched(item) } }
+    fun markWatched(item: WatchedItem, ref: ProfileRef) = markWatched(listOf(item), ref)
+    fun markWatched(items: Collection<WatchedItem>, ref: ProfileRef) { inActionSection("watched.mark", ref) { markWatched(items) } }
+    fun unmarkWatched(item: WatchedItem, ref: ProfileRef) = unmarkWatched(listOf(item), ref)
+    fun unmarkWatched(items: Collection<WatchedItem>, ref: ProfileRef) { inActionSection("watched.unmark", ref) { unmarkWatched(items) } }
+
     fun toggleWatched(item: WatchedItem) {
         ensureLoaded()
         // Takes the itemsStore lock itself; nothing is held here, so the call cannot nest locks.
@@ -1085,48 +1091,17 @@ object WatchedRepository {
     }
 
     /**
-     * Ownership spec 2.14, O1a r6 (finding 6, R1): barrier mode's completion cascade. The mark, its
-     * save and the push's inputs run in one section bound to the progress section's identity
-     * ([owner]) and this store's slot; this store switches or wipes only in the barrier's fan-out,
-     * outside phase Open, so nothing lands between them. Returns this store's scope token at the
-     * write (the series reconcile's), or null when the cascade is dropped.
+     * O1b D5 (spec 2.7): barrier mode's completion cascade, a sibling leaf in the upsert's owner section
+     * [txn] after its progress leaf returned: the mark, its publication and persist request; the push
+     * captured here and launched after the outermost unlock (CH). No load, no observer start and no
+     * `ensureLoaded()`: with tracking settings not loaded the mark stays local, with no push (logged).
      */
-    internal fun markWatchedFromPlaybackCompletion(item: WatchedItem, syncRemote: Boolean, owner: WorkStamp?): WatchedScopeToken? {
-        // O1a r7 (BK): only the load's inputs are read here. The store itself loads inside the
-        // owner's section below, so a wipe's memory clear can never be undone by a dropped cascade.
-        ensureTrackingProvidersRegistered()
-        TrackingProviderRegistry.ensureLoaded()
-        TrackingSettingsRepository.ensureLoaded()
-        val loadSource = effectiveWatchedSource(TrackingSettingsRepository.uiState.value.watchProgressSource, connectedWatchedProviderIds())
-        var push: (() -> Unit)? = null
-        val result = IdentityGate.commitBound(owner, CommitKind.LocalWrite, "completionCascade") { bound ->
-            // The owner's slot must still be the active one (R6 keeps them equal while Open); never load another.
-            val slot = bound.stamp.token.scope.slot
-            if (IdentityRuntime.activeSlot() != slot) return@commitBound null
-            // O1b D3: barrier mode never loads here; the owner section below refuses an unloaded store.
-            if (!hasLoaded && !IdentityGate.barrierMode) CredentialLoadGate.timed("watched", "completionLoad") {
-                loadFromDisk(slot)
-                if (activeSource != loadSource) { activeSource = loadSource; sourceGeneration += 1L }
-            }
-            if (currentProfileId != slot) return@commitBound null
-            CredentialLoadGate.timed("watched", "completionCascade") {
-                // O1b D3 (W3): the write is an owner section nested in this one; W5 moves it into the upsert's.
-                mutate("watched.completionCascade") { txn ->
-                    val (marked, source) = writeMarks(listOf(item))
-                    commitLocked(txn)
-                    if (syncRemote) push = marksPush(marked, WatchedTrackerHistorySync.Skip, source, txn.ref)
-                }
-            } ?: return@commitBound null
-            scopeToken()
-        }
-        val token = (result as? CommitResult.Committed)?.value
-        if (token == null) {
-            log.i { "[WatchState] completion cascade dropped key=${item.id} watched slot=$currentProfileId" }
-            return null
-        }
-        startExtraKeysObserverIfNeeded()
-        push?.invoke()
-        return token
+    internal fun markFromCompletionLocked(txn: OwnerTxn, item: WatchedItem, syncRemote: Boolean) {
+        val (marked, source) = writeMarks(listOf(item))
+        commitLocked(txn)
+        if (!syncRemote) return
+        if (!TrackingSettingsRepository.isLoaded) return log.i { "[WatchState] completion cascade push skipped: tracking settings not loaded key=${item.id}" }
+        txn.afterUnlock(marksPush(marked, WatchedTrackerHistorySync.Skip, source, txn.ref))
     }
 
     private fun markWatched(
@@ -1137,20 +1112,16 @@ object WatchedRepository {
     ) {
         ensureLoaded()
         if (items.isEmpty()) return
-        mutate("watched.mark") { txn ->
+        action("watched.mark") { txn ->
             val (timestampedItems, source) = writeMarks(items)
             commitLocked(txn)
             if (IdentityGate.barrierMode && restoreDismissed.isNotEmpty()) {
-                // O1b D5: the dismissed keys after the unlock, in a section of the mark's stamp (dropped when it no longer holds).
+                // O1b D5: the dismissed keys after the unlock, bound to the mark's stamp (dropped when it no longer holds).
                 val stamp = IdentityGate.stamp()
-                txn.afterUnlock {
-                    IdentityGate.commitBound(stamp, CommitKind.LocalWrite, "watched.dismissedRestore") {
-                        restoreDismissed.forEach(ContinueWatchingPreferencesRepository::removeDismissedNextUpKeysForContent)
-                    }
-                }
+                txn.afterUnlock { ContinueWatchingPreferencesRepository.removeDismissedNextUpKeysForContent(restoreDismissed, stamp) }
             }
             // D3 (4.4, CH): the tip's capture, at the tip's point; barrier mode launches it after the outermost unlock.
-            if (!syncRemote) return@mutate
+            if (!syncRemote) return@action
             if (IdentityGate.barrierMode) txn.afterUnlock(marksPush(timestampedItems, trackerHistorySync, source, txn.ref))
             else pushMarksToServer(timestampedItems, trackerHistorySync, source)
         }
@@ -1210,7 +1181,7 @@ object WatchedRepository {
         // FEAT-85 (review round 2 P3-2): drop Up Next's temporary Trakt mark seeds for these too.
         // O1b D5: in barrier mode after the unlock, through the binding of the section that unmarks.
         if (!IdentityGate.barrierMode) ContinueWatchingNextUp.onUnmarkedWatched(items)
-        mutate("watched.unmark") { txn -> unmarkLocked(txn, items) }
+        action("watched.unmark") { txn -> unmarkLocked(txn, items) }
     }
 
     /** The unmark's memory change, persist request, publication and delete capture, in its section. */
@@ -1378,7 +1349,7 @@ object WatchedRepository {
     internal fun updateFullyWatchedSeriesStates(states: Map<String, Boolean>) {
         if (states.isEmpty()) return
         ensureLoaded()
-        mutate("watched.fullySeries") { txn ->
+        action("watched.fullySeries") { txn ->
             val source = activeSource
             val current = fullyWatchedSeriesKeysForSource(source)
             val updated = current.toMutableSet().apply {
@@ -1386,7 +1357,7 @@ object WatchedRepository {
                     if (isFullyWatched) add(key) else remove(key)
                 }
             }
-            if (updated == current) return@mutate
+            if (updated == current) return@action
             setFullyWatchedSeriesKeysForSource(source = source, keys = updated)
             commitLocked(txn)
         }
@@ -1601,6 +1572,25 @@ object WatchedRepository {
     private fun <T> mutate(site: String, ref: ProfileRef? = null, block: (OwnerTxn) -> T): T? {
         val result = if (ref != null) WatchStateOwner.section(Binding.Profile(ref), site, block = block) else WatchStateOwner.sectionCurrent(site, block = block)
         return (result as? SectionResult.Done)?.value
+    }
+
+    /**
+     * O1b D5: [action] in one owner section bound to [ref], the frame's the user acted on (barrier mode;
+     * the load's inputs first, outside the lock). Without a ref, or refused (NotLoaded, StaleLoad,
+     * OtherProfile), it is dropped and logged and returns null (OW15). Base mode: at once.
+     */
+    internal fun <T> inActionSection(site: String, ref: ProfileRef?, action: () -> T): T? {
+        if (!IdentityGate.barrierMode) return action()
+        if (ref == null) return null.also { log.i { "[WatchState] watched action refused op=$site ref=none" } }
+        ensureLoaded()
+        return mutate(site, ref) { action() }
+    }
+
+    /** O1b D5: an action's write, a leaf of the caller's open section (barrier mode), refused and logged outside one. */
+    private fun action(site: String, block: (OwnerTxn) -> Unit) {
+        if (!IdentityGate.barrierMode) return mutate(site, block = block) ?: Unit
+        val txn = if (IdentityLocks.ownerSectionDepth > 0) WatchStateOwner.loadedTxnLocked() else null
+        if (txn == null) log.i { "[WatchState] watched action refused op=$site ref=none" } else block(txn)
     }
 
     /** Barrier mode: into the owner's view under the section's ref and seq. Base mode: the tip's publish. */

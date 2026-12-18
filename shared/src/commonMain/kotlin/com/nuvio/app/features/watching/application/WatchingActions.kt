@@ -1,7 +1,7 @@
 package com.nuvio.app.features.watching.application
 
 import com.nuvio.app.core.media.isEpisodicType
-import com.nuvio.app.core.identity.WorkStamp
+import com.nuvio.app.core.identity.IdentityGate
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.features.cloud.CloudLibraryContentType
@@ -21,6 +21,8 @@ import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.isContinueWatchingNextUp
+import com.nuvio.app.features.watchstate.OwnerTxn
+import com.nuvio.app.features.watchstate.ProfileRef
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,14 +33,23 @@ object WatchingActions {
     private val actionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + uncaughtCoroutineLogger("WatchingActions"))
     private val log = Logger.withTag("WatchingActions")
 
+    /** Tests: the meta fetch the poster action and the series reconcile wait on. */
+    internal var fetchMeta: suspend (type: String, id: String) -> MetaDetails? = { type, id -> MetaDetailsRepository.fetch(type = type, id = id) }
+
+    /** Tests: how an asynchronous action body is launched (B-T6 runs one after a switch). */
+    internal var launchAction: (suspend () -> Unit) -> Unit = { body -> actionScope.launch { body() } }
+
     /**
      * Fork (tvOS): fire-and-forget [togglePosterWatched] for Swift, launched on [actionScope].
      * Failures are logged, never thrown.
      */
-    fun togglePosterWatchedAsync(preview: MetaPreview) {
-        actionScope.launch {
+    fun togglePosterWatchedAsync(preview: MetaPreview) = togglePosterWatchedAsync(preview, ref = null)
+
+    /** O1b D5: [ref], the frame's the user acted on, is captured at dispatch, before the launch. */
+    fun togglePosterWatchedAsync(preview: MetaPreview, ref: ProfileRef?) {
+        launchAction {
             try {
-                togglePosterWatched(preview)
+                togglePosterWatched(preview, ref)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -47,20 +58,33 @@ object WatchingActions {
         }
     }
 
-    suspend fun togglePosterWatched(preview: MetaPreview) {
+    suspend fun togglePosterWatched(preview: MetaPreview) = togglePosterWatched(preview, ref = null)
+
+    /**
+     * O1b D5 (barrier mode): the state is read in a section bound to [ref] before the fetch, and every
+     * write after it runs in one section bound to [ref] (the series toggle writes both stores there).
+     * A refused section drops the action, logged (OW15). Base mode: the tip's.
+     */
+    internal suspend fun togglePosterWatched(preview: MetaPreview, ref: ProfileRef?) {
         if (!preview.type.isSeriesLikeType()) {
-            WatchedRepository.toggleWatched(preview.toWatchedItem(markedAtEpochMs = 0L))
+            WatchedRepository.inActionSection("togglePoster", ref) { WatchedRepository.toggleWatched(preview.toWatchedItem(markedAtEpochMs = 0L)) }
             return
         }
 
-        val isCurrentlyWatched = WatchedRepository.isWatched(
-            id = preview.id,
-            type = preview.type,
-        ) || WatchedRepository.isFullyWatchedSeries(
-            id = preview.id,
-            type = preview.type,
-        )
-        val meta = MetaDetailsRepository.fetch(type = preview.type, id = preview.id)
+        val isCurrentlyWatched = WatchedRepository.inActionSection("togglePoster.read", ref) {
+            WatchedRepository.isWatched(
+                id = preview.id,
+                type = preview.type,
+            ) || WatchedRepository.isFullyWatchedSeries(
+                id = preview.id,
+                type = preview.type,
+            )
+        } ?: return
+        val meta = fetchMeta(preview.type, preview.id)
+        WatchedRepository.inActionSection("togglePoster", ref) { togglePosterWatched(preview, meta, isCurrentlyWatched) }
+    }
+
+    private fun togglePosterWatched(preview: MetaPreview, meta: MetaDetails?, isCurrentlyWatched: Boolean) {
         if (meta == null) {
             if (isCurrentlyWatched) {
                 WatchedRepository.unmarkWatched(preview.toWatchedItem(markedAtEpochMs = 0L))
@@ -120,6 +144,17 @@ object WatchingActions {
         meta: MetaDetails,
         episode: MetaVideo,
         isCurrentlyWatched: Boolean,
+    ) = toggleEpisodeWatched(meta, episode, isCurrentlyWatched, ref = null)
+
+    /** O1b D5: both stores and the series reconcile in one section bound to [ref] (barrier mode). */
+    fun toggleEpisodeWatched(meta: MetaDetails, episode: MetaVideo, isCurrentlyWatched: Boolean, ref: ProfileRef?) {
+        WatchedRepository.inActionSection("toggleEpisode", ref) { toggleEpisode(meta, episode, isCurrentlyWatched) }
+    }
+
+    private fun toggleEpisode(
+        meta: MetaDetails,
+        episode: MetaVideo,
+        isCurrentlyWatched: Boolean,
     ) {
         val watchedItem = meta.toEpisodeWatchedItem(episode)
         if (isCurrentlyWatched) {
@@ -142,11 +177,19 @@ object WatchingActions {
         meta: MetaDetails,
         episodes: Collection<MetaVideo>,
         areCurrentlyWatched: Boolean,
+    ) = togglePreviousEpisodesWatched(meta, episodes, areCurrentlyWatched, ref = null)
+
+    fun togglePreviousEpisodesWatched(
+        meta: MetaDetails,
+        episodes: Collection<MetaVideo>,
+        areCurrentlyWatched: Boolean,
+        ref: ProfileRef?,
     ) {
         toggleEpisodesWatched(
             meta = meta,
             episodes = episodes,
             areCurrentlyWatched = areCurrentlyWatched,
+            ref = ref,
         )
     }
 
@@ -154,11 +197,19 @@ object WatchingActions {
         meta: MetaDetails,
         episodes: Collection<MetaVideo>,
         areCurrentlyWatched: Boolean,
+    ) = toggleSeasonWatched(meta, episodes, areCurrentlyWatched, ref = null)
+
+    fun toggleSeasonWatched(
+        meta: MetaDetails,
+        episodes: Collection<MetaVideo>,
+        areCurrentlyWatched: Boolean,
+        ref: ProfileRef?,
     ) {
         toggleEpisodesWatched(
             meta = meta,
             episodes = episodes,
             areCurrentlyWatched = areCurrentlyWatched,
+            ref = ref,
         )
     }
 
@@ -182,22 +233,27 @@ object WatchingActions {
         )
     }
 
-    fun onProgressEntryUpdated(entry: WatchProgressEntry, syncRemote: Boolean = true, bound: Boolean = false, owner: WorkStamp? = null) {
+    /** The completion cascade in base mode; barrier mode runs [onProgressEntryCompletedLocked] in the upsert's section. */
+    fun onProgressEntryUpdated(entry: WatchProgressEntry, syncRemote: Boolean = true) {
         if (!entry.isCompleted) return
 
         // Seeds the stamp from the entry; WatchedRepository restamps the mark time on write (review r2 #6).
         val watchedItem = watchedItemFromProgress(entry, markedAtEpochMs = entry.lastUpdatedEpochMs)
-        // Ownership spec 2.14, O1a r6 (finding 6): a bound cascade (barrier mode) is checked against the
-        // progress section's identity in the watched write's own section; a dropped mark ends it.
-        val markedFor = if (bound) {
-            WatchedRepository.markWatchedFromPlaybackCompletion(watchedItem, syncRemote, owner) ?: return
-        } else {
-            WatchedRepository.markWatchedFromPlaybackCompletion(watchedItem, syncRemote = syncRemote)
-            null
-        }
+        WatchedRepository.markWatchedFromPlaybackCompletion(watchedItem, syncRemote = syncRemote)
 
         if (!syncRemote || !entry.isEpisode) return
-        reconcileSeriesAfterMetaFetch(entry, markedFor)
+        reconcileSeriesAfterMetaFetch(entry)
+    }
+
+    /**
+     * O1b D5 (spec 2.7), barrier mode: the completion cascade inside the upsert's owner section [txn],
+     * after its progress leaf returned. The watched write is a sibling leaf; the push and the series
+     * reconcile run after the outermost unlock, the reconcile bound to [txn]'s ref.
+     */
+    internal fun onProgressEntryCompletedLocked(entry: WatchProgressEntry, syncRemote: Boolean, txn: OwnerTxn) {
+        if (!entry.isCompleted) return
+        WatchedRepository.markFromCompletionLocked(txn, watchedItemFromProgress(entry, markedAtEpochMs = entry.lastUpdatedEpochMs), syncRemote)
+        if (syncRemote && entry.isEpisode) txn.afterUnlock { reconcileSeriesAfterMetaFetch(entry, txn.ref) }
     }
 
     /**
@@ -205,23 +261,25 @@ object WatchingActions {
      * meta on [actionScope]; the profile or the tracker source can change while that fetch is
      * pending, and the reconcile must then be dropped rather than read and write the other
      * profile's (or source's) watched state. Shared by playback completion and the manual mark.
+     * O1b D5: barrier mode writes in one section bound to [ref], captured where the action started
+     * (refused: dropped, logged); base mode keeps the scope token.
      */
-    private fun reconcileSeriesAfterMetaFetch(entry: WatchProgressEntry, markedFor: WatchedScopeToken? = null) {
-        val startedFor = markedFor ?: WatchedRepository.scopeToken()
-        actionScope.launch {
+    private fun reconcileSeriesAfterMetaFetch(entry: WatchProgressEntry, ref: ProfileRef? = null) {
+        val startedFor = WatchedRepository.scopeToken()
+        launchAction {
             val meta = try {
-                MetaDetailsRepository.fetch(type = entry.parentMetaType, id = entry.parentMetaId)
+                fetchMeta(entry.parentMetaType, entry.parentMetaId)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 log.e(error) { "Fetching meta to reconcile ${entry.parentMetaType}:${entry.parentMetaId} failed" }
                 null
-            } ?: return@launch
-            if (!reconcileScopeStillCurrent(startedFor, WatchedRepository.scopeToken())) {
+            } ?: return@launchAction
+            if (!IdentityGate.barrierMode && !reconcileScopeStillCurrent(startedFor, WatchedRepository.scopeToken())) {
                 log.w { "Series reconcile for ${entry.parentMetaId} dropped: profile or watched source changed while the meta loaded" }
-                return@launch
+                return@launchAction
             }
-            reconcileSeriesWatchedState(meta = meta)
+            WatchedRepository.inActionSection("reconcileSeries", ref) { reconcileSeriesWatchedState(meta = meta) }
         }
     }
 
@@ -231,17 +289,31 @@ object WatchingActions {
      * card (no progress row), and for a series episode reconciles series watched state the way
      * playback completion does. Safe to call from Swift; the meta fetch runs on [actionScope].
      */
-    fun markProgressEntryWatched(entry: WatchProgressEntry, nowEpochMs: Long) {
+    fun markProgressEntryWatched(entry: WatchProgressEntry, nowEpochMs: Long) = markProgressEntryWatched(entry, nowEpochMs, ref = null)
+
+    /** O1b D5: the mark and the progress clear in one section bound to [ref]; the reconcile bound to it too. */
+    fun markProgressEntryWatched(entry: WatchProgressEntry, nowEpochMs: Long, ref: ProfileRef?) {
         val plan = continueWatchingMarkWatchedPlan(entry, nowEpochMs)
-        WatchedRepository.markWatched(plan.item)
-        if (plan.clearProgress) {
-            WatchProgressRepository.clearProgress(videoId = entry.videoId, parentMetaId = entry.parentMetaId)
-        }
+        WatchedRepository.inActionSection("markProgressEntry", ref) {
+            WatchedRepository.markWatched(plan.item)
+            if (plan.clearProgress) {
+                WatchProgressRepository.clearProgress(videoId = entry.videoId, parentMetaId = entry.parentMetaId)
+            }
+        } ?: return
         if (!plan.reconcileSeries) return
-        reconcileSeriesAfterMetaFetch(entry)
+        reconcileSeriesAfterMetaFetch(entry, ref)
     }
 
     private fun toggleEpisodesWatched(
+        meta: MetaDetails,
+        episodes: Collection<MetaVideo>,
+        areCurrentlyWatched: Boolean,
+        ref: ProfileRef?,
+    ) {
+        WatchedRepository.inActionSection("toggleEpisodes", ref) { toggleEpisodes(meta, episodes, areCurrentlyWatched) }
+    }
+
+    private fun toggleEpisodes(
         meta: MetaDetails,
         episodes: Collection<MetaVideo>,
         areCurrentlyWatched: Boolean,

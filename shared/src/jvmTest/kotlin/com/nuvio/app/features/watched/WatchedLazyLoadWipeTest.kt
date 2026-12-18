@@ -12,6 +12,8 @@ import com.nuvio.app.features.watchprogress.ContinueWatchingNextUp
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
 import com.nuvio.app.features.watchstate.LoadState
 import com.nuvio.app.features.watchstate.OwnerFixture
+import com.nuvio.app.features.watchstate.ProfileRef
+import com.nuvio.app.features.watchstate.SectionResult
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.testing.PersistedSignInKeys
 import java.io.File
@@ -101,7 +103,7 @@ class WatchedLazyLoadWipeTest {
     @Test
     fun aLegacyWriteBetweenReadSlotAndTheInstallIsRefusedAndTheFileIsUnchanged() {
         writeWatchedFile(listOf("tt-file"))
-        OwnerFixture.enter(slot = 1)
+        val ref = OwnerFixture.enter(slot = 1)
         val raw = checkNotNull(WatchedStorage.loadKey(key)) { "the watched file is there before the reload" }
         val read = WatchedRepository.ownedWatchedStore.readSlot(1)
         val readIds = (read.decoded as StoredWatchedPayload).items.map { it.id }
@@ -111,7 +113,7 @@ class WatchedLazyLoadWipeTest {
         WatchStateOwner.beforeInstallForTest = {
             capturing = true
             try {
-                WatchedRepository.markWatched(item("tt-injected"))
+                WatchedRepository.markWatched(item("tt-injected"), ref)
             } finally {
                 capturing = false
             }
@@ -129,6 +131,9 @@ class WatchedLazyLoadWipeTest {
         assertEquals(readIds, view.watched.items.map { it.id }, "B-T2: the installed view equals what readSlot read")
         assertTrue(!view.isWatched(WatchStateOwner.displayedActive(OwnerFixture.profiles), "tt-injected", "movie"))
     }
+
+    /** O1b W5: the frame's ref the actions carry (the fixture's row; reloads keep it). */
+    private lateinit var fixtureRef: ProfileRef
 
     /** WR's legacy flows, which stay at their initial empty values in barrier mode (D3). */
     private fun assertFlowsDark(stage: String) {
@@ -154,11 +159,14 @@ class WatchedLazyLoadWipeTest {
                 WatchedRepository.pullFromServer(profileId)
                 WatchedRepository.forceSnapshotRefreshFromServer(profileId)
             }
-            WatchedRepository.markWatched(item("tt-write"))
-            WatchedRepository.unmarkWatched(item("tt-file"))
-            WatchedRepository.toggleWatched(item("tt-file"))
-            WatchedRepository.updateFullyWatchedSeries("tt-series", "series", isFullyWatched = true)
-            assertNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-cascade"), syncRemote = false, owner = IdentityGate.stamp()), "cascade ($stage)")
+            // O1b W5 (D5): the actions with the frame's ref; the series state and the cascade as leaves of a caller's section.
+            WatchedRepository.markWatched(item("tt-write"), fixtureRef)
+            WatchedRepository.unmarkWatched(item("tt-file"), fixtureRef)
+            WatchedRepository.toggleWatched(item("tt-file"), fixtureRef)
+            WatchedRepository.inActionSection("watched.fullySeries", fixtureRef) { WatchedRepository.updateFullyWatchedSeries("tt-series", "series", isFullyWatched = true) }
+            WatchedRepository.markWatched(item("tt-write")) // without a ref: refused before any section
+            val cascade = WatchStateOwner.sectionCurrent("test.cascade") { txn -> WatchedRepository.markFromCompletionLocked(txn, item("tt-cascade"), syncRemote = false) }
+            assertTrue(cascade !is SectionResult.Done, "cascade ($stage): $cascade")
         } finally {
             capturing = false
         }
@@ -168,9 +176,10 @@ class WatchedLazyLoadWipeTest {
         if (ProfileRepository.activeProfileId == 1 || loadName != "Loaded") {
             assertTrue(lines.any { it.startsWith("[WatchState] watched refused op=refreshForSource load=$loadName") }, "B-T2: refreshForSource not refused ($stage): $lines")
         }
-        for (site in listOf("watched.mark", "watched.unmark", "watched.fullySeries")) {
+        for (site in listOf("watched.mark", "watched.unmark", "watched.toggle", "watched.fullySeries", "test.cascade")) {
             assertTrue(lines.any { it.startsWith("[WatchState] section $site: ") }, "B-T2: $site not refused and logged ($stage): $lines")
         }
+        assertTrue(lines.any { it.startsWith("[WatchState] watched action refused op=watched.mark ref=none") }, "D5: an action without a ref not refused ($stage): $lines")
         // Reads: WR's own and each shared caller's route (Shuffle and the resume prompt read
         // watchPartsNow; CWN and the library rows resolve from the view).
         assertFalse(WatchedRepository.isWatched("tt-file", "movie"), "B-T2: a read saw the file's row ($stage)")
@@ -191,7 +200,7 @@ class WatchedLazyLoadWipeTest {
     fun theCentralEntryPointsLoadNothingAcrossTheWipeTheHoldAndTheSwitch() {
         val raw = writeWatchedFile(listOf("tt-file"))
         assertFlowsDark("before the load")
-        OwnerFixture.enter(slot = 1)
+        fixtureRef = OwnerFixture.enter(slot = 1)
         assertEquals(listOf("tt-file"), WatchStateOwner.view.value.watched.items.map { it.id })
         assertFlowsDark("load")
 

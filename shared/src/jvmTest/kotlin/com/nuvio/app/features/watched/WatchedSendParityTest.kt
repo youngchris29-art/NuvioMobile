@@ -10,6 +10,7 @@ import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
 import com.nuvio.app.features.watchstate.LoadState
 import com.nuvio.app.features.watchstate.OwnerFixture
+import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.rules.PersistOutput
 import com.nuvio.app.testing.PersistedSignInKeys
@@ -77,6 +78,27 @@ class WatchedSendParityTest {
     private val lines = CopyOnWriteArrayList<String>()
     private val key = watchedPayloadKey(1)
     private val indexKey = "watched_quarantine_index"
+
+    /** O1b W5 (D5): the frame's ref every barrier-mode action carries (the fixture's). */
+    private var ref: ProfileRef? = null
+
+    private fun enterBarrier(): ProfileRef = OwnerFixture.enter(slot = 1).also { ref = it }
+
+    // The action entry points as each mode's caller makes them: with the frame's ref in barrier mode.
+    private fun mark(item: WatchedItem) =
+        if (IdentityGate.barrierMode) WatchedRepository.markWatched(item, checkNotNull(ref)) else WatchedRepository.markWatched(item)
+
+    private fun unmark(item: WatchedItem) =
+        if (IdentityGate.barrierMode) WatchedRepository.unmarkWatched(item, checkNotNull(ref)) else WatchedRepository.unmarkWatched(item)
+
+    /** The completion cascade: barrier mode's leaf in the upsert's section (here a section of its own). */
+    private fun cascade(item: WatchedItem) {
+        if (IdentityGate.barrierMode) {
+            WatchStateOwner.sectionCurrent("test.cascade") { txn -> WatchedRepository.markFromCompletionLocked(txn, item, syncRemote = true) }
+        } else {
+            WatchedRepository.markWatchedFromPlaybackCompletion(item, syncRemote = true)
+        }
+    }
 
     @BeforeTest
     fun enter() {
@@ -158,25 +180,21 @@ class WatchedSendParityTest {
     private fun runSendSites(): List<Call> {
         // Site 1: markWatched (pushMarksToServer), then its acknowledging write (recordSuccessfulPush).
         events += "mutation"
-        WatchedRepository.markWatched(item("tt-a"))
+        mark(item("tt-a"))
         awaitCalls(1)
         awaitAcknowledged()
         // Site 2: the completion cascade (push = marksPush, push?.invoke()).
         events += "mutation"
-        if (IdentityGate.barrierMode) {
-            WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-b"), syncRemote = true, owner = IdentityGate.stamp())
-        } else {
-            WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-b"), syncRemote = true)
-        }
+        cascade(item("tt-b"))
         awaitCalls(2)
         // Site 3: an unmark that removed items (pushDeleteToServer(removedItems)).
         events += "mutation"
-        WatchedRepository.unmarkWatched(item("tt-a"))
+        unmark(item("tt-a"))
         awaitCalls(3)
         // Site 4: a provider source with no local match (pushDeleteToServer(items)); its only
         // destinations are connected tracker providers, none here, so the Nuvio adapter sees nothing.
         WatchedRepository.activateSource(WatchProgressSource.SIMKL)
-        WatchedRepository.unmarkWatched(item("tt-c"))
+        unmark(item("tt-c"))
         WatchedRepository.activateSource(WatchProgressSource.NUVIO_SYNC)
         Thread.sleep(200)
         return adapter.calls.toList()
@@ -199,7 +217,7 @@ class WatchedSendParityTest {
 
     @Test
     fun barrierModeRecordsTheSameCallsCapturedAfterTheChangeAndLaunchedUnlocked() {
-        OwnerFixture.enter(slot = 1)
+        enterBarrier()
         val calls = runSendSites()
         assertEquals(expected(1), calls, "B-T14: barrier mode's sends differ from the tip's")
         assertEquals(emptyList(), adapter.problems.toList(), "B-T14: capture point")
@@ -211,42 +229,45 @@ class WatchedSendParityTest {
 
     @Test
     fun aWipeBetweenTheCaptureAndTheLaunchRunsNothingAndTheLaunchNeverReReadsTheScope() {
-        OwnerFixture.enter(slot = 1)
+        enterBarrier()
         // Nested in an outer commit section, the launch waits for the outermost unlock; the wipe's
         // scope rotation runs in between and cancels the captured scope.
         IdentityLocks.withCommit {
-            WatchedRepository.markWatched(item("tt-wiped"))
+            mark(item("tt-wiped"))
             WatchedRepository.clearLocalState()
         }
         IdentityLocks.withCommit {
-            WatchedRepository.unmarkWatched(item("tt-wiped"))
+            unmark(item("tt-wiped"))
             WatchedRepository.clearLocalState()
         }
         Thread.sleep(300)
         assertTrue(adapter.calls.isEmpty(), "B-T14: a send captured before the wipe ran (on the rebuilt scope?): ${adapter.calls}")
 
         // Control: a send captured after the rotation runs on the new scope.
-        WatchedRepository.markWatched(item("tt-after"))
+        mark(item("tt-after"))
         awaitCalls(1)
         assertEquals(listOf(Call("push", 1, listOf("tt-after"))), adapter.calls.toList())
     }
 
     @Test
     fun aRefusedSectionSendsNothing() {
-        OwnerFixture.enter(slot = 1)
+        enterBarrier()
         WatchStateOwner.clear()
+        mark(item("tt-refused"))
+        unmark(item("tt-refused"))
+        cascade(item("tt-refused"))
+        // O1b W5 (D5): without the frame's ref a barrier-mode action is refused as well.
         WatchedRepository.markWatched(item("tt-refused"))
         WatchedRepository.unmarkWatched(item("tt-refused"))
-        WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-refused"), syncRemote = true, owner = IdentityGate.stamp())
         Thread.sleep(300)
         assertTrue(adapter.calls.isEmpty(), "B-T14: a refused section sent: ${adapter.calls}")
     }
 
     @Test
     fun theAcknowledgingWriteRunsOnlyInASectionOfTheCapturedRef() = runBlocking {
-        val first = OwnerFixture.enter(slot = 1)
+        val first = enterBarrier()
         adapter.gate = CompletableDeferred()
-        WatchedRepository.markWatched(item("tt-ack"))
+        mark(item("tt-ack"))
         withTimeout(5_000) { adapter.entered.await() }
 
         // The profile is replaced (another incarnation of slot 1) while the push is in flight.

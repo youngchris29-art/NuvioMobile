@@ -15,9 +15,12 @@ import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.WatchedStorage
-import com.nuvio.app.features.watching.application.WatchingActions
+import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
-import com.nuvio.app.features.watchprogress.WatchProgressEntry
+import com.nuvio.app.features.watchprogress.RecordingSyncAdapter
+import com.nuvio.app.features.watchprogress.WatchProgressRepository
+import com.nuvio.app.features.watchprogress.sweepSession
+import com.nuvio.app.features.watchprogress.sweepSnapshot
 import com.nuvio.app.testing.PersistedSignInKeys
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
@@ -26,7 +29,6 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
@@ -62,6 +64,14 @@ import kotlinx.coroutines.runBlocking
  * O1b W3 (D3): barrier mode has no lazy load any more. The memory clear is the owner's clear step,
  * the next account's load is the owner's load step, rows are read from the owner's view and writes
  * land through the watched queue; the two lazy-load cases now pin that the cascade never loads.
+ *
+ * O1b W5 (D5, spec 2.7): the cascade is a leaf in the upsert's owner section (no after-unlock hop,
+ * no owner stamp). The late completion is the player's completed save through
+ * `WatchProgressRepository.upsertPlaybackProgress` plus the cascade leaf in a section of its own
+ * ("direct"); both are refused while the phase is closed or the store is not loaded. O1a's cases of
+ * a completion stamped by the outgoing account and run after the next account opened, and of an
+ * owner slot that is not the active slot, are gone with the hop and the stamp: no window is left
+ * between the progress write and the watched write.
  */
 class CompletionCascadeWipeWindowTest {
     private class RecordingAdapter : WatchedSyncAdapter {
@@ -74,7 +84,9 @@ class CompletionCascadeWipeWindowTest {
     }
 
     private val adapter = RecordingAdapter()
+    private val progressAdapter = RecordingSyncAdapter()
     private lateinit var originalAdapter: WatchedSyncAdapter
+    private var originalProgressAdapter: ProgressSyncAdapter = WatchProgressRepository.syncAdapter
     private var savedWriters: List<LogWriter> = emptyList()
     private val lines = CopyOnWriteArrayList<String>()
 
@@ -83,6 +95,8 @@ class CompletionCascadeWipeWindowTest {
     @BeforeTest
     fun enter() {
         PersistedSignInKeys.blank("CompletionCascadeWipeWindowTest")
+        originalProgressAdapter = WatchProgressRepository.syncAdapter
+        WatchProgressRepository.syncAdapter = progressAdapter
         OwnerFixture.enter(slot = 1)
         originalAdapter = WatchedRepository.syncAdapter
         originalCleaner = AccountDataCleanerProvider.cleaner
@@ -95,7 +109,7 @@ class CompletionCascadeWipeWindowTest {
         lines.clear()
         Logger.addLogWriter(object : LogWriter() {
             override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
-                if ("completion cascade dropped" in message) lines += message
+                if ("[WatchState] section " in message && ("upsert" in message || "test.cascade" in message)) lines += message
             }
         })
         assertEquals(1, WatchedRepository.loadedProfileId)
@@ -115,15 +129,11 @@ class CompletionCascadeWipeWindowTest {
             try {
                 OwnerFixture.exit(slot = 1)
             } finally {
+                WatchProgressRepository.syncAdapter = originalProgressAdapter
                 PersistedSignInKeys.blank("CompletionCascadeWipeWindowTest")
             }
         }
     }
-
-    private fun movie(id: String) = WatchProgressEntry(
-        contentType = "movie", parentMetaId = id, parentMetaType = "movie", videoId = id, title = "Movie $id",
-        lastPositionMs = 100L, durationMs = 100L, lastUpdatedEpochMs = 1_700_000_000_000L, isCompleted = true,
-    )
 
     private fun item(id: String) = WatchedItem(id = id, type = "movie", name = "Movie $id", markedAtEpochMs = 1_700_000_000_000L)
 
@@ -142,18 +152,21 @@ class CompletionCascadeWipeWindowTest {
     }
     private fun isLoaded(): Boolean = WatchStateOwner.loadStateForTest() is LoadState.Loaded
 
+    /** The cascade's watched leaf in a section of its own (what the upsert's section runs after its progress leaf). */
+    private fun cascadeLeaf(id: String): Boolean = WatchStateOwner.sectionCurrent("test.cascade") { txn ->
+        WatchedRepository.markFromCompletionLocked(txn, item(id), syncRemote = false)
+    } is SectionResult.Done
+
     /** Account A's data on slot 1 (memory and file), written while the phase is Open. */
-    private fun seedOutgoingAccount(): com.nuvio.app.core.identity.WorkStamp {
-        val ownerA = checkNotNull(IdentityGate.stamp())
-        assertNotNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-old"), syncRemote = false, owner = ownerA))
+    private fun seedOutgoingAccount() {
+        assertTrue(cascadeLeaf("tt-old"), "seed: the cascade was refused")
         assertTrue(persistedSoon(1, "tt-old"), "seed: the outgoing account's item was not persisted")
         assertTrue(heldInMemory("tt-old"), "seed: the outgoing account's item was not in memory")
-        return ownerA
     }
 
     private class Late {
         @Volatile var ran = false
-        @Volatile var direct: Any? = "unset"
+        @Volatile var direct: Boolean? = null
         @Volatile var error: Throwable? = null
     }
 
@@ -174,14 +187,14 @@ class CompletionCascadeWipeWindowTest {
         assertFalse(IdentityGate.state.value.phase is IdentityPhase.Open, "the window did not stay open after the wipe")
     }
 
-    /** The late completion, stamped by the outgoing account before the wipe, on another thread; joined here. */
-    private fun lateCompletionOnAnotherThread(ownerA: com.nuvio.app.core.identity.WorkStamp) {
+    /** The outgoing account's late completed save and a direct cascade during the wipe, on another thread; joined here. */
+    private fun lateCompletionOnAnotherThread() {
         val worker = thread(name = "late-completion") {
             try {
                 runBlocking {
-                    WatchingActions.onProgressEntryUpdated(movie("tt-late"), syncRemote = true, bound = true, owner = ownerA)
+                    WatchProgressRepository.upsertPlaybackProgress(sweepSession("tt-late"), sweepSnapshot(1_200_000L), syncRemote = true)
                 }
-                late.direct = WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-late-direct"), syncRemote = false, owner = ownerA)
+                late.direct = cascadeLeaf("tt-late-direct")
                 late.ran = true
             } catch (t: Throwable) {
                 late.error = t
@@ -194,7 +207,7 @@ class CompletionCascadeWipeWindowTest {
     private fun assertLateCompletionDropped() {
         late.error?.let { throw it }
         assertTrue(late.ran, "the late completion did not run to the end")
-        assertNull(late.direct, "a completion stamped by the outgoing account committed during the wipe")
+        assertEquals(false, late.direct, "a cascade committed during the wipe")
     }
 
     private fun eraseFiles() {
@@ -240,8 +253,7 @@ class CompletionCascadeWipeWindowTest {
         assertTrue(isLoaded(), "the next account's load did not run")
         assertEquals(1, WatchedRepository.loadedProfileId)
 
-        val ownerB = checkNotNull(IdentityGate.stamp())
-        assertNotNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-new"), syncRemote = false, owner = ownerB))
+        assertTrue(cascadeLeaf("tt-new"), "the next account's cascade was refused")
         assertTrue(persistedSoon(1, "tt-new"), "the next account's write was not persisted")
         assertFalse(persisted(1, "tt-old"), "outgoing account's item persisted by the next account's write")
         assertFalse(persisted(1, "tt-late"), "a dropped completion persisted with the next account's write")
@@ -250,12 +262,12 @@ class CompletionCascadeWipeWindowTest {
 
     @Test
     fun aCompletionBetweenTheWipesMemoryClearAndFileEraseDoesNotReloadTheOutgoingAccount() {
-        val ownerA = seedOutgoingAccount()
+        seedOutgoingAccount()
 
         wipe {
             wipeStep1MemoryClear()
             recordPhase("pause (after step 1)")
-            lateCompletionOnAnotherThread(ownerA)
+            lateCompletionOnAnotherThread()
             assertTrue(persisted(1, "tt-old"), "the file lost the outgoing item before step 2")
             eraseFiles()
             recordPhase("after step 2")
@@ -271,13 +283,13 @@ class CompletionCascadeWipeWindowTest {
 
     @Test
     fun aCompletionAfterTheFilesAreErasedButBeforeTheNextAccountOpensAlsoLeavesTheStoreUnloaded() {
-        val ownerA = seedOutgoingAccount()
+        seedOutgoingAccount()
 
         wipe {
             wipeStep1MemoryClear()
             eraseFiles()
             recordPhase("pause (after step 2)")
-            lateCompletionOnAnotherThread(ownerA)
+            lateCompletionOnAnotherThread()
         }
 
         assertPhaseClosedThroughout()
@@ -286,54 +298,6 @@ class CompletionCascadeWipeWindowTest {
 
         openNextAccount()
         assertNextAccountWritesOnlyItsOwnItem()
-    }
-
-    @Test
-    fun aCompletionStampedByTheOutgoingAccountAfterTheNextAccountOpensDropsAndLeavesTheNewAccountsStore() {
-        val ownerA = seedOutgoingAccount()
-        wipe {
-            wipeStep1MemoryClear()
-            eraseFiles()
-            recordPhase("after step 2")
-        }
-        assertPhaseClosedThroughout()
-        openNextAccount()
-        assertTrue(isLoaded(), "the next account's load did not run")
-        val ownerB = checkNotNull(IdentityGate.stamp())
-        assertNotNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-new"), syncRemote = false, owner = ownerB))
-        assertTrue(persistedSoon(1, "tt-new"), "the next account's write was not persisted")
-        lines.clear()
-
-        assertNull(
-            WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-late"), syncRemote = false, owner = ownerA),
-            "a completion stamped by the outgoing account committed in the next account's store",
-        )
-
-        assertEquals(1, lines.size, lines.toString())
-        assertEquals(listOf("tt-new"), viewIds())
-        assertFalse(heldInMemory("tt-late"), "outgoing account's late completion landed in memory")
-        assertFalse(persisted(1, "tt-late"), "outgoing account's late completion persisted into the next account's file")
-        assertFalse(persisted(1, "tt-old"), "outgoing account's item persisted into the next account's file")
-    }
-
-    /**
-     * Review r7 F5: the section loads only the owner's slot when it is still the active slot. R6 keeps
-     * them equal while Open, so the mismatch is set by hand here: the cascade drops and loads nothing.
-     */
-    @Test
-    fun anUnloadedStoreIsNotLoadedForAnOwnerSlotThatIsNotTheActiveSlot() {
-        seedOutgoingAccount()
-        memoryClear()
-        val owner = checkNotNull(IdentityGate.stamp())
-        IdentityRuntime.activeSlot = { 2 }
-
-        assertNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-mismatch"), syncRemote = false, owner = owner))
-
-        assertFalse(isLoaded(), "the section loaded a slot that is not the active one")
-        assertTrue(viewIds().isEmpty())
-        assertFalse(persisted(1, "tt-mismatch"), "the mark persisted for a non-active slot")
-        assertTrue(persisted(1, "tt-old"), "the slot's file was rewritten")
-        assertEquals(1, lines.size, lines.toString())
     }
 
     /**
@@ -349,13 +313,13 @@ class CompletionCascadeWipeWindowTest {
         assertFalse(isLoaded(), "store still loaded after the memory clear")
         assertTrue(persisted(1, "tt-old"), "the file lost the seeded item")
 
-        val owner = checkNotNull(IdentityGate.stamp())
-        assertNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-after"), syncRemote = false, owner = owner))
+        WatchProgressRepository.upsertPlaybackProgress(sweepSession("tt-after"), sweepSnapshot(1_200_000L), syncRemote = false)
+        assertFalse(cascadeLeaf("tt-after-direct"), "the cascade's section was admitted on an unloaded owner")
 
         assertFalse(isLoaded(), "the cascade loaded the store")
         assertTrue(viewIds().isEmpty(), "the cascade published rows: ${viewIds()}")
         assertEquals(raw, WatchedStorage.loadPayload(1), "the cascade wrote the file")
-        assertEquals(1, lines.size, lines.toString())
+        assertEquals(2, lines.size, lines.toString())
     }
 
     /** O1b W3 (D3): after the owner's load step reloads the slot, the same completion lands and the view equals the disk. */
@@ -367,11 +331,7 @@ class CompletionCascadeWipeWindowTest {
         assertTrue(isLoaded(), "the owner's load step did not load the slot")
         assertEquals(listOf("tt-old"), viewIds(), "the reload did not load what is on disk")
 
-        val owner = checkNotNull(IdentityGate.stamp())
-        assertNotNull(
-            WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-old"), syncRemote = false, owner = owner),
-            "a completion for an item already watched on disk returned null",
-        )
+        assertTrue(cascadeLeaf("tt-old"), "a completion for an item already watched on disk was refused")
 
         assertEquals(setOf("tt-old"), viewIds().toSet(), "published state differs from the disk")
         assertTrue(persisted(1, "tt-old"), "the item vanished from the file")

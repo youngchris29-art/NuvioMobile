@@ -1,0 +1,200 @@
+package com.nuvio.app.features.watched
+
+import co.touchlab.kermit.LogWriter
+import co.touchlab.kermit.Logger
+import co.touchlab.kermit.Severity
+import com.nuvio.app.core.identity.BarrierState
+import com.nuvio.app.core.identity.IdentityEpoch
+import com.nuvio.app.core.identity.IdentityRuntime
+import com.nuvio.app.core.identity.IdentityScope
+import com.nuvio.app.features.details.MetaDetails
+import com.nuvio.app.features.details.MetaVideo
+import com.nuvio.app.features.home.MetaPreview
+import com.nuvio.app.features.watching.application.WatchingActions
+import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
+import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
+import com.nuvio.app.features.watchprogress.RecordingSyncAdapter
+import com.nuvio.app.features.watchprogress.WatchProgressRepository
+import com.nuvio.app.features.watchprogress.WatchProgressStorage
+import com.nuvio.app.features.watchprogress.sweepEntry
+import com.nuvio.app.features.watchprogress.watchProgressPayloadKey
+import com.nuvio.app.features.watchstate.LoadState
+import com.nuvio.app.features.watchstate.OwnerFixture
+import com.nuvio.app.features.watchstate.ProfileRef
+import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.testing.PersistedSignInKeys
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.runBlocking
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/**
+ * O1b W5 B-T6 (D5, OW15): every barrier-mode action takes the ref of the frame the user acted on, and
+ * its section binds `Profile(ref)`. A profile switch before the dispatch, between the dispatch and the
+ * launch, or during the poster action's metadata fetch refuses the write and logs it; neither profile
+ * changes. The series toggle writes both stores in one section; an action without a ref is refused.
+ *
+ * Production lines: WatchedRepository.kt `inActionSection` and the ref overloads; WatchingActions.kt
+ * the ref overloads, `togglePosterWatched(preview, ref)` (the read section, the fetch, the write
+ * section) and `launchAction` / `fetchMeta` (test seams).
+ */
+class WatchedActionsCaptureTest {
+    private class NoSends : WatchedSyncAdapter {
+        override suspend fun pull(profileId: Int, pageSize: Int): List<WatchedItem> = emptyList()
+        override suspend fun push(profileId: Int, items: Collection<WatchedItem>) = Unit
+        override suspend fun delete(profileId: Int, items: Collection<WatchedItem>) = Unit
+    }
+
+    private val episode1 = MetaVideo("show:1:1", "Episode 1", released = "2020-01-01", season = 1, episode = 1)
+    private val episode2 = MetaVideo("show:1:2", "Episode 2", released = "2020-01-08", season = 1, episode = 2)
+    private val meta = MetaDetails(id = "show", type = "series", name = "Show", videos = listOf(episode1, episode2))
+    private val seriesPreview = MetaPreview(id = "show", type = "series", name = "Show")
+    private val moviePreview = MetaPreview(id = "tt-movie", type = "movie", name = "Movie")
+    private val progressRow = sweepEntry("show:1:1", parentMetaId = "show", type = "series", season = 1, episode = 1)
+
+    private lateinit var refA: ProfileRef
+    private lateinit var savedWatchedAdapter: WatchedSyncAdapter
+    private lateinit var savedProgressAdapter: ProgressSyncAdapter
+    private lateinit var savedFetch: suspend (String, String) -> MetaDetails?
+    private lateinit var savedLaunch: (suspend () -> Unit) -> Unit
+    private var savedWriters: List<LogWriter> = emptyList()
+    private val lines = CopyOnWriteArrayList<String>()
+    private val pending = mutableListOf<suspend () -> Unit>()
+
+    @BeforeTest
+    fun setUp() {
+        PersistedSignInKeys.blank("WatchedActionsCaptureTest")
+        savedWatchedAdapter = WatchedRepository.syncAdapter
+        savedProgressAdapter = WatchProgressRepository.syncAdapter
+        savedFetch = WatchingActions.fetchMeta
+        savedLaunch = WatchingActions.launchAction
+        WatchedRepository.syncAdapter = NoSends()
+        WatchProgressRepository.syncAdapter = RecordingSyncAdapter()
+        WatchingActions.fetchMeta = { _, _ -> meta }
+        WatchingActions.launchAction = { pending += it }
+        for (slot in 1..2) WatchedStorage.savePayload(slot, "")
+        refA = OwnerFixture.enter(slot = 1, entries = listOf(progressRow), rows = listOf(OwnerFixture.row(1), OwnerFixture.row(2)))
+        savedWriters = Logger.config.logWriterList
+        Logger.addLogWriter(object : LogWriter() {
+            override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
+                if ("[WatchState]" in message) lines += message
+            }
+        })
+    }
+
+    @AfterTest
+    fun tearDown() {
+        try {
+            Logger.setLogWriters(savedWriters)
+            OwnerFixture.exit(slot = 1)
+            WatchedRepository.clearLocalState()
+        } finally {
+            for (slot in 1..2) WatchedStorage.savePayload(slot, "")
+            WatchProgressStorage.removeKey(watchProgressPayloadKey(2))
+            WatchingActions.fetchMeta = savedFetch
+            WatchingActions.launchAction = savedLaunch
+            WatchedRepository.syncAdapter = savedWatchedAdapter
+            WatchProgressRepository.syncAdapter = savedProgressAdapter
+            PersistedSignInKeys.blank("WatchedActionsCaptureTest")
+        }
+    }
+
+    private fun item(id: String) = WatchedItem(id = id, type = "movie", name = "Movie $id", markedAtEpochMs = 1_700_000_000_000L)
+
+    /** The fan-out's switch to slot 2: the owner loads slot 2 (both stores); slot 1's ref no longer holds. */
+    private fun switchToSlotTwo() {
+        IdentityRuntime.setForTest(
+            BarrierState.initial(2).copy(scope = IdentityScope(OwnerFixture.account, 2), latestAccount = OwnerFixture.account, epoch = IdentityEpoch(2)),
+        )
+        IdentityRuntime.activeSlot = { 2 }
+        OwnerFixture.profiles = OwnerFixture.profiles.copy(activeProfile = OwnerFixture.profiles.profiles.first { it.profileIndex == 2 })
+        OwnerFixture.loadInApply(2, transitionId = 2, open = IdentityRuntime.snapshot())
+        assertEquals(2, (WatchStateOwner.loadStateForTest() as LoadState.Loaded).ref.slot)
+    }
+
+    /** Nothing of [ids] in the view, nor in either slot's watched file. */
+    private fun assertWatchedUntouched(vararg ids: String) {
+        for (id in ids) {
+            assertFalse(WatchStateOwner.view.value.watched.items.any { it.id == id }, "$id in the view")
+            for (slot in 1..2) assertFalse(WatchedStorage.loadPayload(slot).orEmpty().contains("\"$id\""), "$id in slot $slot's file")
+        }
+    }
+
+    private fun slotOneProgressHoldsTheEpisode(): Boolean =
+        WatchProgressStorage.loadKey(watchProgressPayloadKey(1)).orEmpty().contains("show:1:1")
+
+    private fun assertRefusedAndLogged(site: String) =
+        assertTrue(lines.any { it.startsWith("[WatchState] section $site: Refused(") }, "$site not refused and logged: $lines")
+
+    @Test
+    fun aSwitchBeforeTheDispatchRefusesTheActionAndChangesNeitherProfile() {
+        switchToSlotTwo()
+
+        WatchedRepository.markWatched(item("tt-movie"), refA)
+        WatchingActions.toggleEpisodeWatched(meta, episode1, isCurrentlyWatched = false, ref = refA)
+
+        assertRefusedAndLogged("watched.mark")
+        assertRefusedAndLogged("toggleEpisode")
+        assertWatchedUntouched("tt-movie", "show")
+        assertTrue(slotOneProgressHoldsTheEpisode(), "slot 1's progress was cleared")
+    }
+
+    @Test
+    fun aSwitchBetweenTheDispatchAndTheLaunchDropsThePosterAction() {
+        WatchingActions.togglePosterWatchedAsync(moviePreview, refA)
+        assertEquals(1, pending.size, "the action was not dispatched")
+        switchToSlotTwo()
+
+        runBlocking { pending.single()() }
+
+        assertRefusedAndLogged("togglePoster")
+        assertWatchedUntouched("tt-movie")
+    }
+
+    @Test
+    fun aSwitchDuringTheMetadataFetchDropsTheSeriesToggle() {
+        WatchingActions.fetchMeta = { _, _ ->
+            switchToSlotTwo()
+            meta
+        }
+
+        runBlocking { WatchingActions.togglePosterWatched(seriesPreview, refA) }
+
+        assertRefusedAndLogged("togglePoster")
+        assertWatchedUntouched("show")
+        assertTrue(slotOneProgressHoldsTheEpisode(), "slot 1's progress was cleared")
+    }
+
+    @Test
+    fun theSeriesToggleWritesBothStoresInOneSection() {
+        val trace = LockTrace()
+        trace.record { runBlocking { WatchingActions.togglePosterWatched(seriesPreview, refA) } }
+
+        val marked = WatchStateOwner.view.value.watched.items.filter { it.id == "show" }
+        assertEquals(setOf(null, 1, 2), marked.map { it.episode }.toSet(), "the series and both episodes are marked")
+        assertFalse(WatchStateOwner.view.value.progress.entries.any { it.videoId == "show:1:1" }, "the episode's progress was not cleared")
+        assertTrue(trace.events.any { it.progressLeaf }, "no progress leaf was traced: ${trace.events}")
+        trace.assertLockOrder("series toggle")
+        trace.assertOneSection("series toggle")
+    }
+
+    @Test
+    fun anActionWithoutARefIsRefusedInBarrierMode() {
+        WatchedRepository.markWatched(item("tt-noref"))
+        WatchedRepository.toggleWatched(item("tt-noref"))
+        WatchingActions.toggleEpisodeWatched(meta, episode1, isCurrentlyWatched = false)
+        WatchingActions.markProgressEntryWatched(progressRow, nowEpochMs = 1_700_000_000_000L)
+        WatchingActions.togglePosterWatchedAsync(moviePreview)
+        runBlocking { pending.single()() }
+
+        for (op in listOf("watched.mark", "toggleEpisode", "markProgressEntry", "togglePoster")) {
+            assertTrue(lines.any { it.startsWith("[WatchState] watched action refused op=$op ref=none") }, "$op without a ref not refused: $lines")
+        }
+        assertWatchedUntouched("tt-noref", "tt-movie", "show")
+        assertTrue(WatchStateOwner.view.value.progress.entries.any { it.videoId == "show:1:1" }, "the progress row was cleared")
+    }
+}

@@ -76,6 +76,10 @@ internal object IdentityLocks {
     @Volatile
     var strictLockOrder: Boolean = AppBuildConfig.IS_DEBUG_BUILD
 
+    /** Tests only (O1b B-T7): called on the acquiring thread inside each traced lock (commit, items, queue, owner guard). */
+    @Volatile
+    internal var lockTraceForTest: ((String) -> Unit)? = null
+
     /** How deep this thread is inside [withApply]; W2's guarded slot setter reads it. */
     val applyDepth: Int get() = IdentityThreadDepth.apply()
 
@@ -97,6 +101,7 @@ internal object IdentityLocks {
         try {
             return synchronized(commit) {
                 IdentityThreadDepth.setCommit(IdentityThreadDepth.commit() + 1)
+                if (outermost) lockTraceForTest?.invoke("commit")
                 try {
                     block()
                 } finally {

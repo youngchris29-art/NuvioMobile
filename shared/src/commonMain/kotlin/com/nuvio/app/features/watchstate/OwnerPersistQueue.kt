@@ -107,7 +107,10 @@ internal class OwnerPersistQueue<K, P>(
 
     /** Q1, Q2 then Pick. A field write under the plain lock; the write itself starts on [scope]. */
     fun enqueue(request: PersistRequest<K, P>) {
-        val writes = synchronized(lock) { stepLocked(PersistEvent.Enqueue(request)) + stepLocked(PersistEvent.Pick) }
+        val writes = synchronized(lock) {
+            IdentityLocks.lockTraceForTest?.invoke("queue")
+            stepLocked(PersistEvent.Enqueue(request)) + stepLocked(PersistEvent.Pick)
+        }
         writes.forEach(::launchWrite)
     }
 

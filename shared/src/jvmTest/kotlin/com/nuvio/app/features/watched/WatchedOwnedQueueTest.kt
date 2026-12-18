@@ -9,6 +9,7 @@ import com.nuvio.app.features.watchstate.Incarnation
 import com.nuvio.app.features.watchstate.LoadState
 import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.ProfileRef
+import com.nuvio.app.features.watchstate.SectionResult
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.rules.PersistOutput
 import com.nuvio.app.features.watchstate.rules.PersistRequest
@@ -112,17 +113,19 @@ class WatchedOwnedQueueTest {
     @Test
     fun everyBarrierModeMutationEnqueuesWithTheSectionsSlotAccountSeqAndStamp() {
         writeWatchedFile(listOf("tt-file"), owner = null)
-        OwnerFixture.enter(slot = 1)
+        val ref = OwnerFixture.enter(slot = 1)
         val load = loaded()
         val stamp = load.ref.toStoredStamp()
 
-        WatchedRepository.markWatched(item("tt-1"))
-        WatchedRepository.markWatched(listOf(item("tt-2"), item("tt-3")))
-        WatchedRepository.unmarkWatched(item("tt-2"))
-        WatchedRepository.toggleWatched(item("tt-4"))
-        WatchedRepository.toggleWatched(item("tt-4"))
-        WatchedRepository.updateFullyWatchedSeries("tt-series", "series", isFullyWatched = true)
-        assertNotNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-5"), syncRemote = false, owner = IdentityGate.stamp()))
+        // O1b W5 (D5): every barrier-mode action carries the frame's ref; the series state and the
+        // cascade are leaves of a caller's section (WatchingActions', the upsert's).
+        WatchedRepository.markWatched(item("tt-1"), ref)
+        WatchedRepository.markWatched(listOf(item("tt-2"), item("tt-3")), ref)
+        WatchedRepository.unmarkWatched(item("tt-2"), ref)
+        WatchedRepository.toggleWatched(item("tt-4"), ref)
+        WatchedRepository.toggleWatched(item("tt-4"), ref)
+        WatchedRepository.inActionSection("test.series", ref) { WatchedRepository.updateFullyWatchedSeries("tt-series", "series", isFullyWatched = true) }
+        assertIs<SectionResult.Done<Unit>>(WatchStateOwner.sectionCurrent("test.cascade") { txn -> WatchedRepository.markFromCompletionLocked(txn, item("tt-5"), syncRemote = false) })
 
         val file = fileSoon { p -> p?.owner == stamp && p.items.map { it.id }.toSet() == setOf("tt-file", "tt-1", "tt-3", "tt-5") && watchedItemKey("series", "tt-series") in p.fullyWatchedSeriesKeys }
         assertNotNull(file, "the watched queue wrote nothing")
@@ -141,16 +144,17 @@ class WatchedOwnedQueueTest {
 
     @Test
     fun aRefusedMutationEnqueuesNothing() {
-        OwnerFixture.enter(slot = 1)
+        val ref = OwnerFixture.enter(slot = 1)
         WatchStateOwner.clear()
         Thread.sleep(100)
         outputs.clear()
         requests.clear()
 
-        WatchedRepository.markWatched(item("tt-refused"))
-        WatchedRepository.unmarkWatched(item("tt-refused"))
+        WatchedRepository.markWatched(item("tt-refused"), ref)
+        WatchedRepository.unmarkWatched(item("tt-refused"), ref)
+        WatchedRepository.inActionSection("test.series", ref) { WatchedRepository.updateFullyWatchedSeries("tt-series", "series", isFullyWatched = true) }
         WatchedRepository.updateFullyWatchedSeries("tt-series", "series", isFullyWatched = true)
-        assertNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-refused"), syncRemote = false, owner = IdentityGate.stamp()))
+        assertTrue(WatchStateOwner.sectionCurrent("test.cascade") { txn -> WatchedRepository.markFromCompletionLocked(txn, item("tt-refused"), syncRemote = false) } !is SectionResult.Done)
         Thread.sleep(200)
 
         assertTrue(outputs.isEmpty(), "a refused section reached the queue: $outputs")
@@ -164,8 +168,8 @@ class WatchedOwnedQueueTest {
      */
     @Test
     fun aWipeMidWatchedWriteLeavesTheWriterFreeAndTheFixedScopeAlive() {
-        OwnerFixture.enter(slot = 1)
-        WatchedRepository.markWatched(item("tt-inflight"))
+        val ref = OwnerFixture.enter(slot = 1)
+        WatchedRepository.markWatched(item("tt-inflight"), ref)
         WatchStateOwner.clear()
         WatchedRepository.clearLocalState()
 
@@ -175,7 +179,7 @@ class WatchedOwnedQueueTest {
         WatchedStorage.removeKey(key) // the wipe's file erase
         OwnerFixture.loadInApply(1, transitionId = 2)
         val stamp = loaded().ref.toStoredStamp()
-        WatchedRepository.markWatched(item("tt-next"))
+        WatchedRepository.markWatched(item("tt-next"), ref)
         val file = fileSoon { p -> p?.items?.map { it.id } == listOf("tt-next") }
         assertEquals(listOf("tt-next"), file?.items?.map { it.id }, "the fixed scope did not run the next load's write")
         assertEquals(stamp, file?.owner)
