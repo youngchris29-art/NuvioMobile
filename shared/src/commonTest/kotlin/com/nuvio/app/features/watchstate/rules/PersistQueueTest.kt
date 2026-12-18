@@ -448,6 +448,19 @@ class PersistQueueTest {
         assertEquals(mapOf(2 to rb), step.state.retained)
     }
 
+    /** B1 (code round 1): an account whose only state is a retained failed write is closed at once, drops it, and reads nothing through. */
+    @Test
+    fun q11_closeOfAnAccountWithOnlyARetainedRequestDropsItAndReadsNothingThrough() {
+        val failed = req(1, a)
+        val s = state(retained = mapOf(1 to failed), owner = mapOf(1 to ref(1)))
+        assertSame(failed, readThrough(s, 1, ref(1)), "the failed write is read through before the close")
+        val step = reduce(s, PersistEvent.Close(a))
+        assertEquals(listOf<PersistOutput<Int, Int>>(PersistOutput.CloseDone), step.outputs, "nothing to wait for")
+        assertEquals(emptyMap(), step.state.retained)
+        assertNull(readThrough(step.state, 1, ref(1)), "the close left the failed write readable")
+        assertNull(readThrough(reduce(step.state, PersistEvent.Reopen(a)).state, 1, ref(1)), "a sign-in again read the failed write through")
+    }
+
     @Test
     fun q12_reopenClearsTheClosedFlag() {
         val s = state(closed = setOf(a, b))

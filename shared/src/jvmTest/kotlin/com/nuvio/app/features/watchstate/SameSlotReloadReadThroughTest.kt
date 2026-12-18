@@ -50,6 +50,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -460,6 +461,32 @@ abstract class SameSlotReloadReadThroughTest {
         commit(ref, "d")
         awaitIdle("D")
         assertEquals(setOf("seed", "c", "d"), fileIds(1), "a new change D: the file has C and D")
+    }
+
+    /**
+     * B1 (code round 1): a failed write stays retained after it leaves the queue. With the owner
+     * Unloaded (the active slot no longer listed), the wipe still closes its account, so the retained
+     * copy is dropped and a later same-ref load reads the erased file, not the write the wipe erased.
+     */
+    @Test
+    fun b1_aWipeWithTheOwnerUnloadedDropsARetainedFailedWrite() {
+        val ref = enterA()
+        gate.mode = WriteGate.Mode.FailRename
+        commit(ref, "c")
+        assertEquals(false, gate.awaitEnd(gate.arrival()), "C's write fails")
+        gate.mode = WriteGate.Mode.Pass
+        assertEquals(setOf("seed", "c"), retainedIds(ref), "C is retained after its failed write")
+        val listed = OwnerFixture.profiles
+        OwnerFixture.profiles = listed.copy(profiles = listed.profiles.filter { it.profileIndex != 1 })
+        reload()
+        assertIs<LoadState.Unloaded>(WatchStateOwner.loadStateForTest(), "slot 1 is no longer listed")
+        WatchStateOwner.clear()
+        seedFile(1, emptyList(), null) // the wipe's file erase
+        OwnerFixture.profiles = listed
+        reload()
+        assertEquals(ref, loadedRef(), "the same profile loaded again")
+        assertNull(retainedIds(ref), "the wipe left C retained")
+        assertFalse("c" in viewIds(), "a same-ref load after the wipe read the erased write through")
     }
 
     // ================================================================================ IT6

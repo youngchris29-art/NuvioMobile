@@ -45,8 +45,15 @@ internal interface PersistQueueControl<K> {
      */
     fun close(account: AccountKey, timeoutMs: Long = CLOSE_TIMEOUT_MS): Boolean
 
-    /** Accounts with a request pending or in flight (the clear step closes each). */
+    /** Accounts with a request pending or in flight (a write is still coming). */
     fun accountsWithWork(): Set<AccountKey>
+
+    /**
+     * B1 (code round 1): the accounts the clear step closes: [accountsWithWork] and every account
+     * with a retained request, so a wipe drops a failed write's retained copy and no later same-ref
+     * load reads it through. A retained request is never written, so it is not work.
+     */
+    fun accountsToClose(): Set<AccountKey>
 
     companion object {
         const val CLOSE_TIMEOUT_MS = CloseBound.BOUND_MS
@@ -136,6 +143,8 @@ internal class OwnerPersistQueue<K, P>(
     override fun accountsWithWork(): Set<AccountKey> = synchronized(lock) {
         state.pending.values.mapTo(mutableSetOf()) { it.account }.also { set -> state.inFlight?.let { set += it.request.account } }
     }
+
+    override fun accountsToClose(): Set<AccountKey> = accountsWithWork() + synchronized(lock) { state.retained.values.map { it.account } }
 
     override fun close(account: AccountKey, timeoutMs: Long): Boolean {
         if (IdentityLocks.refuseBlockingUnderCommit("$name.close")) return false

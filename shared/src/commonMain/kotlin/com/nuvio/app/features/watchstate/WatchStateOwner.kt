@@ -719,14 +719,14 @@ object WatchStateOwner {
     /**
      * 2.6 clear step (the account wipe, in its window body): (1) the outbox (O1c); (2) a commit
      * section: `Unloaded(seq + 1)`, both stores' memory cleared, an empty view; (3) both queues
-     * closed for every account either has work for (D1), outside the commit lock, waiting for a
-     * write in flight; (4) the file erase follows in the wipe.
+     * closed for every account either has work or a retained request for (D1, B1), outside the
+     * commit lock, waiting for a write in flight; (4) the file erase follows in the wipe.
      */
     fun clear() {
         val stores = stores ?: return
         val accounts = IdentityLocks.withCommit {
             IdentityLocks.inOwnerSection {
-                val accounts = stores.all.flatMapTo(mutableSetOf()) { it.persistControl.accountsWithWork() }
+                val accounts = stores.all.flatMapTo(mutableSetOf()) { it.persistControl.accountsToClose() }
                 when (val current = load) {
                     is LoadState.Loaded -> accounts += current.ref.account
                     is LoadState.Held -> accounts += current.account
