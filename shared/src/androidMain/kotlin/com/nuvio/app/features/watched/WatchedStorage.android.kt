@@ -30,7 +30,8 @@ actual object WatchedStorage {
         return true
     }
 
-    // Barrier mode is tvOS only (OW16): composeApp never stages a watched write.
+    // Never reached: the only caller is the watched queue's writer, every enqueue is barrier-mode only, and
+    // barrier mode is set only in appleMain (TvOsProviderInstaller); a reach would be one failed write, logged.
     internal actual fun stageKey(key: String, tag: String, payload: String): com.nuvio.app.core.storage.StagedPayload? =
         throw UnsupportedOperationException("WatchedStorage.stageKey is tvOS barrier mode only")
 
