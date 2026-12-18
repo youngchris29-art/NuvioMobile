@@ -1,5 +1,6 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.features.watchstate.resetOwnerJobsForTest
 import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.core.identity.BarrierState
@@ -57,6 +58,10 @@ class SimklBarrierSmokeTest {
 
     @BeforeTest
     fun setUp() {
+        // O1b isolation (addendum 3, C2), before the first profile select: no owner job of an earlier
+        // class still runs, and the requested source is the default (TRAKT).
+        resetOwnerJobsForTest()
+        com.nuvio.app.testing.PersistedSignInKeys.blankTrackingSettings("SimklBarrierSmokeTest")
         PersistedSignInKeys.blank("SimklBarrierSmokeTest")
         SimklTestHooks.resetForTest()
         savedProvider = ActiveProfileProvider.provider

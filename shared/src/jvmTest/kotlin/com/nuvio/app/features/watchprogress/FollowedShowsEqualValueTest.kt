@@ -82,23 +82,19 @@ import kotlin.test.assertTrue
  * constructor, and MDBList is not signed in here, so its rows never join `followedShows`. The case shows
  * the delivery itself: the state is written through `MdbListTracker.sync.mutableState` (reflection, the
  * real `VersionedStateFlow`), a reset and an equal state conflate while the collectors are held, and the
- * recompute of `followedShows` that follows is observed (the counting Trakt auth below counts every
- * recompute: `publishFollowedShows` asks `TrackingProviderRegistry.isAuthenticated`, which calls
- * `ensureLoaded`).
+ * recompute of `followedShows` that follows is observed ([recomputes] counts every recompute through
+ * `WatchProgressRepository.followedShowsRecomputedForTest`).
  */
 class FollowedShowsEqualValueTest {
-    private class CountingAuth(id: TrackingProviderId, initial: Boolean) : TrackingAuthProvider {
+    private class FakeAuth(id: TrackingProviderId, initial: Boolean) : TrackingAuthProvider {
         val flag = MutableStateFlow(initial)
-        val recomputes = Semaphore(0)
         override val descriptor = TrackingProviderDescriptor(
             id = id,
             displayName = id.name,
             capabilities = setOf(TrackingCapability.PROGRESS_READ),
         )
         override val isAuthenticated: StateFlow<Boolean> = flag
-        override fun ensureLoaded() {
-            recomputes.release()
-        }
+        override fun ensureLoaded() = Unit
         override fun onProfileChanged() = Unit
         override fun clearLocalState() = Unit
         override fun removeStoredProfile(profileId: Int) = Unit
@@ -108,6 +104,9 @@ class FollowedShowsEqualValueTest {
     private val y = "tt-y-$nonce"
     private val aLocal = "tt-a-local-$nonce"
     private val bLocal = "tt-b-local-$nonce"
+
+    /** One permit per recompute of `followedShows` (the production probe; O1b (B) left `ensureLoaded` out of it). */
+    private val recomputes = Semaphore(0)
 
     private val restoreAuth = mutableListOf<() -> Unit>()
     private var rig: ProviderOwnerRig? = null
@@ -129,7 +128,7 @@ class FollowedShowsEqualValueTest {
         lastUpdatedEpochMs = updated,
     )
 
-    private fun register(fake: CountingAuth): CountingAuth {
+    private fun register(fake: FakeAuth): FakeAuth {
         ensureTrackingProvidersRegistered()
         val original = TrackingProviderRegistry.authProvider(fake.descriptor.id)
         TrackingProviderRegistry.register(fake)
@@ -174,11 +173,13 @@ class FollowedShowsEqualValueTest {
     @BeforeTest
     fun setUp() {
         PersistedSignInKeys.blank("FollowedShowsEqualValueTest")
+        WatchProgressRepository.followedShowsRecomputedForTest = { recomputes.release() }
     }
 
     @AfterTest
     fun tearDown() {
         unstarve()
+        WatchProgressRepository.followedShowsRecomputedForTest = null
         try {
             TraktProgressRepository.resetStateForTest()
             TraktProgressRepository.resetSeamsForTest()
@@ -204,8 +205,8 @@ class FollowedShowsEqualValueTest {
     // ================================================================================ Trakt, A and B
 
     /** The rig loaded for A (slot 1), both slots' files holding their local show, Trakt connected and holding Y. */
-    private fun enterTrakt(): CountingAuth {
-        val trakt = register(CountingAuth(TrackingProviderId.TRAKT, initial = true))
+    private fun enterTrakt(): FakeAuth {
+        val trakt = register(FakeAuth(TrackingProviderId.TRAKT, initial = true))
         val r = ProviderOwnerRig()
         rig = r
         r.enter()
@@ -267,15 +268,15 @@ class FollowedShowsEqualValueTest {
 
     @Test
     fun trakt_aWipeOfTheTrackerRowsAndTheirEqualReinstallRecomputesFollowedShows() {
-        val trakt = enterTrakt()
+        enterTrakt()
         val seen = TraktProgressRepository.uiState.value.version
         starve()
-        trakt.recomputes.drainPermits()
+        recomputes.drainPermits()
         TraktProgressRepository.resetStateForTest()
         TraktProgressRepository.seedRemoteForTest(listOf(series(y)))
         assertTrue(TraktProgressRepository.uiState.value.version > seen, "the equal rows carry a later version")
         unstarve()
-        assertTrue(trakt.recomputes.tryAcquire(10, TimeUnit.SECONDS), "the equal re-install was delivered and followedShows recomputed")
+        assertTrue(recomputes.tryAcquire(10, TimeUnit.SECONDS), "the equal re-install was delivered and followedShows recomputed")
         assertEquals(setOf(aLocal, y), awaitShows { y in it })
     }
 
@@ -323,7 +324,7 @@ class FollowedShowsEqualValueTest {
     /** Base mode, Simkl connected (fake auth), its sync state holding [sessionId]'s row, followed. */
     private fun enterSimkl(sessionId: Long): String {
         IdentityGate.barrierMode = false
-        register(CountingAuth(TrackingProviderId.SIMKL, initial = true))
+        register(FakeAuth(TrackingProviderId.SIMKL, initial = true))
         simklTouched = true
         WatchProgressRepository.ensureLoaded()
         SimklProgressRepository.ensureLoaded()
@@ -416,25 +417,25 @@ class FollowedShowsEqualValueTest {
     @Test
     fun mdbList_aResetAndAnEqualStateConflatingWhileTheCollectorsAreHeldAreDeliveredAndRecomputeFollowedShows() {
         IdentityGate.barrierMode = false
-        val counter = register(CountingAuth(TrackingProviderId.TRAKT, initial = true))
+        register(FakeAuth(TrackingProviderId.TRAKT, initial = true))
         mdbListTouched = true
         WatchProgressRepository.ensureLoaded()
         val rows = MdbListSyncState(snapshot = MdbListSyncSnapshot(accountId = 7L, isInitialized = true))
         mdbListState.value = rows
         // The collector saw these rows: one recompute follows the write.
-        counter.recomputes.drainPermits()
+        recomputes.drainPermits()
         mdbListState.value = rows.copy(isLoading = true)
-        assertTrue(counter.recomputes.tryAcquire(10, TimeUnit.SECONDS), "the MDBList collector is live")
+        assertTrue(recomputes.tryAcquire(10, TimeUnit.SECONDS), "the MDBList collector is live")
         mdbListState.value = rows
-        assertTrue(counter.recomputes.tryAcquire(10, TimeUnit.SECONDS), "and saw the rows")
+        assertTrue(recomputes.tryAcquire(10, TimeUnit.SECONDS), "and saw the rows")
         val seen = mdbListState.value.version
 
         starve()
-        counter.recomputes.drainPermits()
+        recomputes.drainPermits()
         mdbListState.value = MdbListSyncState() // the reset
         mdbListState.value = rows // the equal rows
         assertTrue(mdbListState.value.version > seen, "the equal rows carry a later version")
         unstarve()
-        assertTrue(counter.recomputes.tryAcquire(10, TimeUnit.SECONDS), "the equal rows were delivered and followedShows recomputed")
+        assertTrue(recomputes.tryAcquire(10, TimeUnit.SECONDS), "the equal rows were delivered and followedShows recomputed")
     }
 }

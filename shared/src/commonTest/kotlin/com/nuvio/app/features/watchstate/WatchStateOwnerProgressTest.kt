@@ -230,7 +230,7 @@ class WatchStateOwnerProgressTest {
         assertIs<LoadState.Held>(state)
         assertEquals(h.account, state.account)
         assertEquals(1, state.slot)
-        assertEquals(1L, state.seq)
+        assertEquals(h.seqBase + 1L, state.seq)
         assertTrue(store.installs.isEmpty(), "nothing was installed")
         assertEquals(emptyList(), store.memory)
         assertNull(WatchStateOwner.view.value.ref, "nothing is shown")
@@ -258,7 +258,7 @@ class WatchStateOwnerProgressTest {
             other.start()
             WatchStateOwner.beforeInstallForTest = { other.setRows(emptyList(), 1) }
             other.loadInApply()
-            assertEquals(LoadState.Unloaded(1L), other.loaded())
+            assertEquals(LoadState.Unloaded(other.seqBase + 1L), other.loaded())
             assertTrue(other.store.installs.isEmpty())
             assertTrue(other.reloads.isEmpty())
         } finally {
@@ -277,9 +277,9 @@ class WatchStateOwnerProgressTest {
         val state = h.loaded()
         assertIs<LoadState.Loaded>(state)
         assertEquals(refB, state.ref)
-        assertEquals(2L, state.seq)
-        assertEquals(listOf(refA to 1L, refB to 2L), store.installs.map { it.ref to it.seq })
-        assertEquals(2L, WatchStateOwner.installedSeq.value)
+        assertEquals(h.seqBase + 2L, state.seq)
+        assertEquals(listOf(refA to h.seqBase + 1L, refB to h.seqBase + 2L), store.installs.map { it.ref to it.seq })
+        assertEquals(h.seqBase + 2L, WatchStateOwner.installedSeq.value)
         assertEquals(refB, WatchStateOwner.view.value.ref)
         assertTrue(h.reloads.isEmpty())
     }
@@ -290,7 +290,7 @@ class WatchStateOwnerProgressTest {
         h.loadInWindow(1)
         val state = h.loaded()
         assertIs<LoadState.Loaded>(state)
-        assertEquals(1L, state.seq)
+        assertEquals(h.seqBase + 1L, state.seq)
         assertEquals(1, store.installs.size)
         assertTrue(h.reloads.isEmpty())
     }
@@ -309,7 +309,7 @@ class WatchStateOwnerProgressTest {
         val ref = h.load(1)
         assertEquals(Incarnation.Server("srv-replacement"), ref.incarnation)
         assertEquals(1, h.reloads.size, "one reload request for the one replacement")
-        assertEquals(2L, (h.loaded() as LoadState.Loaded).seq)
+        assertEquals(h.seqBase + 2L, (h.loaded() as LoadState.Loaded).seq)
     }
 
     @Test

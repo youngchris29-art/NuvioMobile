@@ -1,5 +1,6 @@
 package com.nuvio.app.core.identity
 
+import com.nuvio.app.features.watchstate.resetOwnerJobsForTest
 import co.touchlab.kermit.LogWriter
 import co.touchlab.kermit.Logger
 import co.touchlab.kermit.Severity
@@ -133,7 +134,7 @@ class AuthDriverOrderOwnerTest {
                     if (IdentityGate.barrierMode) WatchStateOwner.clear()
                 } finally {
                     IdentityGate.barrierMode = false
-                    WatchStateOwner.resetForTest()
+                    resetOwnerJobsForTest()
                     WatchProgressRepository.ownedPersistQueue.resetForTest()
                     WatchProgressRepository.nuvioSignedInForTest = null
                     WatchProgressRepository.providerAuthenticatedForTest = null
@@ -210,7 +211,7 @@ class AuthDriverOrderOwnerTest {
      */
     private fun prepareLaunch() {
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
-        WatchStateOwner.resetForTest()
+        resetOwnerJobsForTest()
         WatchProgressRepository.ownedPersistQueue.resetForTest()
         profiles = ProfileState()
         WatchStateOwner.profileState = { profiles }

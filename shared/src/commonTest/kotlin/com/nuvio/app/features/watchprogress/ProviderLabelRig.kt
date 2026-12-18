@@ -12,10 +12,12 @@ import com.nuvio.app.features.tracking.ProviderLabel
 import com.nuvio.app.features.tracking.TrackingProgressProvider
 import com.nuvio.app.features.tracking.TrackingProviderRegistry
 import com.nuvio.app.features.tracking.WatchProgressSource
+import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.progressApplyStartTargets
+import com.nuvio.app.features.watchstate.resetOwnerJobsForTest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 
@@ -73,13 +75,18 @@ internal class ProviderOwnerRig {
     )
 
     fun enter(adapter: com.nuvio.app.features.watching.sync.ProgressSyncAdapter = RecordingSyncAdapter()) {
+        // O1b isolation (addendum 3, C2), before the first profile select: no owner job of an earlier
+        // class still runs, and the requested source is the default (TRAKT); the tests set their own.
+        resetOwnerJobsForTest()
+        com.nuvio.app.testing.PersistedSignInKeys.blankTrackingSettings("ProviderLabelRig")
         originalAdapter = WatchProgressRepository.syncAdapter
         WatchProgressRepository.syncAdapter = adapter
         activeSlot = 1
         ProfileRepository.selectProfile(1)
         resetIdentityForTest(slot = 1, serial = 1, activeSlot = { activeSlot })
-        WatchStateOwner.resetForTest()
+        resetOwnerJobsForTest()
         WatchProgressRepository.ownedPersistQueue.resetForTest()
+        WatchedRepository.ownedWatchedQueue.resetForTest()
         OwnerFixture.profiles = stateFor(1)
         WatchStateOwner.profileState = { OwnerFixture.profiles }
         WatchStateOwner.launchReload = {}

@@ -80,18 +80,18 @@ class OwedPublicationSeamTest {
     private var originalProfiles: ProfileState? = null
     private var starveRelease: CountDownLatch? = null
 
+    /** One permit per recompute of `followedShows` (the production probe; O1b (B) left `ensureLoaded` out of it). */
+    private val recomputes = java.util.concurrent.Semaphore(0)
+
     private class FakeTraktAuth(initial: Boolean) : TrackingAuthProvider {
         val flag = MutableStateFlow(initial)
-        val recomputes = java.util.concurrent.Semaphore(0)
         override val descriptor = TrackingProviderDescriptor(
             id = TrackingProviderId.TRAKT,
             displayName = "Trakt",
             capabilities = setOf(TrackingCapability.PROGRESS_READ),
         )
         override val isAuthenticated: StateFlow<Boolean> = flag
-        override fun ensureLoaded() {
-            recomputes.release()
-        }
+        override fun ensureLoaded() = Unit
         override fun onProfileChanged() = Unit
         override fun clearLocalState() = Unit
         override fun removeStoredProfile(profileId: Int) = Unit
@@ -100,6 +100,7 @@ class OwedPublicationSeamTest {
     @BeforeTest
     fun setUp() {
         PersistedSignInKeys.blank("OwedPublicationSeamTest")
+        WatchProgressRepository.followedShowsRecomputedForTest = { recomputes.release() }
         originalAdapter = WatchProgressRepository.syncAdapter
         WatchProgressRepository.syncAdapter = adapter
         val writer = object : LogWriter() {
@@ -114,6 +115,7 @@ class OwedPublicationSeamTest {
     @AfterTest
     fun tearDown() {
         unstarve()
+        WatchProgressRepository.followedShowsRecomputedForTest = null
         try {
             originalWriters?.let { Logger.setLogWriters(it) }
             originalProfiles?.let { ProfileRepository.setStateForTest(it) }
@@ -320,9 +322,9 @@ class OwedPublicationSeamTest {
         enter(WatchProgressSource.MDBLIST)
         val show = "tt-connected-$nonce"
         // Trakt holds the row but is not connected: the recompute this seed causes leaves it out.
-        fake.recomputes.drainPermits()
+        recomputes.drainPermits()
         TraktProgressRepository.seedRemoteForTest(listOf(series(show)))
-        assertTrue(fake.recomputes.tryAcquire(10, TimeUnit.SECONDS), "the seed's own recompute ran")
+        assertTrue(recomputes.tryAcquire(10, TimeUnit.SECONDS), "the seed's own recompute ran")
         drainDefault(rounds = 3)
         assertFalse(show in followed())
         drainLogs()

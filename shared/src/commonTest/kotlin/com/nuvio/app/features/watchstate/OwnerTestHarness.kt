@@ -282,10 +282,18 @@ internal class OwnerHarness(
 
     fun setRuntime(state: BarrierState) = IdentityRuntime.setForTest(state)
 
+    /**
+     * The owner's seq after [start]'s reset: this harness's first load is `seqBase + 1`. O1b flake
+     * isolation: the reset never restarts the seq at 0, so tests assert seqs relative to it.
+     */
+    var seqBase: Long = 0
+        private set
+
     fun start(slot: Int = 1, rows: List<NuvioProfile> = listOf(row(slot))) {
         activeSlot = slot
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { activeSlot })
-        WatchStateOwner.resetForTest()
+        resetOwnerJobsForTest()
+        seqBase = WatchStateOwner.loadStateForTest().seq
         setRows(rows, slot)
         WatchStateOwner.profileState = { profiles }
         WatchStateOwner.launchReload = { request -> synchronized(reloadLock) { reloadList += request } }
@@ -343,9 +351,12 @@ internal class OwnerHarness(
 
     fun stop() {
         IdentityGate.barrierMode = false
-        WatchStateOwner.resetForTest()
-        store.close()
-        watched.close()
-        resetIdentityForTest()
+        try {
+            resetOwnerJobsForTest()
+        } finally {
+            store.close()
+            watched.close()
+            resetIdentityForTest()
+        }
     }
 }

@@ -173,6 +173,7 @@ class CompletionCascadeBoundTest {
 
         assertFalse(progressInView("tt-switch"), "progress row")
         assertFalse(watchedInView("tt-switch"), "watched mark")
+        awaitWatchedPersisted("CompletionCascadeBoundTest.aSaveForAProfileThatIsNoLongerLoaded")
         for (slot in 1..2) assertFalse(persisted(slot, "tt-switch"), "persisted for slot $slot")
         assertTrue(lines.any { "save dropped" in it && "tt-switch" in it }, lines.toString())
         Thread.sleep(200)

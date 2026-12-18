@@ -59,6 +59,28 @@ object PersistedSignInKeys {
         TraktSettingsRepository.clearLocalState()
         SimklAuthRepository.clearLocalState()
     }
+
+    /**
+     * O1b (2026-12-18): the stored tracking settings (the watch-progress source among them) blanked
+     * on every slot, and the repository's memory reset to its defaults (requested source TRAKT).
+     * Sign-ins are untouched, so a class may seed one before calling this. A source an earlier
+     * class stored can then never come back through a later load of the settings.
+     */
+    fun blankTrackingSettings(owner: String, slots: List<Int> = ALL_SLOTS) {
+        val saved = ActiveProfileProvider.provider
+        try {
+            for (slot in slots) {
+                ActiveProfileProvider.provider = ActiveProfileIdProvider { slot }
+                if (!TraktSettingsStorage.loadPayload().isNullOrBlank()) {
+                    println("[PersistedSignInKeys] $owner found a leftover on slot $slot: [trakt_settings]")
+                }
+                TraktSettingsStorage.savePayload("")
+            }
+        } finally {
+            ActiveProfileProvider.provider = saved
+        }
+        TraktSettingsRepository.clearLocalState()
+    }
 }
 
 /** O1a r6: removes the keys [PersistedSignInKeys.blank] emptied and forces the write-back (Apple); no-op on the JVM. */

@@ -1565,6 +1565,22 @@ object WatchedRepository {
         observerBinding = null
     }
 
+    /**
+     * Tests (O1b flake isolation, reading 2026-12-18, D2): [clearLocalState] (cancels the account
+     * scope: the observer and the sends), then [stopExtraKeysObserver] (clears [observerBinding], so an
+     * earlier class's binding cannot block the next start). Returns the cancelled jobs (the old account
+     * scope's job and the observer) for the caller to join.
+     */
+    internal fun resetJobsForTest(): List<Job> {
+        val cancelled = listOfNotNull(synchronized(accountScopeLock) { accountScopeJob }, extraKeysObserverJob)
+        clearLocalState()
+        stopExtraKeysObserver()
+        return cancelled
+    }
+
+    /** Tests (D3): the job of [ownedScope], whose children are the watched queue's writes. */
+    internal val ownedScopeJobForTest: Job get() = ownedScope.coroutineContext[Job]!!
+
     // ---- O1b D3 (W3): every mutation is an owner section bound to Profile(ref) (the loaded owner's when
     // [ref] is null). Base mode runs each block at once with the tip's publish and synchronous save.
 

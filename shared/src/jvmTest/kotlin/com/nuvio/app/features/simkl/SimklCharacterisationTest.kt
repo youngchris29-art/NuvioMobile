@@ -1,5 +1,6 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.features.watchstate.resetOwnerJobsForTest
 import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.profile.ActiveProfileIdProvider
@@ -48,6 +49,10 @@ class SimklCharacterisationTest {
 
     @BeforeTest
     fun install() {
+        // O1b isolation (addendum 3, C2), before the first profile select: no owner job of an earlier
+        // class still runs, and the requested source is the default (TRAKT).
+        resetOwnerJobsForTest()
+        com.nuvio.app.testing.PersistedSignInKeys.blankTrackingSettings("SimklCharacterisationTest")
         PersistedSignInKeys.blank("SimklCharacterisationTest")
         IdentityGate.resetForTest()
         assertFalse(IdentityGate.barrierMode, "the characterisation runs in base mode")

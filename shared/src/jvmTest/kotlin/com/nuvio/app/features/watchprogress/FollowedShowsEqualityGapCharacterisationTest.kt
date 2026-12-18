@@ -43,31 +43,32 @@ import kotlin.test.assertTrue
  * repeated Y is a value unequal to the one the collector last saw and the resumed collector delivers it.
  *
  * Determinism: `Dispatchers.Default` is starved (one blocked task per CPU worker) so the collector provably
- * cannot run during the reset and the repeated seed. A recompute is observed through the fake Trakt auth
- * provider's `ensureLoaded()` calls: `publishFollowedShows` reaches it through
- * `TrackingProviderRegistry.isAuthenticated`. Each call releases a semaphore permit, so the recompute after
- * the release is awaited (the timeout is only a safety net), not inferred from a drained pool.
+ * cannot run during the reset and the repeated seed. A recompute is observed through the production probe
+ * `WatchProgressRepository.followedShowsRecomputedForTest`, called by each `publishFollowedShows` recompute.
+ * Each call releases a semaphore permit, so the recompute after the release is awaited (the timeout is only
+ * a safety net), not inferred from a drained pool.
+ *
+ * Recorded test: O1b (B) (2026-12-18) changed only its recompute probe (formerly the fake Trakt auth's `ensureLoaded()`); every assertion is unchanged.
  */
 class FollowedShowsEqualityGapCharacterisationTest {
     private class CountingTraktAuth : TrackingAuthProvider {
-        val ensureLoadedCalls = AtomicInteger(0)
-        val recomputes = Semaphore(0)
         override val descriptor = TrackingProviderDescriptor(
             id = TrackingProviderId.TRAKT,
             displayName = "Trakt",
             capabilities = setOf(TrackingCapability.PROGRESS_READ),
         )
         override val isAuthenticated: StateFlow<Boolean> = MutableStateFlow(true)
-        override fun ensureLoaded() {
-            ensureLoadedCalls.incrementAndGet()
-            recomputes.release()
-        }
+        override fun ensureLoaded() = Unit
         override fun onProfileChanged() = Unit
         override fun clearLocalState() = Unit
         override fun removeStoredProfile(profileId: Int) = Unit
     }
 
     private var originalAuth: TrackingAuthProvider? = null
+
+    /** The recompute probe's counts: every `publishFollowedShows` recompute adds one to each. */
+    private val recomputeCalls = AtomicInteger(0)
+    private val recomputes = Semaphore(0)
     private var barrierFixture = false
     private val release = CountDownLatch(1)
 
@@ -119,6 +120,10 @@ class FollowedShowsEqualityGapCharacterisationTest {
     @BeforeTest
     fun setUp() {
         PersistedSignInKeys.blank("FollowedShowsEqualityGapCharacterisationTest")
+        WatchProgressRepository.followedShowsRecomputedForTest = {
+            recomputeCalls.incrementAndGet()
+            recomputes.release()
+        }
     }
 
     @AfterTest
@@ -126,6 +131,7 @@ class FollowedShowsEqualityGapCharacterisationTest {
         release.countDown()
         try {
             WatchProgressRepository.providerAuthenticatedForTest = null
+            WatchProgressRepository.followedShowsRecomputedForTest = null
             TraktProgressRepository.resetStateForTest()
             TraktProgressRepository.resetSeamsForTest()
             originalAuth?.let { TrackingProviderRegistry.register(it) }
@@ -167,13 +173,13 @@ class FollowedShowsEqualityGapCharacterisationTest {
             }
         }
         assertTrue(started.await(10, TimeUnit.SECONDS), "could not occupy all $workers Default workers")
-        fake.recomputes.drainPermits()
-        val before = fake.ensureLoadedCalls.get()
+        recomputes.drainPermits()
+        val before = recomputeCalls.get()
 
         // Reset (R) then the identical Y, while the collector cannot run.
         TraktProgressRepository.resetStateForTest()
         TraktProgressRepository.seedRemoteForTest(listOf(series(y)))
-        assertEquals(before, fake.ensureLoadedCalls.get(), "starved: no recompute yet")
+        assertEquals(before, recomputeCalls.get(), "starved: no recompute yet")
         val repeated = TraktProgressRepository.uiState.value
         assertTrue(repeated.version > seenVersion, "the repeated Y carries a later version (${repeated.version} vs $seenVersion)")
         assertEquals(listOf(y), repeated.entries.map { it.parentMetaId }, "the rows are the same Y")
@@ -181,8 +187,8 @@ class FollowedShowsEqualityGapCharacterisationTest {
         release.countDown()
 
         // The fix: the resumed collector sees an unequal value and recomputes followedShows, with no further change.
-        assertTrue(fake.recomputes.tryAcquire(10, TimeUnit.SECONDS), "the repeated Y was delivered and followedShows recomputed")
-        assertTrue(fake.ensureLoadedCalls.get() > before, "recomputed (counter ${fake.ensureLoadedCalls.get()} vs $before)")
+        assertTrue(recomputes.tryAcquire(10, TimeUnit.SECONDS), "the repeated Y was delivered and followedShows recomputed")
+        assertTrue(recomputeCalls.get() > before, "recomputed (counter ${recomputeCalls.get()} vs $before)")
         assertEquals(setOf("tt-local", y), awaitShows { y in it }, "followedShows still carries Y")
 
         // The collector stays alive: a distinct value recomputes too.

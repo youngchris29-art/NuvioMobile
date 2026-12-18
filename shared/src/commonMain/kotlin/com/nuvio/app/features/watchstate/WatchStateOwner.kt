@@ -850,18 +850,26 @@ object WatchStateOwner {
 
     internal fun loadStateForTest(): LoadState = loadState()
 
-    internal fun resetForTest() {
-        driverJob?.cancel()
+    /**
+     * Tests: the owner back to nothing loaded. O1b flake isolation (reading 2026-12-18, D1): the
+     * counters never repeat across resets. The seq moves to the next multiple of 1000 past the last
+     * one, and the source generations and the debt counter are kept, so a ticket, binding or stamp a
+     * job from an earlier class still holds can never match one of the next class. Returns every job
+     * it cancelled (the driver, the owed pulls, the reload launches: all of [scope]'s children), for
+     * the caller to join (commonTest `resetOwnerJobsForTest`).
+     */
+    internal fun resetForTest(): List<Job> {
+        val cancelled = buildList {
+            driverJob?.let { add(it) }
+            synchronized(owedPullLock) { owedPullJobs.values.forEach { add(it.second) } }
+            addAll(scope.coroutineContext[Job]?.children.orEmpty())
+        }.distinct()
+        cancelled.forEach { it.cancel() }
         driverJob = null
-        synchronized(owedPullLock) {
-            owedPullJobs.values.forEach { it.second.cancel() }
-            owedPullJobs.clear()
-        }
+        synchronized(owedPullLock) { owedPullJobs.clear() }
         IdentityLocks.withCommit {
-            load = LoadState.Unloaded(0)
+            load = LoadState.Unloaded((load.seq / SEQ_STRIDE_FOR_TEST + 1) * SEQ_STRIDE_FOR_TEST)
             lastPulledSeq.fill(-1)
-            sourceGeneration.fill(0)
-            debtCounter = 0
             observerDebt = null
             reloadRequestedFor = null
             _view.value = WatchView.empty(0, baseMode = true)
@@ -876,7 +884,11 @@ object WatchStateOwner {
         launchReload = { request -> scope.launch { IdentityBarrier.selectProfile(request) } }
         applyStartTargets = emptyList()
         beforeInstallForTest = {}
+        return cancelled
     }
+
+    /** Tests: the seq step of [resetForTest] (a class's first load is `k * 1000 + 1`). */
+    internal const val SEQ_STRIDE_FOR_TEST: Long = 1000
 }
 
 /**

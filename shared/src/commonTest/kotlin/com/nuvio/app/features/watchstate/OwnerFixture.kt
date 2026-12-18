@@ -22,6 +22,14 @@ import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.WatchProgressStorage
 import com.nuvio.app.features.watchprogress.toStoredStamp
 import com.nuvio.app.features.watchprogress.watchProgressPayloadKey
+import com.nuvio.app.features.watching.application.WatchingActions
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.TimeSource
 
 /**
  * Ownership spec O1a, T11 (the coordinator's ruling of 2026-12-15): the barrier-mode fixture the
@@ -62,8 +70,8 @@ internal object OwnerFixture {
         watchedPull: (suspend (Long) -> PullJobEnd?)? = null,
     ): ProfileRef {
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
-        WatchStateOwner.resetForTest()
-        // The owner's seq restarts at 0; the process-wide queues must not remember a higher one.
+        resetOwnerJobsForTest()
+        // The process-wide queues start fresh (the owner's seq moved on, so they remember none of it).
         WatchProgressRepository.ownedPersistQueue.resetForTest()
         WatchedRepository.ownedWatchedQueue.resetForTest()
         val active = rows.first { it.profileIndex == slot }
@@ -130,14 +138,79 @@ internal object OwnerFixture {
             if (IdentityGate.barrierMode) WatchStateOwner.clear()
         } finally {
             IdentityGate.barrierMode = false
-            WatchStateOwner.resetForTest()
-            WatchProgressRepository.ownedPersistQueue.resetForTest()
-            WatchedRepository.ownedWatchedQueue.resetForTest()
-            WatchProgressRepository.nuvioSignedInForTest = null
-            WatchProgressRepository.providerAuthenticatedForTest = null
-            WatchProgressRepository.resetMetaFetcherForTest()
-            WatchProgressStorage.removeKey(watchProgressPayloadKey(slot))
-            resetIdentityForTest()
+            try {
+                resetOwnerJobsForTest()
+            } finally {
+                WatchProgressRepository.ownedPersistQueue.resetForTest()
+                WatchedRepository.ownedWatchedQueue.resetForTest()
+                WatchProgressRepository.nuvioSignedInForTest = null
+                WatchProgressRepository.providerAuthenticatedForTest = null
+                WatchProgressRepository.resetMetaFetcherForTest()
+                WatchProgressStorage.removeKey(watchProgressPayloadKey(slot))
+                resetIdentityForTest()
+            }
+        }
+    }
+}
+
+/** O1b flake isolation (reading 2026-12-18, D5): how long a cancelled job or a busy writer may take to end. */
+internal const val OWNER_JOB_JOIN_TIMEOUT_MS: Long = 5_000
+
+/**
+ * O1b flake isolation (the reading of 2026-12-18, section D, items 1 to 5), test-only: the owner and
+ * the jobs around it back to rest, so nothing an earlier class started is still running (or mid-fetch)
+ * when the next one begins.
+ *  1. [WatchStateOwner.resetForTest]: nothing loaded, the counters moved on (never repeated);
+ *  2. [WatchedRepository.resetJobsForTest]: the account scope (observer, sends) cancelled, the
+ *     observer stopped and its binding cleared;
+ *  3. the watched queue's writer on WR's owned scope left to go idle, then joined;
+ *  4. [WatchingActions.cancelActionsForTest]: the action launches (series reconcile) cancelled;
+ *  5. every cancelled job joined within [timeoutMs]; one still running fails loudly with its name.
+ * Call it where the owner was reset before (the fixtures' enter and exit, a class's setUp).
+ */
+internal fun resetOwnerJobsForTest(timeoutMs: Long = OWNER_JOB_JOIN_TIMEOUT_MS) {
+    val cancelled = buildList {
+        addAll(WatchStateOwner.resetForTest())
+        addAll(WatchedRepository.resetJobsForTest())
+        addAll(WatchingActions.cancelActionsForTest())
+    }
+    runBlocking {
+        val stuck = cancelled.filter { job -> job.cancel(); withTimeoutOrNull(timeoutMs) { job.join() } == null }
+        check(stuck.isEmpty()) { "[O1b reset] cancelled jobs still running after $timeoutMs ms: ${stuck.joinToString { describeJobForTest(it) }}" }
+        // D3: the queue's writer ends on its own (a write chains the next in its finally); wait for idle.
+        val writer = WatchedRepository.ownedScopeJobForTest
+        val start = TimeSource.Monotonic.markNow()
+        while (writer.children.any { it.isActive }) {
+            if (start.elapsedNow().inWholeMilliseconds > timeoutMs) {
+                error("[O1b reset] the watched queue writer is still busy after $timeoutMs ms: ${writer.children.filter { it.isActive }.joinToString { describeJobForTest(it) }.ifEmpty { "-" }}")
+            }
+            writer.children.filter { it.isActive }.forEach { withTimeoutOrNull(50) { it.join() } }
+            delay(1)
+        }
+    }
+}
+
+/** A job's coroutine name (and its active children's, for a scope's job), for the reset's failure message. */
+internal fun describeJobForTest(job: Job): String {
+    val name = (job as? CoroutineScope)?.coroutineContext?.get(CoroutineName)?.name ?: job.toString()
+    val children = job.children.filter { it.isActive }.map(::describeJobForTest).toList()
+    return if (children.isEmpty()) name else "$name[${children.joinToString()}]"
+}
+
+/**
+ * O1b (2026-12-18): waits until the owned watched persist queue has nothing pending or in flight, so a
+ * test that reads the watched file (WatchedStorage) after an owner commit, a mutation or a pull apply
+ * reads that write. Until O1b the watched persist was synchronous (WatchedRepository.persist saved the
+ * file in the call); O1b queues it (W1, W3), so a read at once can see the file from before the write.
+ * Call it outside any owner section: the queue's writer reports back through the owner. Fails by [what].
+ */
+internal fun awaitWatchedPersisted(what: String, timeoutMs: Long = 5_000) {
+    val start = kotlin.time.TimeSource.Monotonic.markNow()
+    while (true) {
+        val work = com.nuvio.app.features.watched.WatchedRepository.ownedWatchedQueue.accountsWithWork()
+        if (work.isEmpty()) return
+        check(start.elapsedNow().inWholeMilliseconds < timeoutMs) {
+            "watched persist still queued after $timeoutMs ms ($what): accounts with work=$work"
         }
     }
 }

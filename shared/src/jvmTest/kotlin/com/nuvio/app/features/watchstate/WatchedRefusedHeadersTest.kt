@@ -87,6 +87,7 @@ class WatchedRefusedHeadersTest {
 
     /** What is on disk for Trakt in [slot], decoded through the same expansion the load path uses. */
     private fun storedTrakt(slot: Int): Stored {
+        awaitWatchedPersisted("WatchedRefusedHeadersTest.storedTrakt($slot)")
         val payload = json.decodeFromString<StoredWatchedPayload>(WatchedStorage.loadPayload(slot).orEmpty())
         val provider = payload.providerPayloads[TrackingProviderId.TRAKT.storageId] ?: return Stored(emptySet(), emptySet())
         return Stored(
@@ -100,6 +101,9 @@ class WatchedRefusedHeadersTest {
 
     @BeforeTest
     fun enter() {
+        // O1b isolation (addendum 3, C2), before the first profile select: no owner, WR or action job
+        // of an earlier class still runs. The class sets its own source (NUVIO_SYNC) below.
+        resetOwnerJobsForTest()
         PersistedSignInKeys.blank("WatchedRefusedHeadersTest")
         // LibraryRepository's connection observer (process-wide, no stop) calls prepare() on every
         // connected library provider when Trakt connects, whatever the library source: Trakt's

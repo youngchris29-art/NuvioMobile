@@ -1011,6 +1011,8 @@ object WatchProgressRepository {
     // Test seams (T11 barrier sweep): null in production.
     internal var nuvioSignedInForTest: (() -> Boolean)? = null
     internal var providerAuthenticatedForTest: ((TrackingProviderId) -> Boolean)? = null
+    /** Tests: called each time [publishFollowedShows] recomputes the followed-shows row. Null in production. */
+    internal var followedShowsRecomputedForTest: (() -> Unit)? = null
     internal var metaFetcher: suspend (String, String) -> MetaDetails? = { type, id -> MetaDetailsRepository.fetch(type, id) }
     internal fun resetMetaFetcherForTest() {
         metaFetcher = { type, id -> MetaDetailsRepository.fetch(type, id) }
@@ -2655,13 +2657,16 @@ object WatchProgressRepository {
 
     private fun publishFollowedShows() {
         OwnerGuard.check("followedShows")
+        followedShowsRecomputedForTest?.invoke()
         _followedShows.value = unionFollowedShowEntries(
             nuvioEntries = localEntriesSnapshot(),
             // CONNECTED providers only. Disconnecting Trakt clears its credentials but not
             // `TraktProgressRepository`, so an unfiltered union would keep serving that history to
             // the Upcoming row for the rest of the session.
+            // O1b (B): the PUBLISHED sign-in, with no load (the fan-out loads each provider before
+            // the owner's load; the `connectedProviderIds` collector republishes on every flip).
             providerEntries = TrackingProviderRegistry.progressProviders()
-                .filter { provider -> TrackingProviderRegistry.isAuthenticated(provider.providerId) }
+                .filter { provider -> TrackingProviderRegistry.authProvider(provider.providerId)?.isAuthenticated?.value == true }
                 .flatMap { provider -> providerSnapshot(provider).entries },
         )
     }

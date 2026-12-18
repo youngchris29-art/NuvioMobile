@@ -83,13 +83,30 @@ internal class MdbListSyncTestHarness(coroutineScope: CoroutineScope) {
     )
 
     fun switch(profileId: Int, accountId: Long? = null) {
+        // The profile's stored sign-in is written before the store selects it, as the app has it on
+        // disk before a switch: the sync collector (keyed on the active profile and the auth scope)
+        // never observes the profile signed out, which would remove its seeded snapshot (O1b, 2026-12-18).
+        val seededBeforeSelect = accountId != null && http.store.scope().profileId != profileId
+        if (seededBeforeSelect) {
+            http.persistence.write(
+                profileId,
+                switchJson.encodeToString(
+                    MdbListStoredAuth(
+                        tokens = MdbListTokens("access-one", "refresh-one", http.now + 120_000L),
+                        user = MdbListUser(accountId, "viewer-$accountId"),
+                    ),
+                ),
+            )
+        }
         activeProfile.value = profileId
         http.store.selectProfile(profileId)
-        if (accountId != null) {
+        if (accountId != null && !seededBeforeSelect) {
             http.connected()
             http.store.saveUser(MdbListUser(accountId, "viewer-$accountId"), http.store.scope())
         }
     }
+
+    private val switchJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
 }
 
 internal fun mdbListTestMovie(id: Long = 1) = MdbListWatchedRecord(

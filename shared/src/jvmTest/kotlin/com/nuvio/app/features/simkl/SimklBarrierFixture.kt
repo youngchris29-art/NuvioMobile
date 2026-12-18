@@ -1,5 +1,6 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.features.watchstate.resetOwnerJobsForTest
 import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.core.identity.BarrierState
@@ -43,6 +44,10 @@ internal class SimklBarrierFixture {
     private var savedProvider: ActiveProfileIdProvider = ActiveProfileProvider.provider
 
     fun setUp(barrier: Boolean = true) {
+        // O1b isolation (addendum 3, C2), before the first profile select: no owner job of an earlier
+        // class still runs, and the requested source is the default (TRAKT).
+        resetOwnerJobsForTest()
+        com.nuvio.app.testing.PersistedSignInKeys.blankTrackingSettings("SimklBarrierFixture")
         PersistedSignInKeys.blank("SimklBarrierFixture")
         SimklTestHooks.resetForTest()
         savedProvider = ActiveProfileProvider.provider

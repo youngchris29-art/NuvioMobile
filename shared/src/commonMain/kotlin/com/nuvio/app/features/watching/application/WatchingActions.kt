@@ -26,6 +26,7 @@ import com.nuvio.app.features.watchstate.ProfileRef
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
@@ -38,6 +39,10 @@ object WatchingActions {
 
     /** Tests: how an asynchronous action body is launched (B-T6 runs one after a switch). */
     internal var launchAction: (suspend () -> Unit) -> Unit = { body -> actionScope.launch { body() } }
+
+    /** Tests (O1b flake isolation, reading 2026-12-18, D4): cancels every launch on [actionScope] and returns them to join. */
+    internal fun cancelActionsForTest(): List<Job> =
+        actionScope.coroutineContext[Job]?.children.orEmpty().toList().onEach { it.cancel() }
 
     /**
      * Fork (tvOS): fire-and-forget [togglePosterWatched] for Swift, launched on [actionScope].

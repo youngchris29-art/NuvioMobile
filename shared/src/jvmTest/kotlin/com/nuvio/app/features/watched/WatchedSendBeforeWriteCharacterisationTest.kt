@@ -11,6 +11,7 @@ import com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator
 import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.awaitWatchedPersisted
 import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
 import com.nuvio.app.testing.PersistedSignInKeys
 import java.util.concurrent.ConcurrentHashMap
@@ -240,6 +241,7 @@ class WatchedSendBeforeWriteCharacterisationTest {
         killAfterTheSend(old, sent = { pushes(id) == 2 && server.rows.containsKey(keyOf(item(id))) }) { WatchedRepository.markWatched(item(id), ref) }
         val serverMarkedAt = assertNotNull(server.rows[keyOf(item(id))]).markedAtEpochMs
         assertNotEquals(oldMarkedAt, serverMarkedAt, "the server holds the newer mark")
+        awaitWatchedPersisted("WatchedSendBeforeWriteCharacterisationTest.assertMarkRestored($id)")
         assertEquals(oldMarkedAt, assertNotNull(storedItem(id)).markedAtEpochMs, "the kill left the old file")
         assertEquals(dirty, dirtyInFile(id))
 

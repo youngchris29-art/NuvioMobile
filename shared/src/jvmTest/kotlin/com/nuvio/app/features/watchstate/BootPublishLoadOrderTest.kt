@@ -150,7 +150,7 @@ class BootPublishLoadOrderTest {
                     if (IdentityGate.barrierMode) WatchStateOwner.clear()
                 } finally {
                     IdentityGate.barrierMode = false
-                    WatchStateOwner.resetForTest()
+                    resetOwnerJobsForTest()
                     WatchProgressRepository.ownedPersistQueue.resetForTest()
                     WatchProgressRepository.nuvioSignedInForTest = null
                     WatchProgressRepository.providerAuthenticatedForTest = null
@@ -224,7 +224,7 @@ class BootPublishLoadOrderTest {
     /** [launch] up to, not including, the publish: boot barrier, owner, hooks. [profilesOf] is the list in memory. */
     private fun prepareLaunch(profilesOf: Who, ensureLoaded: () -> Unit = {}) {
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
-        WatchStateOwner.resetForTest()
+        resetOwnerJobsForTest()
         WatchProgressRepository.ownedPersistQueue.resetForTest()
         profiles = profileStateFor(profilesOf)
         WatchStateOwner.profileState = { profiles }
@@ -554,7 +554,7 @@ class BootPublishLoadOrderTest {
     /** Boots the owner like [launch] but publishes nothing: the barrier stays at its boot state (latestAccount None). */
     private fun prepareOwnerUnderNone() {
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
-        WatchStateOwner.resetForTest()
+        resetOwnerJobsForTest()
         WatchProgressRepository.ownedPersistQueue.resetForTest()
         profiles = profileStateFor(signedIn)
         WatchStateOwner.profileState = { profiles }
@@ -867,7 +867,7 @@ class BootPublishLoadOrderTest {
     fun codexR8P2RealSeam_a_aLeftLiveHoldInsideAWindowRetriesAfterTheCloseWithinTheDeadline() {
         val tag = "[Codex r8 P2 real seam a]"
         val problems = mutableListOf<String>()
-        WatchStateOwner.resetForTest()
+        resetOwnerJobsForTest()
         val realLaunchReload = WatchStateOwner.launchReload // the production default, captured before prepareLaunch replaces it
         seedStampedFor(guest, "tt-g1", "tt-g2")
         prepareLaunch(signedIn)
@@ -977,7 +977,7 @@ class BootPublishLoadOrderTest {
     fun codexR8P2RealSeam_c_aQueuedRetryDoesNotUndoALaterProfileChoice() {
         val tag = "[delta-2 P3 1 barrier]"
         val problems = mutableListOf<String>()
-        WatchStateOwner.resetForTest()
+        resetOwnerJobsForTest()
         val realLaunchReload = WatchStateOwner.launchReload
         prepareLaunch(signedIn)
         WatchStateOwner.launchReload = realLaunchReload

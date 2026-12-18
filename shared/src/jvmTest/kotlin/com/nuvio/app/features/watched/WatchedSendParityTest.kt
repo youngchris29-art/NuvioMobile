@@ -12,6 +12,7 @@ import com.nuvio.app.features.watchstate.LoadState
 import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.awaitWatchedPersisted
 import com.nuvio.app.features.watchstate.rules.PersistOutput
 import com.nuvio.app.testing.PersistedSignInKeys
 import java.util.concurrent.CopyOnWriteArrayList
@@ -287,6 +288,7 @@ class WatchedSendParityTest {
             "B-T14: the acknowledging write under another ref was not refused: $lines",
         )
         assertTrue(persisted.isEmpty(), "B-T14: the acknowledging write reached the queue under another ref")
+        awaitWatchedPersisted("WatchedSendParityTest.theAcknowledgingWriteRunsOnlyInASectionOfTheCapturedRef")
         assertFalse(acknowledged(), "B-T14: the acknowledgement landed in the replaced profile's file")
     }
 

@@ -22,6 +22,7 @@ import com.nuvio.app.features.watchstate.LoadState
 import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.awaitWatchedPersisted
 import com.nuvio.app.testing.PersistedSignInKeys
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
@@ -118,6 +119,7 @@ class WatchedActionsCaptureTest {
 
     /** Nothing of [ids] in the view, nor in either slot's watched file. */
     private fun assertWatchedUntouched(vararg ids: String) {
+        awaitWatchedPersisted("WatchedActionsCaptureTest.assertWatchedUntouched")
         for (id in ids) {
             assertFalse(WatchStateOwner.view.value.watched.items.any { it.id == id }, "$id in the view")
             for (slot in 1..2) assertFalse(WatchedStorage.loadPayload(slot).orEmpty().contains("\"$id\""), "$id in slot $slot's file")

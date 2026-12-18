@@ -15,6 +15,7 @@ import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.SectionResult
 import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.awaitWatchedPersisted
 import com.nuvio.app.testing.PersistedSignInKeys
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -104,6 +105,7 @@ class WatchedLazyLoadWipeTest {
     fun aLegacyWriteBetweenReadSlotAndTheInstallIsRefusedAndTheFileIsUnchanged() {
         writeWatchedFile(listOf("tt-file"))
         val ref = OwnerFixture.enter(slot = 1)
+        awaitWatchedPersisted("WatchedLazyLoadWipeTest.aLegacyWriteBetweenReadSlotAndTheInstall(before)")
         val raw = checkNotNull(WatchedStorage.loadKey(key)) { "the watched file is there before the reload" }
         val read = WatchedRepository.ownedWatchedStore.readSlot(1)
         val readIds = (read.decoded as StoredWatchedPayload).items.map { it.id }
@@ -126,6 +128,7 @@ class WatchedLazyLoadWipeTest {
             lines.any { it.startsWith("[WatchState] section watched.mark: PhaseRejected(") },
             "B-T2: the write during the apply is refused and logged; [WatchState] lines during it: $lines",
         )
+        awaitWatchedPersisted("WatchedLazyLoadWipeTest.aLegacyWriteBetweenReadSlotAndTheInstall(after)")
         assertEquals(raw, WatchedStorage.loadKey(key), "B-T2: the watched file is byte-unchanged")
         val view = WatchStateOwner.view.value
         assertEquals(readIds, view.watched.items.map { it.id }, "B-T2: the installed view equals what readSlot read")
@@ -192,6 +195,7 @@ class WatchedLazyLoadWipeTest {
         if (WatchStateOwner.view.value.ref == null) {
             assertTrue(runBlocking { ContinueWatchingNextUp.resolveEntries(10, WatchStateOwner.view.value, emptyList()) }.isEmpty())
         }
+        awaitWatchedPersisted("WatchedLazyLoadWipeTest.assertCentralEntryPointsInert($stage)")
         assertEquals(raw, WatchedStorage.loadKey(key), "B-T2: the watched file changed ($stage)")
         assertFlowsDark(stage)
     }
@@ -233,6 +237,7 @@ class WatchedLazyLoadWipeTest {
         }
         assertTrue(lines.any { it.startsWith("[WatchState] watched refused op=pullFromServer load=Loaded") }, "B-T2: a pull of slot 1 under slot 2's load: $lines")
         assertFalse(WatchedRepository.isWatched("tt-file", "movie"), "B-T2: slot 1's row visible after the switch")
+        awaitWatchedPersisted("WatchedLazyLoadWipeTest.theCentralEntryPointsLoadNothing(switch)")
         assertEquals(raw, WatchedStorage.loadKey(key), "B-T2: slot 1's file changed across the switch")
         assertFlowsDark("switch")
     }
@@ -265,6 +270,7 @@ class WatchedLazyLoadWipeTest {
         assertSame(view, WatchStateOwner.view.value, "the step published")
         assertEquals(load, WatchStateOwner.loadStateForTest())
         assertEquals(1, WatchedRepository.loadedProfileId, "the step loaded another slot")
+        awaitWatchedPersisted("WatchedLazyLoadWipeTest.theFanOutsWatchedStepIsANoOpInBarrierMode")
         assertEquals(raw, WatchedStorage.loadKey(key))
         assertFlowsDark("fan-out step")
     }

@@ -161,6 +161,7 @@ class CompletionCascadeWipeWindowTest {
     private fun seedOutgoingAccount() {
         assertTrue(cascadeLeaf("tt-old"), "seed: the cascade was refused")
         assertTrue(persistedSoon(1, "tt-old"), "seed: the outgoing account's item was not persisted")
+        awaitWatchedPersisted("CompletionCascadeWipeWindowTest.seedOutgoingAccount")
         assertTrue(heldInMemory("tt-old"), "seed: the outgoing account's item was not in memory")
     }
 
@@ -255,6 +256,7 @@ class CompletionCascadeWipeWindowTest {
 
         assertTrue(cascadeLeaf("tt-new"), "the next account's cascade was refused")
         assertTrue(persistedSoon(1, "tt-new"), "the next account's write was not persisted")
+        awaitWatchedPersisted("CompletionCascadeWipeWindowTest.assertNextAccountWritesOnlyItsOwnItem")
         assertFalse(persisted(1, "tt-old"), "outgoing account's item persisted by the next account's write")
         assertFalse(persisted(1, "tt-late"), "a dropped completion persisted with the next account's write")
         assertEquals(listOf("tt-new"), viewIds())
@@ -309,6 +311,7 @@ class CompletionCascadeWipeWindowTest {
     fun anUnloadedStoreIsNotLoadedByTheCascadeWhenTheOwnerHolds() {
         seedOutgoingAccount()
         memoryClear()
+        awaitWatchedPersisted("CompletionCascadeWipeWindowTest.anUnloadedStoreIsNotLoaded(before)")
         val raw = WatchedStorage.loadPayload(1)
         assertFalse(isLoaded(), "store still loaded after the memory clear")
         assertTrue(persisted(1, "tt-old"), "the file lost the seeded item")
@@ -318,6 +321,7 @@ class CompletionCascadeWipeWindowTest {
 
         assertFalse(isLoaded(), "the cascade loaded the store")
         assertTrue(viewIds().isEmpty(), "the cascade published rows: ${viewIds()}")
+        awaitWatchedPersisted("CompletionCascadeWipeWindowTest.anUnloadedStoreIsNotLoaded(after)")
         assertEquals(raw, WatchedStorage.loadPayload(1), "the cascade wrote the file")
         assertEquals(2, lines.size, lines.toString())
     }
@@ -334,6 +338,7 @@ class CompletionCascadeWipeWindowTest {
         assertTrue(cascadeLeaf("tt-old"), "a completion for an item already watched on disk was refused")
 
         assertEquals(setOf("tt-old"), viewIds().toSet(), "published state differs from the disk")
+        awaitWatchedPersisted("CompletionCascadeWipeWindowTest.afterTheOwnersReload")
         assertTrue(persisted(1, "tt-old"), "the item vanished from the file")
         assertEquals(0, lines.size, lines.toString())
     }

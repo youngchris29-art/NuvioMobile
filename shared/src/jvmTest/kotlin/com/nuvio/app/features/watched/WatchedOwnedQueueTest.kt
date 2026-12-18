@@ -11,6 +11,7 @@ import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.SectionResult
 import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.awaitWatchedPersisted
 import com.nuvio.app.features.watchstate.rules.PersistOutput
 import com.nuvio.app.features.watchstate.rules.PersistRequest
 import com.nuvio.app.testing.PersistedSignInKeys
@@ -158,6 +159,7 @@ class WatchedOwnedQueueTest {
         Thread.sleep(200)
 
         assertTrue(outputs.isEmpty(), "a refused section reached the queue: $outputs")
+        awaitWatchedPersisted("WatchedOwnedQueueTest.aRefusedMutationEnqueuesNothing")
         assertNull(WatchedStorage.loadKey(key), "a refused section wrote the file")
     }
 
@@ -217,6 +219,7 @@ class WatchedOwnedQueueTest {
         val view = WatchStateOwner.view.value
         assertEquals(listOf("tt-adopt"), view.watched.items.map { it.id }, "L4: the unstamped file is adopted")
         assertTrue(view.isWatched(WatchStateOwner.displayedActive(OwnerFixture.profiles), "tt-adopt", "movie"))
+        awaitWatchedPersisted("WatchedOwnedQueueTest.anUnstampedWatchedFileIsAdoptedIntoTheViewAndNeverWritten")
         assertEquals(raw, WatchedStorage.loadKey(key), "the install never writes the file")
         assertSame(legacyBefore, WatchedRepository.uiState.value, "D3: the install publishes only into the view, never _uiState")
         assertTrue(WatchedRepository.isWatched("tt-adopt", "movie"), "WR's read is the view's in barrier mode")
@@ -230,6 +233,7 @@ class WatchedOwnedQueueTest {
 
         assertIs<LoadState.Loaded>(WatchStateOwner.loadStateForTest(), "L3: quarantined, then the slot loads")
         assertTrue(WatchStateOwner.view.value.watched.items.isEmpty(), "L3: the watched store starts empty")
+        awaitWatchedPersisted("WatchedOwnedQueueTest.anotherIncarnationsWatchedFileIsQuarantinedIntoTheWatchedStore")
         assertNull(WatchedStorage.loadKey(key), "the live watched file was moved aside")
         val index = assertNotNull(WatchedStorage.loadKey(indexKey), "the watched store keeps its own index")
         val copies = Json.parseToJsonElement(index).jsonObject.keys

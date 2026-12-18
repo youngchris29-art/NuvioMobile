@@ -70,6 +70,10 @@ class MdbListWrapperAdmittedScopeTest {
 
     @BeforeTest
     fun enter() {
+        // O1b isolation (addendum 3, C2), before the first profile select: no owner job of an earlier
+        // class still runs, and the requested source is the default (TRAKT).
+        resetOwnerJobsForTest()
+        com.nuvio.app.testing.PersistedSignInKeys.blankTrackingSettings("MdbListWrapperAdmittedScopeTest")
         PersistedSignInKeys.blank("MdbListWrapperAdmittedScopeTest")
         OwnerFixture.enter(slot = 1)
         PlatformMdbListAuthPersistence.write(1, null)
