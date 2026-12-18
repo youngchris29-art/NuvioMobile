@@ -154,7 +154,7 @@ class CompletionCascadeBoundTest {
         // The fan-out moves everything to slot 2 (epoch 2) before the cascade starts.
         IdentityRuntime.setForTest(open(OwnerFixture.account, slot = 2, epoch = 2))
         IdentityRuntime.activeSlot = { 2 }
-        WatchedRepository.onProfileChanged(2)
+        legacyFanOutLoad(2)
         assertEquals(2, WatchedRepository.loadedProfileId)
 
         WatchingActions.onProgressEntryUpdated(movie("tt-switch"), syncRemote = true, bound = true, owner = owner)
@@ -187,5 +187,19 @@ class CompletionCascadeBoundTest {
         assertDroppedWithoutAnyWrite("tt-null", listOf(1, 2))
         assertNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-null-direct"), syncRemote = false, owner = null))
         assertFalse(persisted(1, "tt-null-direct"))
+    }
+
+    /**
+     * O1b W3 Stage B (D3): in barrier mode the fan-out's `watched` step no longer loads WR, so this
+     * test's stand-in for the tip's fan-out load runs the legacy load with barrier mode off for the
+     * call. Interim: W3's dark flows and W5's B-T7 rewrite of this class replace it.
+     */
+    private fun legacyFanOutLoad(slot: Int) {
+        IdentityGate.barrierMode = false
+        try {
+            WatchedRepository.onProfileChanged(slot)
+        } finally {
+            IdentityGate.barrierMode = true
+        }
     }
 }

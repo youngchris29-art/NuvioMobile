@@ -206,7 +206,7 @@ class CompletionCascadeWipeWindowTest {
         val published = IdentityGate.state.value
         assertTrue(published.phase is IdentityPhase.Open, "the gate did not open for the next account: ${published.phase}")
         assertEquals(other, published.scope.account, "the gate opened on the wrong account")
-        WatchedRepository.onProfileChanged(1)
+        legacyFanOutLoad(1)
     }
 
     private fun assertStoreUntouchedByLateCompletion() {
@@ -356,5 +356,19 @@ class CompletionCascadeWipeWindowTest {
         val payload = WatchedStorage.loadPayload(1).orEmpty()
         WatchedRepository.uiState.value.items.forEach { assertTrue(payload.contains(it.id), "published ${it.id} is not on disk") }
         assertEquals(0, lines.size, lines.toString())
+    }
+
+    /**
+     * O1b W3 Stage B (D3): in barrier mode the fan-out's `watched` step no longer loads WR, so this
+     * test's stand-in for the tip's fan-out load runs the legacy load with barrier mode off for the
+     * call. Interim: W3's dark flows and W5's B-T7 rewrite of this class replace it.
+     */
+    private fun legacyFanOutLoad(slot: Int) {
+        IdentityGate.barrierMode = false
+        try {
+            WatchedRepository.onProfileChanged(slot)
+        } finally {
+            IdentityGate.barrierMode = true
+        }
     }
 }

@@ -265,6 +265,8 @@ object WatchedRepository {
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.ensureLoaded()
         TrackingSettingsRepository.ensureLoaded()
+        // O1b D3 (as WPR:730): in barrier mode only the owner's load step loads; the observer is W4's.
+        if (IdentityGate.barrierMode) return
         if (!hasLoaded) {
             loadFromDisk(ProfileRepository.activeProfileId)
             activateEffectiveSource(
@@ -278,6 +280,8 @@ object WatchedRepository {
     }
 
     fun onProfileChanged(profileId: Int) {
+        // O1b D3: the fan-out's `watched` step does nothing in barrier mode; the owner's load step loads.
+        if (IdentityGate.barrierMode) return
         if (profileId == currentProfileId && hasLoaded) return
         loadFromDisk(profileId)
     }
