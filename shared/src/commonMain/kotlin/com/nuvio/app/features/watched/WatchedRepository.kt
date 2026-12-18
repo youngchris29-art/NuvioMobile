@@ -8,6 +8,7 @@ import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.WorkStamp
 import com.nuvio.app.features.watchstate.CredentialLoadGate
+import com.nuvio.app.features.watchstate.StagedWrite
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
@@ -1255,6 +1256,13 @@ object WatchedRepository {
         extraKeysObserverJob?.cancel()
         extraKeysObserverJob = null
     }
+
+    // ---- Ownership spec (O1b D2), barrier mode only. Not wired into persist() or any mutation (W3).
+    // The queue instance itself is held back: WR has no fixed scope (see the W2 report).
+
+    /** Q13: the data write to a temporary file, carrying the payload's stamp; the queue renames it (or discards it). */
+    internal fun watchedStagedWrite(slot: Int, payload: StoredWatchedPayload, writeId: Long): StagedWrite? =
+        WatchedStorage.stageKey(watchedPayloadKey(slot), "w$writeId", json.encodeToString(payload))?.let(StagedWrite::of)
 
     private fun persist() {
         val storedPayload = itemsStore.read { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->

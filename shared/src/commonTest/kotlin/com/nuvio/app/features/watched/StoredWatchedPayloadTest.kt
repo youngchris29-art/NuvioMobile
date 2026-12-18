@@ -1,10 +1,12 @@
 package com.nuvio.app.features.watched
 
+import com.nuvio.app.features.watchprogress.StoredOwnerStamp
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class StoredWatchedPayloadTest {
@@ -171,5 +173,25 @@ class StoredWatchedPayloadTest {
         assertEquals(items.toSet(), expandProviderWatchedItems(compact.itemGroups).toSet())
         assertEquals(extraKeys, expandExtraWatchedKeys(compact.extraWatchedKeyGroups))
         assertTrue(compactSize * 8 < legacySize, "compact=$compactSize legacy=$legacySize")
+    }
+
+    // B-T3 (O1b D2): the stamp is an added field; old files decode as unstamped and are adopted.
+    @Test
+    fun stampedPayload_roundTrips() {
+        val stamp = StoredOwnerStamp(account = "account:acct-1", incarnation = "server:srv-1")
+        val payload = StoredWatchedPayload(dirtyWatchedKeys = setOf("movie:tt1:-1:-1"), owner = stamp)
+        val raw = compactJson.encodeToString(payload)
+        assertTrue("owner" in raw)
+        assertEquals(stamp, compactJson.decodeFromString<StoredWatchedPayload>(raw).owner)
+        assertEquals(payload, json.decodeFromString<StoredWatchedPayload>(json.encodeToString(payload)))
+    }
+
+    @Test
+    fun oldPayload_decodesUnstamped_andAnUnstampedWriteOmitsTheField() {
+        val old = """{"items":[],"deltaCursorEventId":7,"deltaInitialized":true}"""
+        val decoded = compactJson.decodeFromString<StoredWatchedPayload>(old)
+        assertNull(decoded.owner)
+        assertEquals(7L, decoded.deltaCursorEventId)
+        assertTrue("owner" !in json.encodeToString(decoded))
     }
 }

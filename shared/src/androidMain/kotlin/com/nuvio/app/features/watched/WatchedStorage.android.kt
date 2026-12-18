@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 
 actual object WatchedStorage {
     private const val preferencesName = "nuvio_watched"
-    private fun payloadKey(profileId: Int) = "watched_payload_$profileId"
 
     private var preferences: SharedPreferences? = null
 
@@ -14,13 +13,28 @@ actual object WatchedStorage {
     }
 
     actual fun loadPayload(profileId: Int): String? =
-        preferences?.getString(payloadKey(profileId), null)
+        preferences?.getString(watchedPayloadKey(profileId), null)
 
     actual fun savePayload(profileId: Int, payload: String) {
         preferences
             ?.edit()
-            ?.putString(payloadKey(profileId), payload)
+            ?.putString(watchedPayloadKey(profileId), payload)
             ?.apply()
     }
-}
 
+    actual fun loadKey(key: String): String? = preferences?.getString(key, null)
+
+    actual fun saveKey(key: String, payload: String): Boolean {
+        val editor = preferences?.edit() ?: return false
+        editor.putString(key, payload).apply()
+        return true
+    }
+
+    // Barrier mode is tvOS only (OW16): composeApp never stages a watched write.
+    internal actual fun stageKey(key: String, tag: String, payload: String): com.nuvio.app.core.storage.StagedPayload? =
+        throw UnsupportedOperationException("WatchedStorage.stageKey is tvOS barrier mode only")
+
+    actual fun removeKey(key: String) {
+        preferences?.edit()?.remove(key)?.apply()
+    }
+}

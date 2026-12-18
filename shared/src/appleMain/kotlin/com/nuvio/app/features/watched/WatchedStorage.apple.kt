@@ -9,14 +9,22 @@ import com.nuvio.app.core.storage.PayloadFileStore
 actual object WatchedStorage {
     private const val subdirectory = "Watched"
 
-    private fun payloadKey(profileId: Int) = "watched_payload_$profileId"
 
     actual fun loadPayload(profileId: Int): String? =
-        PayloadFileStore.load(subdirectory, payloadKey(profileId))
+        PayloadFileStore.load(subdirectory, watchedPayloadKey(profileId))
 
     actual fun savePayload(profileId: Int, payload: String) {
-        PayloadFileStore.save(subdirectory, payloadKey(profileId), payload)
+        PayloadFileStore.save(subdirectory, watchedPayloadKey(profileId), payload)
     }
+
+    actual fun loadKey(key: String): String? = PayloadFileStore.load(subdirectory, key)
+
+    actual fun saveKey(key: String, payload: String): Boolean = PayloadFileStore.save(subdirectory, key, payload)
+
+    internal actual fun stageKey(key: String, tag: String, payload: String): com.nuvio.app.core.storage.StagedPayload? =
+        PayloadFileStore.stage(subdirectory, key, tag, payload)
+
+    actual fun removeKey(key: String) = PayloadFileStore.remove(subdirectory, key)
 
     /** Sign-out cleanup (called by TvOsAccountDataCleaner). */
     fun deleteAll() = PayloadFileStore.deleteAll(subdirectory)

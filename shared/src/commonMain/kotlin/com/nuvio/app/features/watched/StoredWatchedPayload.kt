@@ -1,5 +1,8 @@
 package com.nuvio.app.features.watched
 
+import com.nuvio.app.features.watchprogress.StoredOwnerStamp
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -42,6 +45,7 @@ internal data class StoredProviderWatchedPayload(
     val dirtyWatchedKeys: Set<String> = emptySet(),
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 internal data class StoredWatchedPayload(
     val items: List<WatchedItem> = emptyList(),
@@ -52,6 +56,8 @@ internal data class StoredWatchedPayload(
     val deltaInitialized: Boolean = false,
     val dirtyWatchedKeys: Set<String> = emptySet(),
     val providerPayloads: Map<String, StoredProviderWatchedPayload> = emptyMap(),
+    /** Ownership spec 2.10 (O1b D2): the identity of the load that wrote the file (tvOS only); never written when null. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val owner: StoredOwnerStamp? = null,
 )
 
 internal fun compactProviderWatchedItems(items: Collection<WatchedItem>): List<StoredWatchedItemGroup> =
