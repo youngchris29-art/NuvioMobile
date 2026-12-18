@@ -127,7 +127,7 @@ class WatchStateOwnerProgressTest {
         assertNull(WatchStateOwner.pullApply(ticket, 5L, { 9L }, "moved") { ran++; 8 })
         assertEquals(1, ran)
         // A source activation bumped the generation after the ticket: dropped.
-        IdentityLocks.withCommit { IdentityLocks.inOwnerSection { WatchStateOwner.bumpSourceGenerationLocked("t3") } }
+        IdentityLocks.withCommit { IdentityLocks.inOwnerSection { WatchStateOwner.bumpSourceGenerationLocked("t3", OwnedStoreId.Progress) } }
         assertNull(WatchStateOwner.pullApply(ticket, null, { 0L }, "source") { ran++; 9 })
         assertEquals(1, ran)
     }

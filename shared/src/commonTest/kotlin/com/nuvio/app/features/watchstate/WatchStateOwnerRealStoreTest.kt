@@ -84,11 +84,11 @@ class WatchStateOwnerRealStoreTest {
 
         val before = WatchProgressRepository.activeSourceState.value
         val other = if (before == WatchProgressSource.SIMKL) WatchProgressSource.TRAKT else WatchProgressSource.SIMKL
-        val generationBefore = IdentityLocks.withCommit { WatchStateOwner.sourceGenerationLocked() }
+        val generationBefore = IdentityLocks.withCommit { WatchStateOwner.sourceGenerationLocked(OwnedStoreId.Progress) }
 
         assertFalse(WatchProgressRepository.activateSourceFor(staleSeq, other))
         assertEquals(before, WatchProgressRepository.activeSourceState.value, "the active source is unchanged")
-        assertEquals(generationBefore, IdentityLocks.withCommit { WatchStateOwner.sourceGenerationLocked() }, "no activation happened")
+        assertEquals(generationBefore, IdentityLocks.withCommit { WatchStateOwner.sourceGenerationLocked(OwnedStoreId.Progress) }, "no activation happened")
 
         // Control: the current seq activates (the same source, so no provider is started).
         assertTrue(WatchProgressRepository.activateSourceFor(currentSeq, before))

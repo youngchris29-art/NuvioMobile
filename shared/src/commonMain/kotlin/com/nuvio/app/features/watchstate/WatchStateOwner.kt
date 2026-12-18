@@ -323,14 +323,14 @@ object WatchStateOwner {
      * while draining, R7). Returns the seq, ref and source generation to bind the pull to.
      */
     fun pullTicket(site: String): LoadTicket? = when (
-        val result = section(Binding.Load(currentSeqForTicket()), site, kind = CommitKind.Start) { txn -> ticketLocked(txn) }
+        val result = section(Binding.Load(currentSeqForTicket()), site, kind = CommitKind.Start) { txn -> ticketLocked(txn, OwnedStoreId.Progress) }
     ) {
         is SectionResult.Done -> result.value
         else -> null
     }
 
     /** Inside a ticket section (kind `Start`): [store]'s ticket for the section's load, `issuedAt` the next debt count (D4). */
-    fun ticketLocked(txn: OwnerTxn, store: OwnedStoreId = OwnedStoreId.Progress): LoadTicket =
+    fun ticketLocked(txn: OwnerTxn, store: OwnedStoreId): LoadTicket =
         LoadTicket(txn.seq, txn.ref, sourceGeneration[store.ordinal], store, issuedAt = ++debtCounter)
 
     /** A pre-check between a pull's fetches (no lock held after it returns; the apply section decides): why [ticket] would drop, or null. */
@@ -349,10 +349,10 @@ object WatchStateOwner {
     // ======================================================= state the store's sections read/write
 
     /** Inside a section: [store]'s source generation (2.2; bumped by its activations and every install). */
-    fun sourceGenerationLocked(store: OwnedStoreId = OwnedStoreId.Progress): Long = sourceGeneration[store.ordinal]
+    fun sourceGenerationLocked(store: OwnedStoreId): Long = sourceGeneration[store.ordinal]
 
     /** Inside a section: a source activation (W-12) bumps [store]'s generation, so its earlier tickets drop; returns it. */
-    fun bumpSourceGenerationLocked(site: String, store: OwnedStoreId = OwnedStoreId.Progress): Long {
+    fun bumpSourceGenerationLocked(site: String, store: OwnedStoreId): Long {
         OwnerGuard.check(site)
         return ++sourceGeneration[store.ordinal]
     }

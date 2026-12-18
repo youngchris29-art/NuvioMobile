@@ -1,5 +1,7 @@
 package com.nuvio.app.features.watched
 
+import com.nuvio.app.core.auth.AuthRepository
+import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.identity.BarrierState
 import com.nuvio.app.core.identity.CommitKind
 import com.nuvio.app.core.identity.DrainedOp
@@ -14,6 +16,8 @@ import com.nuvio.app.features.tracking.TrackingWatchedProvider
 import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator
 import com.nuvio.app.features.watchprogress.toStoredStamp
+import com.nuvio.app.features.watching.sync.WatchedDeltaEvent
+import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
 import com.nuvio.app.features.watchstate.Binding
 import com.nuvio.app.features.watchstate.LoadTicket
 import com.nuvio.app.features.watchstate.OwnedStoreId
@@ -26,6 +30,7 @@ import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
 import com.nuvio.app.features.watchstate.rules.PersistOutput
 import com.nuvio.app.features.watchstate.rules.PullDropReason
 import com.nuvio.app.testing.PersistedSignInKeys
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
@@ -91,6 +96,35 @@ class WatchedPullObserverTest {
         override suspend fun delete(profileId: Int, items: Collection<WatchedItem>) = Unit
     }
 
+    /** Nuvio Sync's delta: each pullDelta call takes the next scripted page (empty when none is left). */
+    private class FakeNuvio : WatchedSyncAdapter {
+        @Volatile var cursor: Long? = 10L
+        val pages = ConcurrentLinkedQueue<suspend (Long) -> List<WatchedDeltaEvent>>()
+        val deltaCalls = AtomicInteger()
+
+        override suspend fun pull(profileId: Int, pageSize: Int): List<WatchedItem> = emptyList()
+
+        override suspend fun getDeltaCursor(profileId: Int): Long? = cursor
+
+        override suspend fun pullDelta(profileId: Int, sinceEventId: Long, limit: Int): List<WatchedDeltaEvent> {
+            deltaCalls.incrementAndGet()
+            return pages.poll()?.invoke(sinceEventId) ?: emptyList()
+        }
+
+        override suspend fun push(profileId: Int, items: Collection<WatchedItem>) = Unit
+
+        override suspend fun delete(profileId: Int, items: Collection<WatchedItem>) = Unit
+    }
+
+    private val nuvio = FakeNuvio()
+    private lateinit var savedSyncAdapter: WatchedSyncAdapter
+    private var savedAuth: AuthState? = null
+
+    @Suppress("UNCHECKED_CAST")
+    private val authState: MutableStateFlow<AuthState> by lazy {
+        AuthRepository::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(AuthRepository) as MutableStateFlow<AuthState>
+    }
+
     private val trakt = FakeProvider(TrackingProviderId.TRAKT).apply { observed = emptyFlow() }
     private val simkl = FakeProvider(TrackingProviderId.SIMKL)
     private val mdbList = FakeProvider(TrackingProviderId.MDBLIST)
@@ -123,6 +157,7 @@ class WatchedPullObserverTest {
         savedProviderFor = WatchedRepository.watchedProviderFor
         savedAdapters = WatchedRepository.watchedAdapters
         savedFailed = WatchedRepository.onWatchedPullFailed
+        savedSyncAdapter = WatchedRepository.syncAdapter
         WatchedRepository.watchedProviderFor = { fakes[it] }
         WatchedRepository.watchedAdapters = { emptyList() }
         WatchedRepository.onWatchedPullFailed = { failedPulls += it }
@@ -139,6 +174,8 @@ class WatchedPullObserverTest {
             WatchedRepository.watchedProviderFor = savedProviderFor
             WatchedRepository.watchedAdapters = savedAdapters
             WatchedRepository.onWatchedPullFailed = savedFailed
+            WatchedRepository.syncAdapter = savedSyncAdapter
+            savedAuth?.let { authState.value = it }
             WatchedRepository.clearLocalState()
             cleanWatchedStorage()
         } finally {
@@ -537,5 +574,139 @@ class WatchedPullObserverTest {
         simkl.items = listOf(item("after"))
         simkl.keys.value = setOf("alias-new")
         eventually("the new load's observer applies") { "alias-new" in viewKeys() }
+    }
+
+    // ============================================================================ delta by page
+
+    private val pageSize = 900
+
+    private fun event(id: Long) = WatchedDeltaEvent(
+        eventId = id, operation = "upsert", contentId = "d$id", contentType = "movie", title = "Delta $id",
+        season = null, episode = null, watchedAt = 1_700_000_000_000L + id,
+    )
+
+    private fun page(from: Long, count: Int) = (from until from + count).map(::event)
+
+    private fun deltaKey(id: Long) = watchedItemKey("movie", "d$id")
+
+    private fun cursorInMemory(): Long = IdentityLocks.withCommit {
+        WatchedRepository::class.java.getDeclaredField("deltaCursorEventId").apply { isAccessible = true }.getLong(WatchedRepository)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun keysInMemory(): Set<String> = (memory()[0] as WatchedUiState).watchedKeys
+
+    /** Nuvio Sync signed in, a snapshot pulled with cursor 10: the next unforced pull is a delta from 10. */
+    private fun enterOnNuvioDelta(): Long {
+        val s = enter()
+        settle()
+        savedAuth = authState.value
+        authState.value = AuthState.Authenticated("delta-user", null, isAnonymous = false)
+        WatchedRepository.syncAdapter = nuvio
+        WatchedRepository.activateSourceFor(s, WatchProgressSource.NUVIO_SYNC)
+        val seeded = runBlocking { WatchedRepository.refreshWatchedFor(s, forceSnapshot = true) }
+        assertEquals(OwedPullJobOutcome.Succeeded, seeded?.outcome, "the seeding snapshot applied")
+        assertEquals(10L, cursorInMemory())
+        assertFalse(owed())
+        return s
+    }
+
+    /**
+     * Spec 4.9 and 4.11: a failure on page 2 keeps page 1 and its cursor in memory (a page with its cursor
+     * is a consistent state); the view shows page 1 and the file does not.
+     */
+    @Test
+    fun deltaAFailureOnPage2KeepsPage1AndItsCursor() {
+        val s = enterOnNuvioDelta()
+        nuvio.pages += { since -> assertEquals(10L, since); page(11, pageSize) }
+        nuvio.pages += { error("page 2 fails") }
+        val end = runBlocking { WatchedRepository.refreshWatchedFor(s, forceSnapshot = false) }
+        assertEquals(OwedPullJobOutcome.Failed, end?.outcome)
+        assertEquals(listOf(s), failedPulls.toList())
+        assertEquals(910L, cursorInMemory(), "page 1's cursor is kept")
+        val keys = keysInMemory()
+        assertTrue(deltaKey(11) in keys && deltaKey(910) in keys, "page 1's rows are kept")
+        // Rev 4.11: a page publishes but does not persist; only the last page's section persists.
+        queueIdle()
+        assertTrue(deltaKey(11) in viewKeys() && deltaKey(910) in viewKeys(), "the view shows page 1")
+        val stored = file().orEmpty()
+        assertFalse("\"d11\"" in stored || "\"d910\"" in stored, "the file does not hold page 1")
+        // The next pull starts from page 1's end.
+        nuvio.pages += { since -> assertEquals(910L, since); page(911, 2) }
+        assertEquals(OwedPullJobOutcome.Succeeded, runBlocking { WatchedRepository.refreshWatchedFor(s, forceSnapshot = false) }?.outcome)
+        assertEquals(912L, cursorInMemory())
+        queueIdle()
+        assertTrue("\"d11\"" in file().orEmpty(), "the completed pull persisted what the pull before it applied")
+    }
+
+    /** Spec 4.9: a source change between pages drops page 2 and leaves page 1 applied. */
+    @Test
+    fun deltaASourceChangeBetweenPagesDropsPage2AndLeavesPage1() {
+        val s = enterOnNuvioDelta()
+        val page2Entered = CompletableDeferred<Unit>()
+        val page2 = gate()
+        nuvio.pages += { page(11, pageSize) }
+        nuvio.pages += { page2Entered.complete(Unit); page2.await(); page(911, 5) }
+        val pull = CoroutineScope(Dispatchers.Default).async { WatchedRepository.refreshWatchedFor(s, forceSnapshot = false) }
+        runBlocking { withTimeout(10_000) { page2Entered.await() } }
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL))
+        page2.complete(Unit)
+        val end = runBlocking { withTimeout(10_000) { pull.await() } }
+        assertEquals(OwedPullJobOutcome.Obsolete(PullDropReason.SourceChanged), end?.outcome)
+        assertEquals(910L, cursorInMemory(), "the cursor stops at page 1's end")
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.NUVIO_SYNC))
+        val keys = keysInMemory()
+        assertTrue(deltaKey(11) in keys && deltaKey(910) in keys, "page 1 stays applied")
+        assertFalse(deltaKey(911) in keys, "page 2 was dropped")
+    }
+
+    /** Spec 4.9: the observer debt is cleared only by the section of the last (short or empty) page. */
+    @Test
+    fun deltaTheObserverDebtIsClearedOnlyAfterTheLastPage() {
+        val s = enterOnNuvioDelta()
+        val emission = watchedTicket()
+        applying()
+        assertNull(WatchStateOwner.observerApply(emission, "test.observer") { error("applied") })
+        reopen()
+        assertTrue(owed(), "the refusal owes a pull")
+        val page2Entered = CompletableDeferred<Unit>()
+        val page2 = gate()
+        nuvio.pages += { page(11, pageSize) }
+        nuvio.pages += { page2Entered.complete(Unit); page2.await(); page(911, 3) }
+        val pull = CoroutineScope(Dispatchers.Default).async { WatchedRepository.refreshWatchedFor(s, forceSnapshot = false) }
+        runBlocking { withTimeout(10_000) { page2Entered.await() } }
+        assertEquals(910L, cursorInMemory(), "page 1 is applied in its own section")
+        assertTrue(owed(), "a pull is not complete before its last page")
+        page2.complete(Unit)
+        assertEquals(OwedPullJobOutcome.Succeeded, runBlocking { withTimeout(10_000) { pull.await() } }?.outcome)
+        assertEquals(913L, cursorInMemory())
+        assertFalse(owed(), "the last page's section cleared the debt")
+    }
+
+    // ============================================================================== wipe window
+
+    /**
+     * Round 5 #2: a wipe that lands between an activation's unlock and its observer start (here, while
+     * the start resolves its adapters) launches nothing on the rebuilt scope: the job belongs to the
+     * scope captured in the section, which the wipe cancelled.
+     */
+    @Test
+    fun aWipeBetweenTheUnlockAndTheObserverStartLaunchesNothingOnTheNewScope() {
+        val s = enter()
+        settle()
+        WatchedRepository.activateSourceFor(s, WatchProgressSource.TRAKT)
+        val wiped = AtomicInteger()
+        WatchedRepository.watchedAdapters = {
+            if (wiped.getAndIncrement() == 0) WatchedRepository.clearLocalState()
+            listOf(trakt, simkl, mdbList)
+        }
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL))
+        assertTrue(wiped.get() >= 1, "the wipe ran inside the start")
+        Thread.sleep(300)
+        assertEquals(0, simkl.keys.subscriptionCount.value, "no observer runs on the rebuilt scope")
+        // Control: a later start (no wipe) observes again.
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.TRAKT))
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL))
+        eventually("a start with no wipe observes") { simkl.keys.subscriptionCount.value == 1 }
     }
 }

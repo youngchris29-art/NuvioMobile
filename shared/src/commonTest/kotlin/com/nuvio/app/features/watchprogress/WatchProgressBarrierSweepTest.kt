@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watchprogress
 
+import com.nuvio.app.features.watchstate.OwnedStoreId
 import com.nuvio.app.testing.withLockDiagnosis
 import com.nuvio.app.testing.PersistedSignInKeys
 import co.touchlab.kermit.LogWriter
@@ -292,7 +293,7 @@ class WatchProgressBarrierSweepTest {
     fun `a mutation primitive called outside a section throws in strict mode`() {
         val error = assertFailsWith<IllegalStateException> { WatchStateOwner.markPulledLocked() }
         assertTrue("unowned write site=markPulled" in error.message.orEmpty(), error.message)
-        val bump = assertFailsWith<IllegalStateException> { WatchStateOwner.bumpSourceGenerationLocked("sweep") }
+        val bump = assertFailsWith<IllegalStateException> { WatchStateOwner.bumpSourceGenerationLocked("sweep", OwnedStoreId.Progress) }
         assertTrue("unowned write site=sweep" in bump.message.orEmpty(), bump.message)
         // The same primitive inside a section is owned.
         val result = WatchStateOwner.sectionCurrent("sweepGuard") { WatchStateOwner.markPulledLocked() }
@@ -554,7 +555,7 @@ class WatchProgressBarrierSweepTest {
 
     private fun generation(): Long {
         var value = -1L
-        WatchStateOwner.sectionCurrent("sweepGeneration") { value = WatchStateOwner.sourceGenerationLocked() }
+        WatchStateOwner.sectionCurrent("sweepGeneration") { value = WatchStateOwner.sourceGenerationLocked(OwnedStoreId.Progress) }
         return value
     }
 

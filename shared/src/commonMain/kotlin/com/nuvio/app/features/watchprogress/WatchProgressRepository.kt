@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watchprogress
 
+import com.nuvio.app.features.watchstate.OwnedStoreId
 import com.nuvio.app.features.watchstate.rules.Publication
 import com.nuvio.app.features.watchstate.PersistWriter
 import com.nuvio.app.features.watchstate.StagedWrite
@@ -2389,7 +2390,7 @@ object WatchProgressRepository {
                 publish()
                 return@section
             }
-            WatchStateOwner.bumpSourceGenerationLocked("activateSource")
+            WatchStateOwner.bumpSourceGenerationLocked("activateSource", OwnedStoreId.Progress)
             updateActiveSource(source)
             cancelMetadataResolution(resetProviderHistory = false)
             providerMetadataOverlay.clear()

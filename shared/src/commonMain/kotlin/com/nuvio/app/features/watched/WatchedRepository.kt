@@ -70,6 +70,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -481,7 +482,8 @@ object WatchedRepository {
             sourceGeneration += 1L
             val generation = WatchStateOwner.bumpSourceGenerationLocked("watched.activateSource", OwnedStoreId.Watched)
             publishLocked(txn)
-            txn.afterUnlock { startBoundObserver(seq, generation) }
+            val scope = accountScopeSnapshot()
+            txn.afterUnlock { startBoundObserver(seq, generation, scope) }
             true
         } as? SectionResult.Done)?.value == true
 
@@ -682,27 +684,37 @@ object WatchedRepository {
             syncAdapter
         }
         if (source.providerId == null && !forceSnapshot && pull.deltaInitialized) {
+            // Rev 4.11: one section per page under the ticket, applied as it is fetched (memory holds one
+            // page); a page's section checks the stored cursor is still the page's start. Pages publish
+            // and do not persist; the last (short or empty) page persists if the pull changed anything,
+            // sets the loaded flags and marks the load pulled (clearing the observer debt).
             var cursor = pull.cursor
-            val events = mutableListOf<WatchedDeltaEvent>()
+            var changed = false
             while (true) {
                 val page = syncAdapter.pullDelta(profileId = slot, sinceEventId = cursor, limit = watchedItemsDeltaPageSize)
-                WatchStateOwner.ticketDrop(ticket)?.let { return TicketApply.Dropped(it) }
-                if (page.isEmpty()) break
-                cursor = maxOf(cursor, page.maxOf { it.eventId })
-                events += page
-                if (page.size < watchedItemsDeltaPageSize) break
-            }
-            return apply("watched.pullDelta") { txn ->
-                if (events.isNotEmpty()) {
-                    itemsStore.update { nuvioItems, _, dirtyNuvioKeys, _ -> applyWatchedDeltaEvents(nuvioItems, dirtyNuvioKeys, events) }
-                    deltaCursorEventId = cursor
-                    deltaInitialized = true
+                val last = page.size < watchedItemsDeltaPageSize
+                val pageEnd = if (page.isEmpty()) cursor else maxOf(cursor, page.maxOf { it.eventId })
+                val changedBefore = changed
+                val result = WatchStateOwner.applyTicket(ticket, cursor, { deltaCursorEventId }, "watched.pullDelta") { txn ->
+                    if (page.isNotEmpty()) {
+                        itemsStore.update { nuvioItems, _, dirtyNuvioKeys, _ -> applyWatchedDeltaEvents(nuvioItems, dirtyNuvioKeys, page) }
+                        deltaCursorEventId = pageEnd
+                        deltaInitialized = true
+                    }
+                    val remoteReadinessChanged = last && !nuvioHasLoadedRemote
+                    if (last) {
+                        nuvioHasLoaded = true
+                        nuvioHasLoadedRemote = true
+                    }
+                    if (page.isNotEmpty() || remoteReadinessChanged) publishLocked(txn)
+                    if (last) {
+                        if (changedBefore || page.isNotEmpty()) persistLocked(txn)
+                        WatchStateOwner.markPulledLocked(ticket)
+                    }
                 }
-                nuvioHasLoaded = true
-                val remoteReadinessChanged = !nuvioHasLoadedRemote
-                nuvioHasLoadedRemote = true
-                if (events.isNotEmpty() || remoteReadinessChanged) publishLocked(txn)
-                if (events.isNotEmpty()) persistLocked(txn)
+                if (result !is TicketApply.Applied || last) return result
+                changed = changed || page.isNotEmpty()
+                cursor = pageEnd
             }
         }
         var cursorBefore: Long? = null
@@ -1511,20 +1523,21 @@ object WatchedRepository {
     /**
      * O1b D4: the observer of load [seq] under watched source generation [generation], started by the
      * install hook and by every admitted source change; it waits for `Open`. A start for a load or
-     * source that is no longer current, or one already running, does nothing.
+     * source that is no longer current, or one already running, does nothing. It runs on [scope],
+     * captured in the section: a wipe before the start cancelled it, so nothing runs on the rebuilt one.
      */
-    private fun startBoundObserver(seq: Long, generation: Long) {
+    private fun startBoundObserver(seq: Long, generation: Long, scope: CoroutineScope) {
         // Nuvio Sync has no observer: no adapter lookup (it loads the auth providers) for it.
         val adapters = if (IdentityLocks.withCommit { activeSource.providerId } == null) emptyList() else watchedAdapters()
         IdentityLocks.withCommit {
             val loaded = WatchStateOwner.loadedTxnLocked()
                 ?.takeIf { it.seq == seq && WatchStateOwner.sourceGenerationLocked(OwnedStoreId.Watched) == generation }
-            if (loaded == null || observerBinding == seq to generation) return@withCommit
+            if (loaded == null || observerBinding == seq to generation || !scope.isActive) return@withCommit
             stopExtraKeysObserver()
             val adapter = adapters.firstOrNull { it.providerId == activeSource.providerId } ?: return@withCommit
             val ticket = LoadTicket(seq, loaded.ref, generation, OwnedStoreId.Watched)
             observerBinding = seq to generation
-            extraKeysObserverJob = accountScopeSnapshot().launch {
+            extraKeysObserverJob = scope.launch {
                 WatchStateOwner.awaitOpen()
                 collectExtraKeys(adapter, ticket)
             }
@@ -1708,7 +1721,8 @@ object WatchedRepository {
         fillMemory(memory)
         // D4: the observer of this load and its source generation (the install bumped it), from the next Open.
         val generation = WatchStateOwner.sourceGenerationLocked(OwnedStoreId.Watched)
-        txn.afterUnlock { startBoundObserver(txn.seq, generation) }
+        val scope = accountScopeSnapshot()
+        txn.afterUnlock { startBoundObserver(txn.seq, generation, scope) }
         return watchedState()
     }
 
