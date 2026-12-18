@@ -1,0 +1,541 @@
+package com.nuvio.app.features.watched
+
+import com.nuvio.app.core.identity.BarrierState
+import com.nuvio.app.core.identity.CommitKind
+import com.nuvio.app.core.identity.DrainedOp
+import com.nuvio.app.core.identity.DrainedStage
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.core.identity.IdentityRuntime
+import com.nuvio.app.core.identity.TransitionKind
+import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.tracking.TrackingProviderId
+import com.nuvio.app.features.tracking.TrackingWatchedProvider
+import com.nuvio.app.features.tracking.WatchProgressSource
+import com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator
+import com.nuvio.app.features.watchprogress.toStoredStamp
+import com.nuvio.app.features.watchstate.Binding
+import com.nuvio.app.features.watchstate.LoadTicket
+import com.nuvio.app.features.watchstate.OwnedStoreId
+import com.nuvio.app.features.watchstate.OwnerFixture
+import com.nuvio.app.features.watchstate.ProfileRef
+import com.nuvio.app.features.watchstate.PullJobEnd
+import com.nuvio.app.features.watchstate.SectionResult
+import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
+import com.nuvio.app.features.watchstate.rules.PersistOutput
+import com.nuvio.app.features.watchstate.rules.PullDropReason
+import com.nuvio.app.testing.PersistedSignInKeys
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * O1b B-T5 (spec D4, rev 4.4): the watched store's pulls by ticket, its per-store owed jobs, the
+ * observer debt and the observer bound to (load seq, source generation), in barrier mode under the
+ * owner fixture. Provider adapters are fakes behind WR's two seams; nothing reaches a network.
+ */
+class WatchedPullObserverTest {
+    private class FakeProvider(override val providerId: TrackingProviderId) : TrackingWatchedProvider {
+        @Volatile var items: List<WatchedItem> = emptyList()
+        @Volatile var extraKeys: Set<String> = emptySet()
+        @Volatile var fullyKeys: Set<String>? = null
+        @Volatile var fail = false
+        @Volatile var pullGate: CompletableDeferred<Unit>? = null
+        @Volatile var fullyGate: CompletableDeferred<Unit>? = null
+        @Volatile var observed: Flow<Set<String>>? = null
+        val keys = MutableStateFlow<Set<String>>(emptySet())
+        val pulls = AtomicInteger()
+        @Volatile var pullEntered = CompletableDeferred<Unit>()
+        @Volatile var fullyEntered = CompletableDeferred<Unit>()
+
+        override suspend fun pull(profileId: Int, pageSize: Int): List<WatchedItem> {
+            pulls.incrementAndGet()
+            pullEntered.complete(Unit)
+            pullGate?.await()
+            if (fail) error("fake pull failure")
+            return items
+        }
+
+        override suspend fun pullExtraWatchedKeys(profileId: Int): Set<String> = extraKeys
+
+        override suspend fun pullFullyWatchedSeriesKeys(profileId: Int): Set<String>? {
+            fullyEntered.complete(Unit)
+            fullyGate?.await()
+            return fullyKeys
+        }
+
+        override fun observeExtraWatchedKeys(profileId: Int): Flow<Set<String>> = observed ?: keys
+
+        override suspend fun push(profileId: Int, items: Collection<WatchedItem>) = Unit
+
+        override suspend fun delete(profileId: Int, items: Collection<WatchedItem>) = Unit
+    }
+
+    private val trakt = FakeProvider(TrackingProviderId.TRAKT).apply { observed = emptyFlow() }
+    private val simkl = FakeProvider(TrackingProviderId.SIMKL)
+    private val mdbList = FakeProvider(TrackingProviderId.MDBLIST)
+    private val fakes = listOf(trakt, simkl, mdbList).associateBy { it.providerId }
+
+    private lateinit var savedProviderFor: (TrackingProviderId) -> TrackingWatchedProvider?
+    private lateinit var savedAdapters: () -> List<TrackingWatchedProvider>
+    private lateinit var savedFailed: (Long) -> Unit
+    private val failedPulls = CopyOnWriteArrayList<Long>()
+    private val writes = AtomicInteger()
+    private val ends = CopyOnWriteArrayList<PullJobEnd?>()
+    private val gates = CopyOnWriteArrayList<CompletableDeferred<Unit>>()
+
+    /** The fixture's watched owed-pull runner; each test sets what it does. */
+    @Volatile
+    private var runner: suspend (Long) -> PullJobEnd? = { null }
+    private val runnerCalls = AtomicInteger()
+    private val realCalls = AtomicInteger()
+    private var open: BarrierState? = null
+
+    private val indexKey = "watched_quarantine_index"
+
+    @BeforeTest
+    fun setUp() {
+        PersistedSignInKeys.blank("WatchedPullObserverTest")
+        IdentityGate.barrierMode = false
+        WatchProgressSourceCoordinator.clearLocalState()
+        WatchedRepository.clearLocalState()
+        cleanWatchedStorage()
+        savedProviderFor = WatchedRepository.watchedProviderFor
+        savedAdapters = WatchedRepository.watchedAdapters
+        savedFailed = WatchedRepository.onWatchedPullFailed
+        WatchedRepository.watchedProviderFor = { fakes[it] }
+        WatchedRepository.watchedAdapters = { emptyList() }
+        WatchedRepository.onWatchedPullFailed = { failedPulls += it }
+        WatchedRepository.ownedWatchedQueue.onOutput = { if (it is PersistOutput.Write) writes.incrementAndGet() }
+    }
+
+    @AfterTest
+    fun tearDown() {
+        try {
+            (gates + listOfNotNull(simkl.pullGate, simkl.fullyGate, mdbList.pullGate)).forEach { it.complete(Unit) }
+            WatchedRepository.ownedWatchedQueue.onOutput = {}
+            if (IdentityGate.barrierMode) OwnerFixture.exit(slot = 1)
+            IdentityGate.barrierMode = false
+            WatchedRepository.watchedProviderFor = savedProviderFor
+            WatchedRepository.watchedAdapters = savedAdapters
+            WatchedRepository.onWatchedPullFailed = savedFailed
+            WatchedRepository.clearLocalState()
+            cleanWatchedStorage()
+        } finally {
+            PersistedSignInKeys.blank("WatchedPullObserverTest")
+        }
+    }
+
+    private fun cleanWatchedStorage() {
+        WatchedStorage.loadKey(indexKey)?.let { raw -> Json.parseToJsonElement(raw).jsonObject.keys.forEach(WatchedStorage::removeKey) }
+        WatchedStorage.removeKey(indexKey)
+        WatchedStorage.removeKey(watchedPayloadKey(1))
+        WatchedStorage.removeKey(watchedPayloadKey(ProfileRepository.activeProfileId))
+    }
+
+    // ================================================================================== helpers
+
+    private fun enter(): Long {
+        OwnerFixture.enter(slot = 1, watchedPull = { seq -> runnerCalls.incrementAndGet(); runner(seq) })
+        return assertNotNull(WatchStateOwner.loadedSeq())
+    }
+
+    private fun gate() = CompletableDeferred<Unit>().also { gates += it }
+
+    private fun seq(): Long = assertNotNull(WatchStateOwner.loadedSeq())
+
+    private fun watchedTicket(): LoadTicket = assertIs<SectionResult.Done<LoadTicket>>(
+        WatchStateOwner.section(Binding.Load(seq()), "test.ticket", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, OwnedStoreId.Watched) },
+    ).value
+
+    private fun markPulled(ticket: LoadTicket) {
+        assertIs<SectionResult.Done<Unit>>(WatchStateOwner.section(Binding.Load(ticket.seq), "test.pulled") { WatchStateOwner.markPulledLocked(ticket) })
+    }
+
+    private fun bumpWatchedSource() {
+        assertIs<SectionResult.Done<Long>>(
+            WatchStateOwner.section(Binding.Load(seq()), "test.source") { WatchStateOwner.bumpSourceGenerationLocked("test.source", OwnedStoreId.Watched) },
+        )
+    }
+
+    private fun owed() = WatchStateOwner.isPullOwed(OwnedStoreId.Watched)
+
+    private fun applying() {
+        val current = IdentityRuntime.snapshot()
+        open = current
+        IdentityRuntime.setForTest(
+            current.copy(drained = DrainedOp(TransitionKind.ProfileSelect, DrainedStage.Applying, windowsAtBegin = 0, transitionId = 9)),
+        )
+    }
+
+    private fun reopen() = IdentityRuntime.setForTest(checkNotNull(open))
+
+    private fun eventually(what: String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
+        val until = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < until) Thread.sleep(10)
+        assertTrue(condition(), what)
+    }
+
+    private fun queueIdle() = eventually("the watched queue went idle") { WatchedRepository.ownedWatchedQueue.accountsWithWork().isEmpty() }
+
+    private fun item(id: String) = WatchedItem(id = id, type = "movie", name = "Movie $id", markedAtEpochMs = 1_700_000_000_000L)
+
+    /** WR's memory: its own state for the active source and the per-source key sets (read under the commit lock). */
+    private fun memory(): List<Any?> = IdentityLocks.withCommit {
+        fun field(name: String): Any? = WatchedRepository::class.java.getDeclaredField(name).apply { isAccessible = true }.get(WatchedRepository)
+        val state = WatchedRepository::class.java.getDeclaredMethod("watchedState").apply { isAccessible = true }.invoke(WatchedRepository)
+        listOf(
+            state,
+            (field("providerFullyWatchedSeriesKeys") as Map<*, *>).toMap(),
+            (field("providerExtraWatchedKeys") as Map<*, *>).toMap(),
+            field("nuvioFullyWatchedSeriesKeys"),
+        )
+    }
+
+    private fun file(): String? = WatchedStorage.loadPayload(1)
+
+    private fun viewKeys() = WatchStateOwner.view.value.watched.watchedKeys
+
+    /** A real ticketed pull of the current load, run as the owed job would (the job's runner). */
+    private fun realPull(force: Boolean = true): suspend (Long) -> PullJobEnd? = { s ->
+        realCalls.incrementAndGet()
+        WatchedRepository.refreshWatchedFor(s, force).also { ends += it }
+    }
+
+    /** Lets the fixture driver's first owed-pull job (the no-op runner) end before a test sets its own. */
+    private fun settle() = Thread.sleep(200)
+
+    // =========================================================================== observer debt
+
+    @Test
+    fun staleLoadAndChangedSourceDropBeforeThePhaseAndOweNothing() {
+        val first = enter()
+        markPulled(watchedTicket())
+        var ran = 0
+
+        // A changed source: an emission bound to the old generation drops as SourceChanged, refused phase or not.
+        val oldSource = watchedTicket()
+        bumpWatchedSource()
+        applying()
+        assertNull(WatchStateOwner.observerApply(oldSource, "test.observer") { ran++ })
+        reopen()
+        assertFalse(owed(), "a changed source owes nothing")
+        assertNull(WatchStateOwner.observerApply(oldSource, "test.observer") { ran++ }, "an old-source emission outliving its cancel drops")
+
+        // A stale load: an emission bound to the old seq after an install of a newer one.
+        val oldLoad = watchedTicket()
+        OwnerFixture.loadInApply(1, transitionId = 2)
+        assertTrue(seq() > first)
+        markPulled(watchedTicket())
+        applying()
+        assertNull(WatchStateOwner.observerApply(oldLoad, "test.observer") { ran++ })
+        reopen()
+        assertFalse(owed(), "a stale emission owes nothing")
+        assertNull(WatchStateOwner.observerApply(oldLoad, "test.observer") { ran++ })
+        assertEquals(0, ran, "no dropped emission applied")
+
+        // Control: an emission of the current load and source applies in Open.
+        assertEquals(1, WatchStateOwner.observerApply(watchedTicket(), "test.observer") { 1 })
+    }
+
+    @Test
+    fun aPhaseRefusalOwesAPullThatOnlyAPullIssuedAfterItClears() {
+        enter()
+        markPulled(watchedTicket())
+        assertFalse(owed())
+        val before = watchedTicket()
+        applying()
+        var ran = 0
+        assertNull(WatchStateOwner.observerApply(before, "test.observer") { ran++ })
+        assertEquals(0, ran)
+        assertTrue(owed(), "the refusal of a current emission owes a pull")
+        assertTrue(WatchStateOwner.pullCovered(OwnedStoreId.Watched))
+        reopen()
+        assertTrue(owed(), "still owed at the return to Open")
+        assertTrue(WatchStateOwner.pullCovered(OwnedStoreId.Watched), "a missed watched refresh is covered while owed")
+        markPulled(before)
+        assertTrue(owed(), "a pull whose ticket came before the refusal does not cover it")
+        markPulled(watchedTicket())
+        assertFalse(owed(), "a pull issued after the refusal covers it")
+        assertFalse(WatchStateOwner.pullCovered(OwnedStoreId.Watched))
+    }
+
+    @Test
+    fun aRefusalDuringTheInstallIsMadeMootByTheNewerSeq() {
+        val first = enter()
+        markPulled(watchedTicket())
+        val emission = watchedTicket()
+        // The apply of the next load is under way: the emission of the current load is refused by the phase.
+        applying()
+        assertNull(WatchStateOwner.observerApply(emission, "test.observer") { error("applied") })
+        assertTrue(owed())
+        reopen()
+        OwnerFixture.loadInApply(1, transitionId = 2)
+        assertTrue(seq() > first)
+        assertTrue(owed(), "the newer load owes its own pull")
+        markPulled(watchedTicket())
+        assertFalse(owed(), "the old load's debt is moot after the install")
+        // After the install the old load's emission is stale: no debt, even in a refused phase.
+        applying()
+        assertNull(WatchStateOwner.observerApply(emission, "test.observer") { error("applied") })
+        reopen()
+        assertFalse(owed())
+    }
+
+    // ============================================================================ owed-pull jobs
+
+    @Test
+    fun anOlderPullStillRunningAtTheReturnToOpenThatEndsAfterTheRefusalSchedulesOneMorePull() {
+        val first = gate()
+        val tickets = CopyOnWriteArrayList<LoadTicket>()
+        runner = { s ->
+            val ticket = assertIs<SectionResult.Done<LoadTicket>>(
+                WatchStateOwner.section(Binding.Load(s), "test.job", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, OwnedStoreId.Watched) },
+            ).value
+            tickets += ticket
+            if (tickets.size == 1) first.await()
+            markPulled(ticket)
+            PullJobEnd(ticket.stamp, OwedPullJobOutcome.Succeeded)
+        }
+        enter()
+        WatchStateOwner.runOwedPull(OwnedStoreId.Watched)
+        eventually("the first owed pull issued its ticket") { tickets.size == 1 }
+        applying()
+        assertNull(WatchStateOwner.observerApply(tickets[0], "test.observer") { error("applied") })
+        reopen()
+        // The return to Open finds the same seq's job running: no second job yet.
+        WatchStateOwner.runOwedPull(OwnedStoreId.Watched)
+        Thread.sleep(100)
+        assertEquals(1, tickets.size)
+        first.complete(Unit)
+        eventually("the job end issued one more pull") { tickets.size == 2 && !owed() }
+        Thread.sleep(300)
+        assertEquals(2, tickets.size, "exactly one more")
+        assertEquals(2, runnerCalls.get())
+    }
+
+    @Test
+    fun repeatedFailedPullsScheduleNothingAtJobEnd() {
+        val tickets = CopyOnWriteArrayList<LoadTicket>()
+        val release = CopyOnWriteArrayList<CompletableDeferred<Unit>>()
+        runner = { s ->
+            val ticket = assertIs<SectionResult.Done<LoadTicket>>(
+                WatchStateOwner.section(Binding.Load(s), "test.job", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, OwnedStoreId.Watched) },
+            ).value
+            tickets += ticket
+            gate().also { release += it }.await()
+            PullJobEnd(ticket.stamp, OwedPullJobOutcome.Failed)
+        }
+        enter()
+        repeat(2) { round ->
+            WatchStateOwner.runOwedPull(OwnedStoreId.Watched)
+            eventually("pull ${round + 1} issued") { tickets.size == round + 1 }
+            // Debt the failed ticket cannot cover: a refusal after its ticket.
+            applying()
+            WatchStateOwner.observerApply(tickets[round], "test.observer") { error("applied") }
+            reopen()
+            // The driver's run at this return to Open finds the job still running (deduped); only then does it end.
+            Thread.sleep(200)
+            release[round].complete(Unit)
+            Thread.sleep(300)
+            assertEquals(round + 1, tickets.size, "a failed pull schedules nothing at its end")
+            assertTrue(owed(), "the load still owes its pull (D7's bounded retry is W6's)")
+        }
+    }
+
+    @Test
+    fun eachStoreRunsItsOwnOwedJobAndAHungWatchedPullNeverDelaysProgress() {
+        val hung = gate()
+        val progressRuns = AtomicInteger()
+        runner = { hung.await(); null }
+        OwnerFixture.enter(slot = 1, owedPull = { progressRuns.incrementAndGet() }, watchedPull = { s -> runnerCalls.incrementAndGet(); runner(s) })
+        WatchStateOwner.runOwedPullIfNeeded()
+        eventually("the watched job is running") { runnerCalls.get() >= 1 }
+        eventually("the progress job ran while the watched one hangs") { progressRuns.get() >= 1 }
+        val runs = progressRuns.get()
+        WatchStateOwner.runOwedPullIfNeeded()
+        eventually("progress runs again (its job ended)") { progressRuns.get() > runs }
+        assertEquals(1, runnerCalls.get(), "the watched job is deduped by store and seq")
+        hung.complete(Unit)
+    }
+
+    // ======================================================================== ticketed WR pulls
+
+    private fun enterOnSimkl(): Long {
+        val s = enter()
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL))
+        simkl.items = listOf(item("a"))
+        val end = runBlocking { WatchedRepository.refreshWatchedFor(s, forceSnapshot = true) }
+        assertEquals(OwedPullJobOutcome.Succeeded, end?.outcome, "the seeding pull applied")
+        queueIdle()
+        assertTrue(item("a").let { watchedItemKey(it.type, it.id) } in viewKeys())
+        return s
+    }
+
+    /** Coordinator requirement: between the snapshot's fetches, [change] runs; the whole apply drops. */
+    private fun assertBetweenFetchesDropsEverything(expected: PullDropReason, change: () -> Unit) {
+        enterOnSimkl()
+        simkl.items = listOf(item("a"), item("b"))
+        simkl.extraKeys = setOf("extra-b")
+        simkl.fullyKeys = setOf("series-b")
+        val fully = gate().also { simkl.fullyGate = it }
+        simkl.fullyEntered = CompletableDeferred()
+        // Its own scope: a child of runBlocking would hold runBlocking until the gated pull ends.
+        val pull = CoroutineScope(Dispatchers.Default).async { WatchedRepository.refreshWatchedFor(seq(), forceSnapshot = true) }
+        runBlocking { withTimeout(10_000) { simkl.fullyEntered.await() } }
+        change()
+        queueIdle()
+        val memory = memory()
+        val view = WatchStateOwner.view.value
+        val fileBefore = file()
+        val writesBefore = writes.get()
+        fully.complete(Unit)
+        val end = runBlocking { withTimeout(10_000) { pull.await() } }
+        assertEquals(OwedPullJobOutcome.Obsolete(expected), end?.outcome)
+        queueIdle()
+        assertEquals(memory, memory(), "memory is as before the pull")
+        assertEquals(view, WatchStateOwner.view.value, "the view is as before the pull")
+        assertEquals(fileBefore, file(), "the file is as before the pull")
+        assertEquals(writesBefore, writes.get(), "no persist request was made")
+    }
+
+    @Test
+    fun aProfileSwitchBetweenTheTwoSnapshotFetchesLeavesMemoryViewAndFileAsBefore() {
+        assertBetweenFetchesDropsEverything(PullDropReason.StaleLoad) {
+            val rowB = OwnerFixture.row(1, "srv-fixture-B")
+            OwnerFixture.profiles = OwnerFixture.profiles.copy(profiles = listOf(rowB), activeProfile = rowB)
+            val refB = checkNotNull(ProfileRef.of(OwnerFixture.account, rowB))
+            OwnerFixture.writeFile(1, emptyList(), refB.toStoredStamp())
+            OwnerFixture.loadInApply(1, transitionId = 2)
+            assertEquals(refB, WatchStateOwner.view.value.ref)
+        }
+    }
+
+    @Test
+    fun aSourceChangeBetweenTheTwoSnapshotFetchesLeavesMemoryViewAndFileAsBefore() {
+        assertBetweenFetchesDropsEverything(PullDropReason.SourceChanged) {
+            assertTrue(WatchedRepository.activateSourceFor(seq(), WatchProgressSource.MDBLIST))
+        }
+    }
+
+    /**
+     * Rev 4.2 (option B): a source change while the old source's owed job runs. The old job ends
+     * `Obsolete(SourceChanged)` and schedules nothing; the change's own ticket applies once: two pulls in all.
+     */
+    @Test
+    fun aSourceChangeDuringAnOldSourceOwedJobAppliesItsOwnTicketOnceAndTheOldJobSchedulesNothing() {
+        val s = enter()
+        settle()
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL))
+        simkl.items = listOf(item("old"))
+        mdbList.items = listOf(item("new"))
+        simkl.pullGate = gate()
+        runner = realPull()
+        WatchStateOwner.runOwedPull(OwnedStoreId.Watched)
+        runBlocking { withTimeout(10_000) { simkl.pullEntered.await() } }
+
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.MDBLIST))
+        val applied = runBlocking { WatchProgressSourceCoordinator.refreshWatchedFor(s, WatchProgressSource.MDBLIST, sourceChanged = true, force = true) }
+        assertTrue(applied, "the source change's own ticket applied")
+        assertFalse(owed(), "and pulled the load")
+
+        simkl.pullGate?.complete(Unit)
+        eventually("the old job ended") { ends.size == 1 }
+        assertEquals(OwedPullJobOutcome.Obsolete(PullDropReason.SourceChanged), ends.single()?.outcome)
+        Thread.sleep(300)
+        assertEquals(1, realCalls.get(), "the old job's end scheduled nothing")
+        assertEquals(1, simkl.pulls.get())
+        assertEquals(1, mdbList.pulls.get(), "two pulls in all")
+        val keys = viewKeys()
+        assertTrue(watchedItemKey("movie", "new") in keys && watchedItemKey("movie", "old") !in keys, "the new source's rows: $keys")
+    }
+
+    @Test
+    fun aFailureOfTheSourceChangesTicketSchedulesNothing() {
+        val s = enter()
+        settle()
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL))
+        simkl.pullGate = gate()
+        runner = realPull()
+        WatchStateOwner.runOwedPull(OwnedStoreId.Watched)
+        runBlocking { withTimeout(10_000) { simkl.pullEntered.await() } }
+
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.MDBLIST))
+        mdbList.fail = true
+        val applied = runBlocking { WatchProgressSourceCoordinator.refreshWatchedFor(s, WatchProgressSource.MDBLIST, sourceChanged = true, force = true) }
+        assertFalse(applied)
+        assertEquals(listOf(s), failedPulls.toList(), "the failure went to its own retry seam, once")
+
+        simkl.pullGate?.complete(Unit)
+        eventually("the old job ended") { ends.size == 1 }
+        Thread.sleep(300)
+        assertEquals(1, realCalls.get(), "nothing scheduled at either end")
+        assertEquals(1, mdbList.pulls.get())
+        assertTrue(owed(), "the load still owes its pull")
+    }
+
+    // ============================================================================ bound observer
+
+    @Test
+    fun aSourceSwitchBothWaysStartsAndStopsTheObserverWithoutAReinstall() {
+        WatchedRepository.watchedAdapters = { listOf(trakt, simkl, mdbList) }
+        val s = enter()
+        WatchedRepository.activateSourceFor(s, WatchProgressSource.TRAKT)
+        assertEquals(0, simkl.keys.subscriptionCount.value, "Trakt's observer is empty")
+
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL))
+        eventually("Trakt to Simkl starts a real observer in the same load") { simkl.keys.subscriptionCount.value == 1 }
+        simkl.items = listOf(item("seen"))
+        simkl.keys.value = setOf("alias-1")
+        eventually("the emission applied") { "alias-1" in viewKeys() && watchedItemKey("movie", "seen") in viewKeys() }
+
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.TRAKT))
+        eventually("Simkl to Trakt stops it") { simkl.keys.subscriptionCount.value == 0 }
+        val memory = memory()
+        simkl.keys.value = setOf("alias-2")
+        Thread.sleep(200)
+        assertEquals(memory, memory(), "a stopped observer applies nothing")
+
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL))
+        eventually("and back again, still without a reinstall") { simkl.keys.subscriptionCount.value == 1 }
+        eventually("the restarted observer applies") { "alias-2" in viewKeys() }
+        assertEquals(s, seq(), "one load throughout")
+    }
+
+    @Test
+    fun anInstallCancelsTheObserverAndBindsANewOneToTheNewSeq() {
+        WatchedRepository.watchedAdapters = { listOf(trakt, simkl, mdbList) }
+        val s = enter()
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL))
+        eventually("observing") { simkl.keys.subscriptionCount.value == 1 }
+        OwnerFixture.loadInApply(1, transitionId = 2)
+        assertTrue(seq() > s)
+        // The reinstall keeps the store's source from settings; if it is still Simkl the new load observes it again.
+        eventually("one observer at most, bound to the new load") { simkl.keys.subscriptionCount.value <= 1 }
+        WatchedRepository.activateSourceFor(seq(), WatchProgressSource.SIMKL)
+        eventually("observing for the new load") { simkl.keys.subscriptionCount.value == 1 }
+        simkl.items = listOf(item("after"))
+        simkl.keys.value = setOf("alias-new")
+        eventually("the new load's observer applies") { "alias-new" in viewKeys() }
+    }
+}

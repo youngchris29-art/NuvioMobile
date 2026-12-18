@@ -59,6 +59,7 @@ internal object OwnerFixture {
         rows: List<NuvioProfile> = listOf(row(slot)),
         stamp: StoredOwnerStamp? = ProfileRef.of(account, rows.first { it.profileIndex == slot })?.toStoredStamp(),
         owedPull: suspend (Long) -> Unit = {},
+        watchedPull: (suspend (Long) -> PullJobEnd?)? = null,
     ): ProfileRef {
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
         WatchStateOwner.resetForTest()
@@ -78,7 +79,7 @@ internal object OwnerFixture {
         val ref = checkNotNull(ProfileRef.of(account, active)) { "fixture row without a server id" }
         writeFile(slot, entries, stamp)
 
-        WatchStateOwner.install(realStores, owedPull)
+        WatchStateOwner.install(realStores, watchedPull, owedPull)
         // The same list TvOsProviderInstaller registers: Trakt's request-id bump runs at every apply start.
         WatchStateOwner.applyStartTargets = progressApplyStartTargets
         IdentityGate.barrierMode = true

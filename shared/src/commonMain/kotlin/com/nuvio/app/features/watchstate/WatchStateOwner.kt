@@ -32,6 +32,13 @@ import com.nuvio.app.features.watchstate.rules.HoldExitAction
 import com.nuvio.app.features.watchstate.rules.InstallView
 import com.nuvio.app.features.watchstate.rules.ListChange
 import com.nuvio.app.features.watchstate.rules.ListChangeDecision
+import com.nuvio.app.features.watchstate.rules.ObserverDebt
+import com.nuvio.app.features.watchstate.rules.ObserverDebtEvent
+import com.nuvio.app.features.watchstate.rules.OwedPullAfterJob
+import com.nuvio.app.features.watchstate.rules.OwedPullAfterJobAction
+import com.nuvio.app.features.watchstate.rules.OwedPullDebt
+import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
+import com.nuvio.app.features.watchstate.rules.PullTicketStamp
 import com.nuvio.app.features.watchstate.rules.LoadDecision
 import com.nuvio.app.features.watchstate.rules.LoadOutcome
 import com.nuvio.app.features.watchstate.rules.LoadReservation
@@ -52,6 +59,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -97,8 +105,14 @@ object WatchStateOwner {
 
     // ---- Owned state: read and written only under the commit lock in barrier mode (2.2).
     private var load: LoadState = LoadState.Unloaded(0)
-    private var lastPulledSeq: Long = -1
-    private var sourceGeneration: Long = 0
+
+    // O1b D4: per store (indexed by OwnedStoreId.ordinal): the seq last pulled and the source generation.
+    private val lastPulledSeq = LongArray(2) { -1 }
+    private val sourceGeneration = LongArray(2)
+
+    /** D4: the monotonic counter of pull tickets (`issuedAt`) and observer refusals (`at`). */
+    private var debtCounter: Long = 0
+    private var observerDebt: ObserverDebt? = null
     private var reloadRequestedFor: Pair<Int, Incarnation?>? = null
 
     private val _view = MutableStateFlow(WatchView.empty(seq = 0, baseMode = true))
@@ -122,10 +136,11 @@ object WatchStateOwner {
     @OptIn(ExperimentalTime::class)
     internal var nowEpochMs: () -> Long = { Clock.System.now().toEpochMilliseconds() }
 
+    /** D4: one owed-pull runner per store; a runner that knows its ticket returns how its job ended. */
     @Volatile
-    private var owedPullRunner: (suspend (Long) -> Unit)? = null
+    private var owedPullRunners: Map<OwnedStoreId, suspend (Long) -> PullJobEnd?> = emptyMap()
     private val owedPullLock = SynchronizedObject()
-    private var owedPullJob: Pair<Long, Job>? = null
+    private val owedPullJobs = mutableMapOf<OwnedStoreId, Pair<Long, Job>>()
 
     // ---- O1s K1: refused publications, read and written only under the commit lock.
     private var owed: Set<Publication> = emptySet()
@@ -140,10 +155,14 @@ object WatchStateOwner {
      * tvOS, once, where the barrier router is installed: registers the apply-start hook and the
      * list-publication hook, and starts the owed-pull driver (2.6). [owedPull] runs one pull bound
      * to the given load seq. O1b D1: both stores from the first install on; there is no one-store path.
+     * D4: [watchedPull] is the watched store's own owed pull (its own job); null runs none.
      */
-    internal fun install(stores: OwnedStores, owedPull: suspend (Long) -> Unit) {
+    internal fun install(stores: OwnedStores, watchedPull: (suspend (Long) -> PullJobEnd?)? = null, owedPull: suspend (Long) -> Unit) {
         this.stores = stores
-        owedPullRunner = owedPull
+        owedPullRunners = buildMap {
+            put(OwnedStoreId.Progress) { seq -> owedPull(seq); null }
+            watchedPull?.let { put(OwnedStoreId.Watched, it) }
+        }
         IdentityRuntime.applyStartHooks = IdentityRuntime.applyStartHooks + ::onApplyStartLocked
         IdentityLocks.withCommit { _view.value = WatchView.empty(load.seq, baseMode = false) }
         driverJob?.cancel()
@@ -304,12 +323,23 @@ object WatchStateOwner {
      * while draining, R7). Returns the seq, ref and source generation to bind the pull to.
      */
     fun pullTicket(site: String): LoadTicket? = when (
-        val result = section(Binding.Load(currentSeqForTicket()), site, kind = CommitKind.Start) { txn ->
-            LoadTicket(txn.seq, txn.ref, sourceGeneration)
-        }
+        val result = section(Binding.Load(currentSeqForTicket()), site, kind = CommitKind.Start) { txn -> ticketLocked(txn) }
     ) {
         is SectionResult.Done -> result.value
         else -> null
+    }
+
+    /** Inside a ticket section (kind `Start`): [store]'s ticket for the section's load, `issuedAt` the next debt count (D4). */
+    fun ticketLocked(txn: OwnerTxn, store: OwnedStoreId = OwnedStoreId.Progress): LoadTicket =
+        LoadTicket(txn.seq, txn.ref, sourceGeneration[store.ordinal], store, issuedAt = ++debtCounter)
+
+    /** A pre-check between a pull's fetches (no lock held after it returns; the apply section decides): why [ticket] would drop, or null. */
+    fun ticketDrop(ticket: LoadTicket): PullDropReason? = IdentityLocks.withCommit {
+        when {
+            load !is LoadState.Loaded || load.seq != ticket.seq -> PullDropReason.StaleLoad
+            sourceGeneration[ticket.store.ordinal] != ticket.sourceGeneration -> PullDropReason.SourceChanged
+            else -> null
+        }
     }
 
     /** The seq a ticket binds to: the loaded seq (read once; the ticket section re-decides on it). */
@@ -318,20 +348,28 @@ object WatchStateOwner {
 
     // ======================================================= state the store's sections read/write
 
-    /** Inside a section: the source generation (2.2; bumped by every activation and install). */
-    fun sourceGenerationLocked(): Long = sourceGeneration
+    /** Inside a section: [store]'s source generation (2.2; bumped by its activations and every install). */
+    fun sourceGenerationLocked(store: OwnedStoreId = OwnedStoreId.Progress): Long = sourceGeneration[store.ordinal]
 
-    /** Inside a section: a source activation (W-12) bumps the generation, so earlier pull tickets drop. */
-    fun bumpSourceGenerationLocked(site: String) {
+    /** Inside a section: a source activation (W-12) bumps [store]'s generation, so its earlier tickets drop; returns it. */
+    fun bumpSourceGenerationLocked(site: String, store: OwnedStoreId = OwnedStoreId.Progress): Long {
         OwnerGuard.check(site)
-        sourceGeneration += 1
+        return ++sourceGeneration[store.ordinal]
     }
 
-    /** Inside a pull's apply section (2.6 step 3): the loaded load (the one the pull was bound to) is pulled. */
-    fun markPulledLocked() {
+    /**
+     * Inside a pull's apply section (2.6 step 3): the loaded load (the one the pull was bound to) is
+     * pulled for [ticket]'s store (progress without one). D4: a watched pull also clears the observer
+     * debt its ticket covers.
+     */
+    fun markPulledLocked(ticket: LoadTicket? = null) {
         if (!IdentityGate.barrierMode) return
         OwnerGuard.check("markPulled")
-        (load as? LoadState.Loaded)?.let { lastPulledSeq = it.seq }
+        val store = ticket?.store ?: OwnedStoreId.Progress
+        (load as? LoadState.Loaded)?.let { lastPulledSeq[store.ordinal] = it.seq }
+        if (ticket != null && store == OwnedStoreId.Watched) {
+            observerDebt = ObserverDebt.decide(ObserverDebtEvent.PullApplied(ticket.stamp), observerDebt)
+        }
     }
 
     /**
@@ -346,14 +384,38 @@ object WatchStateOwner {
         storedCursor: () -> Long,
         site: String,
         block: (OwnerTxn) -> T,
-    ): T? {
+    ): T? = (applyTicket(ticket, cursor, storedCursor, site, block) as? TicketApply.Applied<T>)?.value
+
+    /**
+     * D4: an observer emission's apply, decided as a pull's for its (seq, source generation) [ticket].
+     * A phase refusal of an emission that is still current sets the observer debt (stale load and a
+     * changed source win over the phase: no debt). Returns null when not applied.
+     */
+    fun <T> observerApply(ticket: LoadTicket, site: String, block: (OwnerTxn) -> T): T? {
+        val applied = applyTicket(ticket, null, { 0L }, site, block)
+        if ((applied as? TicketApply.Dropped)?.phaseRefused == true) IdentityLocks.withCommit {
+            val admission = if (load is LoadState.Loaded && load.seq == ticket.seq) AdmissionVerdict.Admit else AdmissionVerdict.Refuse(AdmissionReason.StaleLoad)
+            val outcome = PullApplyDecision.decide(ticket.facts(null), PullApplyView(admission, sourceGeneration[ticket.store.ordinal], null, 0L))
+            observerDebt = ObserverDebt.decide(ObserverDebtEvent.Emission(ticket.seq, outcome, phaseRefused = true, counter = ++debtCounter), observerDebt)
+            log.i { "[WatchState] observer emission refused by the phase site=$site seq=${ticket.seq} debt=$observerDebt" }
+        }
+        return (applied as? TicketApply.Applied<T>)?.value
+    }
+
+    /** 2.6 step 3 and D4: [pullApply]'s decision with its outcome (the owed-pull job's end reads it). */
+    fun <T> applyTicket(
+        ticket: LoadTicket,
+        cursor: Long?,
+        storedCursor: () -> Long,
+        site: String,
+        block: (OwnerTxn) -> T,
+    ): TicketApply<T> {
         val result = section(Binding.Load(ticket.seq), site) { txn ->
-            val facts = PullTicketFacts(ticket.seq, ticket.sourceGeneration, cursor ?: 0L, providerLabel = null)
-            val view = PullApplyView(AdmissionVerdict.Admit, sourceGeneration, providerLabel = null, storedCursor = if (cursor == null) 0L else storedCursor())
-            when (val outcome = PullApplyDecision.decide(facts, view)) {
+            val view = PullApplyView(AdmissionVerdict.Admit, sourceGeneration[ticket.store.ordinal], providerLabel = null, storedCursor = if (cursor == null) 0L else storedCursor())
+            when (val outcome = PullApplyDecision.decide(ticket.facts(cursor), view)) {
                 is PullApplyOutcome.Drop -> {
                     log.i { "[WatchState] pull dropped (${outcome.reason}) site=$site seq=${ticket.seq}" }
-                    PullApplied.Dropped
+                    TicketApply.Dropped(outcome.reason)
                 }
                 // Backstop: unreachable through WatchProgressRepository today, because every writer of
                 // the stored delta cursor runs under nuvioPullMutex, so no write lands while a page is
@@ -361,24 +423,19 @@ object WatchStateOwner {
                 // page` (WatchProgressBarrierSweepTest); the rule itself by PullApplyDecisionTest.
                 is PullApplyOutcome.Apply -> if (cursor != null && !outcome.advanceCursor) {
                     log.i { "[WatchState] pull page dropped: the cursor moved site=$site seq=${ticket.seq} (pull owed again)" }
-                    PullApplied.Dropped
+                    TicketApply.Dropped(PullDropReason.StaleLoad)
                 } else {
-                    PullApplied.Done(block(txn))
+                    TicketApply.Applied(block(txn))
                 }
             }
         }
         return when (result) {
-            is SectionResult.Done -> (result.value as? PullApplied.Done<T>)?.value
+            is SectionResult.Done -> result.value
             else -> {
                 log.i { "[WatchState] pull dropped (${PullDropReason.StaleLoad}) site=$site seq=${ticket.seq}: $result" }
-                null
+                TicketApply.Dropped(PullDropReason.StaleLoad, phaseRefused = result is SectionResult.PhaseRejected)
             }
         }
-    }
-
-    private sealed interface PullApplied<out T> {
-        data class Done<T>(val value: T) : PullApplied<T>
-        data object Dropped : PullApplied<Nothing>
     }
 
     /** Suspends until the identity phase is `Open` (observers start on the next return to `Open`, 2.6). */
@@ -389,21 +446,25 @@ object WatchStateOwner {
     /**
      * SM's profile pulls (w4p #14): in barrier mode a refresh of [store] that did not run is not a
      * failure when the owner will run it, that is when the phase is not `Open` (the driver runs it
-     * on the return) or the load still owes its pull. Watched pulls are not ticketed until O1b W4,
-     * so a watched refresh must still succeed: never covered here.
+     * on the return), nothing is loaded, or the load still owes [store]'s pull (O1b D4: per store,
+     * the watched store's observer debt included).
      */
     fun pullCovered(store: OwnedStoreId): Boolean {
-        if (!IdentityGate.barrierMode || store == OwnedStoreId.Watched) return false
+        if (!IdentityGate.barrierMode) return false
         return IdentityLocks.withCommit {
-            val current = load
-            IdentityRuntime.snapshot().phase !is IdentityPhase.Open ||
-                current !is LoadState.Loaded ||
-                lastPulledSeq != current.seq
+            IdentityRuntime.snapshot().phase !is IdentityPhase.Open || load !is LoadState.Loaded || owedSeqLocked(store) != null
         }
     }
 
-    /** Whether the current load still owes its pull (tests and the driver). */
-    fun isPullOwed(): Boolean = IdentityLocks.withCommit { load is LoadState.Loaded && lastPulledSeq != load.seq }
+    /** Whether the current load still owes [store]'s pull (tests and the driver). */
+    fun isPullOwed(store: OwnedStoreId = OwnedStoreId.Progress): Boolean = IdentityLocks.withCommit { owedSeqLocked(store) != null }
+
+    /** D4: the loaded seq when [store] owes its pull: not pulled for it, or (watched) an observer debt on it. */
+    private fun owedSeqLocked(store: OwnedStoreId): Long? {
+        val seq = (load as? LoadState.Loaded)?.seq ?: return null
+        val debt = store == OwnedStoreId.Watched && observerDebt?.seq == seq
+        return seq.takeIf { lastPulledSeq[store.ordinal] != it || debt }
+    }
 
     /**
      * Inside a section (or base mode, from the store's publish): the progress rows changed. Barrier
@@ -599,10 +660,12 @@ object WatchStateOwner {
             ReservationOutcome.Install -> {
                 val txn = OwnerTxn(ref, reservation.seq)
                 load = LoadState.Loaded(ref, reservation.seq)
+                // D4: generations first, so the watched install binds its observer to the new one; a newer seq makes the debt moot.
+                for (i in sourceGeneration.indices) sourceGeneration[i] += 1
+                observerDebt = ObserverDebt.decide(ObserverDebtEvent.Installed(reservation.seq), observerDebt)
                 // D1 step 5: both staged parts in this one section, under the one txn, then both queues opened.
                 val progress = stagedProgress.installLocked(txn)
                 val watched = stagedWatched.installLocked(txn)
-                sourceGeneration += 1
                 reloadRequestedFor = null
                 for (store in stores.all) {
                     store.persistControl.reopen(ref.account)
@@ -650,7 +713,8 @@ object WatchStateOwner {
                     is LoadState.Unloaded -> Unit
                 }
                 setNotLoadedLocked(stores, LoadState.Unloaded(load.seq + 1))
-                lastPulledSeq = -1
+                lastPulledSeq.fill(-1)
+                observerDebt = null
                 reloadRequestedFor = null
                 accounts
             }
@@ -745,17 +809,41 @@ object WatchStateOwner {
 
     // ================================================================================== owed pulls
 
-    /** 2.6 Pulls step 4: one pull per load, on each return to Open and after each install. */
+    /** 2.6 Pulls step 4: one pull per load, on each return to Open and after each install; D4: each store its own job. */
     fun runOwedPullIfNeeded() {
-        val runner = owedPullRunner ?: return
-        val seq = IdentityLocks.withCommit {
-            (load as? LoadState.Loaded)?.seq?.takeIf { it != lastPulledSeq && IdentityRuntime.snapshot().phase is IdentityPhase.Open }
-        } ?: return
-        synchronized(owedPullLock) {
-            val running = owedPullJob
-            if (running != null && running.first == seq && running.second.isActive) return
-            owedPullJob = seq to scope.launch { runner(seq) }
+        OwnedStoreId.entries.forEach(::runOwedPull)
+    }
+
+    /**
+     * D4: [store]'s owed pull as its own job keyed by store and seq (a failing watched pull never
+     * delays progress). Returns the job running for the owed seq, null when nothing is owed.
+     */
+    fun runOwedPull(store: OwnedStoreId): Job? {
+        val runner = owedPullRunners[store] ?: return null
+        val seq = IdentityLocks.withCommit { owedSeqLocked(store)?.takeIf { IdentityRuntime.snapshot().phase is IdentityPhase.Open } } ?: return null
+        return synchronized(owedPullLock) {
+            val running = owedPullJobs[store]
+            if (running != null && running.first == seq && running.second.isActive) return running.second
+            scope.launch { afterOwedJob(store, runner(seq)) }.also { owedPullJobs[store] = seq to it }
         }
+    }
+
+    /**
+     * D4 (rev 4, round 3 #2): when an owed-pull job ends, `OwedPullAfterJob` on its outcome: one fresh
+     * ticket for debt the ended ticket could not cover, now when `Open`; at the next `Open` the driver
+     * finds it owed. A failure schedules nothing (its own retry policy, W6).
+     */
+    private suspend fun afterOwedJob(store: OwnedStoreId, end: PullJobEnd?) {
+        val action = end?.let {
+            IdentityLocks.withCommit {
+                val debt = OwedPullDebt((load as? LoadState.Loaded)?.seq, lastPulledSeq[store.ordinal], observerDebt?.takeIf { store == OwnedStoreId.Watched })
+                OwedPullAfterJob.decide(it.outcome, it.ticket, debt, IdentityRuntime.snapshot().phase)
+            }
+        }
+        val self = currentCoroutineContext()[Job]
+        synchronized(owedPullLock) { if (owedPullJobs[store]?.second === self) owedPullJobs.remove(store) }
+        if (action != null && action != OwedPullAfterJobAction.None) log.i { "[WatchState] owed pull of $store ended ${end?.outcome}: $action" }
+        if (action == OwedPullAfterJobAction.IssueNow) runOwedPull(store)
     }
 
     // ======================================================================================== tests
@@ -766,13 +854,15 @@ object WatchStateOwner {
         driverJob?.cancel()
         driverJob = null
         synchronized(owedPullLock) {
-            owedPullJob?.second?.cancel()
-            owedPullJob = null
+            owedPullJobs.values.forEach { it.second.cancel() }
+            owedPullJobs.clear()
         }
         IdentityLocks.withCommit {
             load = LoadState.Unloaded(0)
-            lastPulledSeq = -1
-            sourceGeneration = 0
+            lastPulledSeq.fill(-1)
+            sourceGeneration.fill(0)
+            debtCounter = 0
+            observerDebt = null
             reloadRequestedFor = null
             _view.value = WatchView.empty(0, baseMode = true)
             _installedSeq.value = 0
@@ -781,7 +871,7 @@ object WatchStateOwner {
             draining = false
         }
         stores = null
-        owedPullRunner = null
+        owedPullRunners = emptyMap()
         profileState = { ProfileRepository.state.value }
         launchReload = { request -> scope.launch { IdentityBarrier.selectProfile(request) } }
         applyStartTargets = emptyList()
@@ -789,5 +879,27 @@ object WatchStateOwner {
     }
 }
 
-/** A pull's ticket (2.6): the load it is bound to and the source generation at the ticket. */
-data class LoadTicket(val seq: Long, val ref: ProfileRef?, val sourceGeneration: Long)
+/**
+ * A pull's ticket (2.6): the load it is bound to and [store]'s source generation at the ticket. O1b D4:
+ * [issuedAt] is the owner's debt counter at issue (the watched store's source and cursor stay with its pull).
+ */
+data class LoadTicket(
+    val seq: Long,
+    val ref: ProfileRef?,
+    val sourceGeneration: Long,
+    val store: OwnedStoreId = OwnedStoreId.Progress,
+    val issuedAt: Long = 0,
+) {
+    val stamp: PullTicketStamp get() = PullTicketStamp(seq, issuedAt)
+
+    internal fun facts(cursor: Long?) = PullTicketFacts(seq, sourceGeneration, cursor ?: 0L, providerLabel = null)
+}
+
+/** D4: how a ticketed pull ended: applied, or dropped (stale seq, changed source, moved cursor, or refused by the phase). */
+sealed interface TicketApply<out T> {
+    data class Applied<T>(val value: T) : TicketApply<T>
+    data class Dropped(val reason: PullDropReason, val phaseRefused: Boolean = false) : TicketApply<Nothing>
+}
+
+/** D4: an owed-pull job's end, for `OwedPullAfterJob`: its ticket and outcome. */
+data class PullJobEnd(val ticket: PullTicketStamp, val outcome: OwedPullJobOutcome)

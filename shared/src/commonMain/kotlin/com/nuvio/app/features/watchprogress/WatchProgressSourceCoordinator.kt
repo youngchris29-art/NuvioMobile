@@ -5,7 +5,9 @@ import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.features.watchstate.OwnedStoreId
 import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
 import com.nuvio.app.features.tracking.DEFAULT_WATCH_PROGRESS_SOURCE
@@ -94,6 +96,10 @@ class WatchProgressSourceTransitionRunner(
     ) -> Boolean,
     /** Round 4 #5: when set, the progress refresh of [transition]'s context (bound to its load seq). */
     private val refreshProgressFor: (suspend (WatchProgressSourceContext, Boolean, Boolean) -> Boolean)? = null,
+    /** O1b D4: when set, the watched activation of the context's load; true when it changed the source. */
+    private val activateWatchedSourceFor: ((WatchProgressSourceContext) -> Boolean)? = null,
+    /** O1b D4: when set, the watched refresh of the context's load (its Boolean: the activation changed the source). */
+    private val refreshWatchedFor: (suspend (WatchProgressSourceContext, Boolean, Boolean) -> Boolean)? = null,
 ) {
     private val transitionMutex = Mutex()
     private val lifecycleLock = SynchronizedObject()
@@ -110,7 +116,7 @@ class WatchProgressSourceTransitionRunner(
         forceSnapshot: Boolean,
         transitionGeneration: Long = currentGeneration(),
     ): WatchProgressSourceTransitionResult = transitionMutex.withLock {
-        val (previousContext, sourceChanged) = synchronized(lifecycleLock) {
+        val (previousContext, sourceChanged, watchedSourceChanged) = synchronized(lifecycleLock) {
             ensureCurrentGeneration(transitionGeneration)
             val previous = lastAppliedContext
             val currentSourceDiffers = currentAppliedSource()
@@ -125,9 +131,9 @@ class WatchProgressSourceTransitionRunner(
             if (changed) {
                 invalidateCache(context.profileId, context.effectiveSource)
             }
-            activateWatchedSource(context.effectiveSource)
+            val watchedChanged = activateWatchedSourceFor?.invoke(context) ?: false.also { activateWatchedSource(context.effectiveSource) }
             activateProgressSourceFor?.invoke(context) ?: activateProgressSource(context.effectiveSource)
-            previous to changed
+            Triple(previous, changed, watchedChanged)
         }
 
         if (!refreshIfUnchanged && !sourceChanged && previousContext == context) {
@@ -157,7 +163,7 @@ class WatchProgressSourceTransitionRunner(
                 ensureCurrentGeneration(transitionGeneration)
                 async(start = CoroutineStart.UNDISPATCHED) {
                     runRefresh {
-                        refreshWatched(
+                        refreshWatchedFor?.invoke(context, watchedSourceChanged, forceSnapshot) ?: refreshWatched(
                             context.profileId,
                             context.effectiveSource,
                             forceSnapshot,
@@ -238,7 +244,38 @@ object WatchProgressSourceCoordinator {
         refreshProgressFor = { context, changed, force ->
             WatchProgressRepository.refreshForSource(context.profileId, context.effectiveSource, changed, force, context.loadSeq)
         },
+        activateWatchedSourceFor = { context ->
+            if (!IdentityGate.barrierMode) {
+                WatchedRepository.activateSource(context.effectiveSource)
+                false
+            } else {
+                // O1b D4: bound to the load the context was built for; a stale seq activates nothing.
+                context.loadSeq?.let { seq -> WatchedRepository.activateSourceFor(seq, context.effectiveSource) } == true
+            }
+        },
+        refreshWatchedFor = { context, sourceChanged, force ->
+            if (!IdentityGate.barrierMode) {
+                WatchedRepository.refreshForSource(context.profileId, context.effectiveSource, force)
+            } else {
+                refreshWatchedFor(context.loadSeq, context.effectiveSource, sourceChanged, force)
+            }
+        },
     )
+
+    /**
+     * O1b D4 (rev 4.2, option B): a source change pulls under its own ticket, outside the owed-pull
+     * dedup. Otherwise a load that still owes its watched pull is the owner's own job for that store
+     * (started here if it is not running, then awaited), never a second pull; any other refresh
+     * pulls by ticket, for the context's source only.
+     */
+    internal suspend fun refreshWatchedFor(loadSeq: Long?, source: WatchProgressSource, sourceChanged: Boolean, force: Boolean): Boolean {
+        val seq = loadSeq ?: return false
+        if (!sourceChanged && WatchStateOwner.isPullOwed(OwnedStoreId.Watched)) {
+            WatchStateOwner.runOwedPull(OwnedStoreId.Watched)?.join()
+            return !WatchStateOwner.isPullOwed(OwnedStoreId.Watched)
+        }
+        return WatchedRepository.refreshWatchedFor(seq, force, expected = source)?.outcome == OwedPullJobOutcome.Succeeded
+    }
 
     fun ensureStarted() {
         val expectedGeneration = synchronized(startLock) { lifecycleGeneration }

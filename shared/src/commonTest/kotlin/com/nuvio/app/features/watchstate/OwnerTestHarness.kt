@@ -289,7 +289,7 @@ internal class OwnerHarness(
         setRows(rows, slot)
         WatchStateOwner.profileState = { profiles }
         WatchStateOwner.launchReload = { request -> synchronized(reloadLock) { reloadList += request } }
-        WatchStateOwner.install(OwnedStores(store, watched), owedPull)
+        WatchStateOwner.install(OwnedStores(store, watched), owedPull = owedPull)
         IdentityGate.barrierMode = true
         IdentityLocks.strictLockOrder = true
         setRuntime(open(slot))

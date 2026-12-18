@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watchstate
 
+import com.nuvio.app.core.identity.CommitKind
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.resetIdentityForTest
 import kotlin.test.AfterTest
@@ -11,9 +12,13 @@ import kotlin.test.assertIs
  * O1b D1 (rev 4.3, "SyncManager"): SyncManager's coverage check after both of its profile pulls
  * (`SyncManager.kt` ~473 and ~485),
  * `(progressRefreshed || pullCovered(Progress)) && (watchedRefreshed || pullCovered(Watched))`,
- * equals the tip's `succeeded || progressPullCovered(progressRefreshed, watchedRefreshed)` for all
- * four flag combinations, in base mode and in each barrier-mode owner state. `pullCovered(Watched)`
- * is false until W4, so a watched refresh must still succeed.
+ * for all four flag combinations, in base mode and in each barrier-mode owner state.
+ *
+ * O1b W4 (D4) changes the watched rows deliberately: `pullCovered(Watched)` is now real, the progress
+ * rule for the watched store (the phase is not `Open`, nothing is loaded, or the load still owes the
+ * watched pull, its observer debt included). Where the watched store is covered, a missed watched
+ * refresh passes, which the tip never allowed; where it is not, the check still equals the tip's
+ * `succeeded || progressPullCovered(...)`.
  *
  * The check is inline in SyncManager's private operations, so [smCheck] restates its expression;
  * [tipCheck] restates the tip's (`e2b67b6fae`, WSO:385-395) over the same owner state.
@@ -38,14 +43,23 @@ class SyncManagerPullCoveredTest {
         return succeeded || tipCovered
     }
 
-    private fun assertTable(state: String, progressCovered: Boolean, expected: List<Boolean>) {
+    private fun assertTable(state: String, progressCovered: Boolean, watchedCovered: Boolean, expected: List<Boolean>) {
         assertEquals(progressCovered, WatchStateOwner.pullCovered(OwnedStoreId.Progress), "[$state] pullCovered(Progress)")
-        assertEquals(false, WatchStateOwner.pullCovered(OwnedStoreId.Watched), "[$state] pullCovered(Watched) is false until W4")
+        assertEquals(watchedCovered, WatchStateOwner.pullCovered(OwnedStoreId.Watched), "[$state] pullCovered(Watched)")
         rows.forEachIndexed { i, (p, w) ->
             val now = smCheck(p, w)
-            assertEquals(tipCheck(p, w, progressCovered), now, "[$state] progress=$p watched=$w: equals the tip")
+            if (!watchedCovered) assertEquals(tipCheck(p, w, progressCovered), now, "[$state] progress=$p watched=$w: equals the tip")
             assertEquals(expected[i], now, "[$state] progress=$p watched=$w")
         }
+    }
+
+    /** Both stores pulled for the load (each apply section marks its own store). */
+    private fun markBothPulled(ref: ProfileRef) {
+        WatchStateOwner.section(Binding.Profile(ref), "pulled") { WatchStateOwner.markPulledLocked() }
+        val ticket = assertIs<SectionResult.Done<LoadTicket>>(
+            WatchStateOwner.section(Binding.Profile(ref), "watchedTicket", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, OwnedStoreId.Watched) },
+        ).value
+        WatchStateOwner.section(Binding.Profile(ref), "watchedPulled") { WatchStateOwner.markPulledLocked(ticket) }
     }
 
     @Test
@@ -54,7 +68,7 @@ class SyncManagerPullCoveredTest {
         resetIdentityForTest()
         WatchStateOwner.resetForTest()
         IdentityGate.barrierMode = false
-        assertTable("base", progressCovered = false, expected = listOf(true, false, false, false))
+        assertTable("base", progressCovered = false, watchedCovered = false, expected = listOf(true, false, false, false))
     }
 
     @Test
@@ -62,7 +76,7 @@ class SyncManagerPullCoveredTest {
         h.start()
         h.load()
         assertEquals(true, WatchStateOwner.isPullOwed())
-        assertTable("owed", progressCovered = true, expected = listOf(true, false, true, false))
+        assertTable("owed", progressCovered = true, watchedCovered = true, expected = listOf(true, true, true, true))
     }
 
     @Test
@@ -71,21 +85,24 @@ class SyncManagerPullCoveredTest {
         val ref = h.load()
         assertIs<SectionResult.Done<Unit>>(WatchStateOwner.section(Binding.Profile(ref), "pulled") { WatchStateOwner.markPulledLocked() })
         assertEquals(false, WatchStateOwner.isPullOwed())
-        assertTable("pulled", progressCovered = false, expected = listOf(true, false, false, false))
+        // The watched store still owes its own pull: a missed watched refresh is covered.
+        assertTable("progress pulled", progressCovered = false, watchedCovered = true, expected = listOf(true, true, false, false))
+        markBothPulled(ref)
+        assertTable("both pulled", progressCovered = false, watchedCovered = false, expected = listOf(true, false, false, false))
     }
 
     @Test
     fun barrierModeOutsideOpenAMissedProgressRefreshIsCovered() {
         h.start()
         val ref = h.load()
-        WatchStateOwner.section(Binding.Profile(ref), "pulled") { WatchStateOwner.markPulledLocked() }
+        markBothPulled(ref)
         h.setRuntime(h.applying())
-        assertTable("applying", progressCovered = true, expected = listOf(true, false, true, false))
+        assertTable("applying", progressCovered = true, watchedCovered = true, expected = listOf(true, true, true, true))
     }
 
     @Test
     fun barrierModeWithNothingLoadedAMissedProgressRefreshIsCovered() {
         h.start()
-        assertTable("unloaded", progressCovered = true, expected = listOf(true, false, true, false))
+        assertTable("unloaded", progressCovered = true, watchedCovered = true, expected = listOf(true, true, true, true))
     }
 }

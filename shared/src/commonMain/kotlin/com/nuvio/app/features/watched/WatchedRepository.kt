@@ -5,11 +5,17 @@ import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.core.identity.CommitKind
 import com.nuvio.app.core.identity.CommitResult
 import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.WorkStamp
 import com.nuvio.app.features.watchstate.Binding
 import com.nuvio.app.features.watchstate.CredentialLoadGate
 import com.nuvio.app.features.watchstate.LoadState
+import com.nuvio.app.features.watchstate.LoadTicket
+import com.nuvio.app.features.watchstate.OwnedStoreId
+import com.nuvio.app.features.watchstate.PullJobEnd
+import com.nuvio.app.features.watchstate.TicketApply
+import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
 import com.nuvio.app.features.watchstate.SectionResult
 import com.nuvio.app.features.watchstate.rules.NextUpBinding
 import com.nuvio.app.features.watchstate.rules.PersistRequest
@@ -43,6 +49,7 @@ import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingProviderRegistry
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
+import com.nuvio.app.features.tracking.TrackingWatchedProvider
 import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.tracking.effectiveWatchProgressSource
 import com.nuvio.app.features.tracking.providerId
@@ -269,6 +276,15 @@ object WatchedRepository {
     internal var syncAdapter: WatchedSyncAdapter = SupabaseWatchedSyncAdapter
     private var extraKeysObserverJob: Job? = null
 
+    /** O1b D4: the (load seq, source generation) the running observer is bound to (barrier mode). */
+    private var observerBinding: Pair<Long, Long>? = null
+
+    /** The connected watched adapters the observer resolves its provider from (tests replace it). */
+    internal var watchedAdapters: () -> List<TrackingWatchedProvider> = { TrackingProviderRegistry.connectedWatchedProviders() }
+
+    /** The provider a barrier-mode pull of a provider source reads (tests replace it). */
+    internal var watchedProviderFor: (TrackingProviderId) -> TrackingWatchedProvider? = { TrackingProviderRegistry.watchedProvider(it) }
+
     fun ensureLoaded() {
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.ensureLoaded()
@@ -445,11 +461,29 @@ object WatchedRepository {
     internal fun activateSource(source: WatchProgressSource): WatchProgressSource {
         // O1b D3: barrier mode never loads here; against a store the owner has not loaded it touches nothing.
         if (watchedRefused("activateSource")) return activeSource
+        if (IdentityGate.barrierMode) return activeSource.also { WatchStateOwner.loadedSeq()?.let { activateSourceFor(it, source) } }
         if (!hasLoaded) {
             loadFromDisk(ProfileRepository.activeProfileId)
         }
         return activateEffectiveSource(source)
     }
+
+    /**
+     * O1b D4: the activation bound to load [seq] (WPSC's watched pair, as the progress store's). An
+     * admitted change bumps the watched source generation and restarts the observer after the
+     * outermost unlock, waiting for `Open`. True when it changed the source.
+     */
+    internal fun activateSourceFor(seq: Long, source: WatchProgressSource): Boolean =
+        (WatchStateOwner.section(Binding.Load(seq), "watched.activateSource") { txn ->
+            if (activeSource == source) return@section false
+            stopExtraKeysObserver()
+            activeSource = source
+            sourceGeneration += 1L
+            val generation = WatchStateOwner.bumpSourceGenerationLocked("watched.activateSource", OwnedStoreId.Watched)
+            publishLocked(txn)
+            txn.afterUnlock { startBoundObserver(seq, generation) }
+            true
+        } as? SectionResult.Done)?.value == true
 
     private fun activateEffectiveSource(source: WatchProgressSource): WatchProgressSource {
         if (activeSource == source) return source
@@ -530,6 +564,12 @@ object WatchedRepository {
         }
         // O1b D3: barrier mode never loads here (W4 tickets the pull; until then it applies in sections).
         if (watchedRefused("refreshForSource", profileId)) return false
+        if (IdentityGate.barrierMode) {
+            // O1b D4: the source for the loaded load, then the pull by ticket.
+            val seq = WatchStateOwner.loadedSeq() ?: return false
+            activateSourceFor(seq, source)
+            return refreshWatchedFor(seq, forceSnapshot, expected = source)?.outcome == OwedPullJobOutcome.Succeeded
+        }
         if (!hasLoaded || currentProfileId != profileId) {
             loadFromDisk(profileId)
         }
@@ -579,6 +619,115 @@ object WatchedRepository {
         }
     }
 
+    /** D4: what a watched pull's ticket section captured with its ticket: the source and the delta cursor. */
+    private class WatchedPull(val ticket: LoadTicket, val source: WatchProgressSource, val cursor: Long, val deltaInitialized: Boolean)
+
+    /**
+     * O1b D4: the watched store's pull bound to load [seq]: a ticket section (`Start`), every fetch
+     * outside the locks under that one ticket, then ONE apply section under `PullApplyDecision`, so a
+     * stale seq or a changed source drops the whole apply. With [expected], no ticket is issued
+     * unless the store's source is still that one. Returns the job's end for `OwedPullAfterJob`,
+     * null when no ticket was issued.
+     */
+    internal suspend fun refreshWatchedFor(seq: Long, forceSnapshot: Boolean, expected: WatchProgressSource? = null): PullJobEnd? {
+        ensureTrackingProvidersRegistered()
+        TrackingProviderRegistry.ensureLoaded()
+        TrackingSettingsRepository.ensureLoaded()
+        val pull = (WatchStateOwner.section(Binding.Load(seq), "watched.pullTicket", kind = CommitKind.Start) { txn ->
+            if (expected != null && activeSource != expected) return@section null
+            WatchedPull(WatchStateOwner.ticketLocked(txn, OwnedStoreId.Watched), activeSource, deltaCursorEventId, deltaInitialized)
+        } as? SectionResult.Done)?.value ?: return null
+        val applied = try {
+            fetchAndApply(pull, forceSnapshot)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            log.e(error) { "Failed to refresh watched items from ${pull.source}" }
+            null
+        }
+        val outcome = when (applied) {
+            is TicketApply.Applied -> OwedPullJobOutcome.Succeeded
+            is TicketApply.Dropped -> OwedPullJobOutcome.Obsolete(applied.reason)
+            null -> OwedPullJobOutcome.Failed.also { onWatchedPullFailed(seq) }
+        }
+        return PullJobEnd(pull.ticket.stamp, outcome)
+    }
+
+    /** D7 seam (W6): a failed watched pull of a load seq. Its bounded retries go through tickets; nothing is scheduled at job end. */
+    internal var onWatchedPullFailed: (Long) -> Unit = { seq -> log.i { "[WatchState] watched pull failed seq=$seq" } }
+
+    /** D4: the fetches of [pull], in the tip's order, then one apply; null is a failed pull. */
+    private suspend fun fetchAndApply(pull: WatchedPull, forceSnapshot: Boolean): TicketApply<Unit>? {
+        val ticket = pull.ticket
+        val slot = ticket.ref?.slot ?: return null
+        val source = pull.source
+        fun apply(site: String, block: (OwnerTxn) -> Unit) =
+            WatchStateOwner.applyTicket(ticket, pull.cursor.takeIf { source.providerId == null }, { deltaCursorEventId }, site) { txn ->
+                block(txn)
+                WatchStateOwner.markPulledLocked(ticket)
+            }
+        val adapter: WatchedSyncAdapter = source.providerId?.let { providerId ->
+            watchedProviderFor(providerId)
+                ?: return null.also { log.w { "Watched provider missing provider=${providerId.storageId} source=$source" } }
+        } ?: run {
+            val authState = AuthRepository.state.value
+            if (authState !is AuthState.Authenticated || authState.isAnonymous) {
+                // Local watched state is authoritative when this account has no Nuvio upstream.
+                return apply("watched.pullLocal") { txn ->
+                    nuvioHasLoaded = true
+                    nuvioHasLoadedRemote = true
+                    publishLocked(txn)
+                }
+            }
+            syncAdapter
+        }
+        if (source.providerId == null && !forceSnapshot && pull.deltaInitialized) {
+            var cursor = pull.cursor
+            val events = mutableListOf<WatchedDeltaEvent>()
+            while (true) {
+                val page = syncAdapter.pullDelta(profileId = slot, sinceEventId = cursor, limit = watchedItemsDeltaPageSize)
+                WatchStateOwner.ticketDrop(ticket)?.let { return TicketApply.Dropped(it) }
+                if (page.isEmpty()) break
+                cursor = maxOf(cursor, page.maxOf { it.eventId })
+                events += page
+                if (page.size < watchedItemsDeltaPageSize) break
+            }
+            return apply("watched.pullDelta") { txn ->
+                if (events.isNotEmpty()) {
+                    itemsStore.update { nuvioItems, _, dirtyNuvioKeys, _ -> applyWatchedDeltaEvents(nuvioItems, dirtyNuvioKeys, events) }
+                    deltaCursorEventId = cursor
+                    deltaInitialized = true
+                }
+                nuvioHasLoaded = true
+                val remoteReadinessChanged = !nuvioHasLoadedRemote
+                nuvioHasLoadedRemote = true
+                if (events.isNotEmpty() || remoteReadinessChanged) publishLocked(txn)
+                if (events.isNotEmpty()) persistLocked(txn)
+            }
+        }
+        var cursorBefore: Long? = null
+        if (source.providerId == null) {
+            cursorBefore = try {
+                syncAdapter.getDeltaCursor(slot)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                null
+            }
+            WatchStateOwner.ticketDrop(ticket)?.let { return TicketApply.Dropped(it) }
+        }
+        val serverItems = adapter.pull(profileId = slot, pageSize = watchedItemsPageSize)
+        val extraWatchedKeys = adapter.pullExtraWatchedKeys(slot)
+        WatchStateOwner.ticketDrop(ticket)?.let { return TicketApply.Dropped(it) }
+        val fullyWatchedSeriesKeys = adapter.pullFullyWatchedSeriesKeys(slot)
+        return apply("watched.pullSnapshot") { txn ->
+            mergeSnapshotLocked(source, serverItems)
+            finishSnapshotLocked(source, extraWatchedKeys, fullyWatchedSeriesKeys, resetDeltaState = cursorBefore == null)
+            cursorBefore?.let { deltaCursorEventId = it; deltaInitialized = true }
+            commitLocked(txn)
+        }
+    }
+
     private suspend fun refreshNuvioSnapshot(
         operation: WatchedRefreshOperation,
         profileId: Int,
@@ -622,8 +771,17 @@ object WatchedRepository {
         val extraWatchedKeys = adapter.pullExtraWatchedKeys(profileId)
         val source = operation.sourceOperation.source
         if (!isActiveOperation(operation)) return false
-        // O1b D3: in barrier mode the merge and the rest of the apply are owner sections (W4 tickets them).
-        mutate("watched.pullSnapshot") { itemsStore.update { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
+        mutate("watched.pullSnapshot") { mergeSnapshotLocked(source, serverItems) } ?: return false
+        val fullyWatchedSeriesKeys = adapter.pullFullyWatchedSeriesKeys(profileId)
+        return mutate("watched.pullSnapshot") { txn ->
+            finishSnapshotLocked(source, extraWatchedKeys, fullyWatchedSeriesKeys, resetDeltaState)
+            commitLocked(txn)
+        } != null
+    }
+
+    /** The snapshot's merge into [source]'s items (dirty keys keep their local value); the items lock a leaf. */
+    private fun mergeSnapshotLocked(source: WatchProgressSource, serverItems: List<WatchedItem>) =
+        itemsStore.update { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
             val items = source.providerId
                 ?.let { providerId -> providerItems[providerId]?.values.orEmpty() }
                 ?: nuvioItems.values
@@ -644,27 +802,30 @@ object WatchedRepository {
             )
             dirtyKeys.clear()
             dirtyKeys += merged.dirtyKeys
-        } } ?: return false
-        val fullyWatchedSeriesKeys = adapter.pullFullyWatchedSeriesKeys(profileId)
-        return mutate("watched.pullSnapshot") { txn ->
-            fullyWatchedSeriesKeys?.let { keys ->
-                setFullyWatchedSeriesKeysForSource(source, keys)
+        }
+
+    /** The snapshot's other fields, after its merge. */
+    private fun finishSnapshotLocked(
+        source: WatchProgressSource,
+        extraWatchedKeys: Set<String>,
+        fullyWatchedSeriesKeys: Set<String>?,
+        resetDeltaState: Boolean,
+    ) {
+        fullyWatchedSeriesKeys?.let { keys ->
+            setFullyWatchedSeriesKeysForSource(source, keys)
+        }
+        source.providerId?.let { providerId ->
+            providerExtraWatchedKeys[providerId] = extraWatchedKeys
+            loadedProviders += providerId
+            providersLoadedFromRemote += providerId
+        } ?: run {
+            nuvioHasLoaded = true
+            nuvioHasLoadedRemote = true
+            if (resetDeltaState) {
+                deltaCursorEventId = 0L
+                deltaInitialized = false
             }
-            source.providerId?.let { providerId ->
-                providerExtraWatchedKeys[providerId] = extraWatchedKeys
-                loadedProviders += providerId
-                providersLoadedFromRemote += providerId
-            } ?: run {
-                nuvioHasLoaded = true
-                nuvioHasLoadedRemote = true
-                if (resetDeltaState) {
-                    deltaCursorEventId = 0L
-                    deltaInitialized = false
-                }
-            }
-            publishLocked(txn)
-            persistLocked(txn)
-        } != null
+        }
     }
 
     private suspend fun pullSupabaseDeltaFromServer(
@@ -1340,57 +1501,84 @@ object WatchedRepository {
      * simply never emit.
      */
     private fun startExtraKeysObserverIfNeeded() {
+        if (IdentityGate.barrierMode) return // O1b D4: barrier mode's observer is bound to its load and source (startBoundObserver).
         if (extraKeysObserverJob != null) return
         val providerId = activeSource.providerId ?: return
-        val adapter = TrackingProviderRegistry.connectedWatchedProviders()
-            .firstOrNull { it.providerId == providerId } ?: return
-        extraKeysObserverJob = accountScopeSnapshot().launch {
-            adapter.observeExtraWatchedKeys(currentProfileId)
-                .distinctUntilChanged()
-                .collectLatest { extraKeys ->
-                    val keysChanged = extraWatchedKeysChanged(
-                        previous = providerExtraWatchedKeys[providerId],
-                        current = extraKeys,
-                    )
-                    if (keysChanged) {
-                        val freshItems = watchedProviderRefreshOrNull(
-                            refresh = {
-                                adapter.pull(
-                                    profileId = currentProfileId,
-                                    pageSize = watchedItemsPageSize,
-                                )
-                            },
-                            onFailure = { error ->
-                                log.w(error) { "Failed to refresh watched items from ${providerId.storageId}" }
-                            },
-                        ) ?: return@collectLatest
-                        // O1b D3: the observer's apply is an owner section (W4 binds it to its load).
-                        mutate("watched.observer") { txn ->
-                            providerExtraWatchedKeys[providerId] = extraKeys
-                            itemsStore.update { _, providerItems, _, dirtyProviderKeys ->
-                                val dirtyKeys = dirtyProviderKeys.getOrPut(providerId, ::mutableSetOf)
-                                val merged = mergeWatchedSnapshot(
-                                    serverItems = freshItems,
-                                    localItems = providerItems[providerId]?.values.orEmpty().toList(),
-                                    dirtyKeys = dirtyKeys,
-                                    acknowledgeDirtyByPresence = true,
-                                )
-                                providerItems[providerId] = merged.items.toMutableMap()
-                                dirtyKeys.clear()
-                                dirtyKeys += merged.dirtyKeys
-                            }
-                            loadedProviders += providerId
-                            providersLoadedFromRemote += providerId
-                            commitLocked(txn)
-                        }
-                    }
-                }
+        val adapter = watchedAdapters().firstOrNull { it.providerId == providerId } ?: return
+        extraKeysObserverJob = accountScopeSnapshot().launch { collectExtraKeys(adapter, ticket = null) }
+    }
+
+    /**
+     * O1b D4: the observer of load [seq] under watched source generation [generation], started by the
+     * install hook and by every admitted source change; it waits for `Open`. A start for a load or
+     * source that is no longer current, or one already running, does nothing.
+     */
+    private fun startBoundObserver(seq: Long, generation: Long) {
+        // Nuvio Sync has no observer: no adapter lookup (it loads the auth providers) for it.
+        val adapters = if (IdentityLocks.withCommit { activeSource.providerId } == null) emptyList() else watchedAdapters()
+        IdentityLocks.withCommit {
+            val loaded = WatchStateOwner.loadedTxnLocked()
+                ?.takeIf { it.seq == seq && WatchStateOwner.sourceGenerationLocked(OwnedStoreId.Watched) == generation }
+            if (loaded == null || observerBinding == seq to generation) return@withCommit
+            stopExtraKeysObserver()
+            val adapter = adapters.firstOrNull { it.providerId == activeSource.providerId } ?: return@withCommit
+            val ticket = LoadTicket(seq, loaded.ref, generation, OwnedStoreId.Watched)
+            observerBinding = seq to generation
+            extraKeysObserverJob = accountScopeSnapshot().launch {
+                WatchStateOwner.awaitOpen()
+                collectExtraKeys(adapter, ticket)
+            }
         }
+    }
+
+    /** The observer's body; barrier mode applies each emission under its [ticket] (seq, source generation), base mode as the tip. */
+    private suspend fun collectExtraKeys(adapter: TrackingWatchedProvider, ticket: LoadTicket?) {
+        val providerId = adapter.providerId
+        adapter.observeExtraWatchedKeys(ticket?.ref?.slot ?: currentProfileId)
+            .distinctUntilChanged()
+            .collectLatest { extraKeys ->
+                val keysChanged = extraWatchedKeysChanged(
+                    previous = providerExtraWatchedKeys[providerId],
+                    current = extraKeys,
+                )
+                if (!keysChanged) return@collectLatest
+                val freshItems = watchedProviderRefreshOrNull(
+                    refresh = {
+                        adapter.pull(
+                            profileId = ticket?.ref?.slot ?: currentProfileId,
+                            pageSize = watchedItemsPageSize,
+                        )
+                    },
+                    onFailure = { error ->
+                        log.w(error) { "Failed to refresh watched items from ${providerId.storageId}" }
+                    },
+                ) ?: return@collectLatest
+                val apply: (OwnerTxn) -> Unit = { txn ->
+                    providerExtraWatchedKeys[providerId] = extraKeys
+                    itemsStore.update { _, providerItems, _, dirtyProviderKeys ->
+                        val dirtyKeys = dirtyProviderKeys.getOrPut(providerId, ::mutableSetOf)
+                        val merged = mergeWatchedSnapshot(
+                            serverItems = freshItems,
+                            localItems = providerItems[providerId]?.values.orEmpty().toList(),
+                            dirtyKeys = dirtyKeys,
+                            acknowledgeDirtyByPresence = true,
+                        )
+                        providerItems[providerId] = merged.items.toMutableMap()
+                        dirtyKeys.clear()
+                        dirtyKeys += merged.dirtyKeys
+                    }
+                    loadedProviders += providerId
+                    providersLoadedFromRemote += providerId
+                    commitLocked(txn)
+                }
+                if (ticket == null) mutate("watched.observer", block = apply) else WatchStateOwner.observerApply(ticket, "watched.observer", apply)
+            }
     }
 
     private fun stopExtraKeysObserver() {
         extraKeysObserverJob?.cancel()
         extraKeysObserverJob = null
+        observerBinding = null
     }
 
     // ---- O1b D3 (W3): every mutation is an owner section bound to Profile(ref) (the loaded owner's when
@@ -1518,6 +1706,9 @@ object WatchedRepository {
         OwnerGuard.check("watched.install")
         resetMemory(txn.ref?.slot ?: currentProfileId, source, loaded = true)
         fillMemory(memory)
+        // D4: the observer of this load and its source generation (the install bumped it), from the next Open.
+        val generation = WatchStateOwner.sourceGenerationLocked(OwnedStoreId.Watched)
+        txn.afterUnlock { startBoundObserver(txn.seq, generation) }
         return watchedState()
     }
 
