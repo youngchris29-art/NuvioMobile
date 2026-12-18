@@ -979,7 +979,7 @@ class WatchProgressBarrierSweepTest {
     }
 
     @Test
-    fun `a same-ref request of an earlier load is written (D13 inverts the old seq drop)`() = runTest {
+    fun `a same-ref request of an earlier load is written since D13 inverts the old seq drop`() = runTest {
         WatchProgressRepository.upsertPlaybackProgress(sweepSession("tt-new"), sweepSnapshot(60_000L), syncRemote = false)
         watcher.awaitFile { payload -> payload.entries.any { it.videoId == "tt-new" } }
 
