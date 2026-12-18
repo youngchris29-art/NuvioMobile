@@ -645,7 +645,8 @@ object WatchProgressRepository {
         override fun sweepQuarantine(nowEpochMs: Long) = WatchProgressQuarantine.sweep(nowEpochMs)
 
         override fun stage(ref: ProfileRef, read: SlotRead, outcome: LoadOutcome): StagedLoad<WatchProgressUiState> {
-            val payload = when (outcome) {
+            // D13: the payload the queue retained for this ref wins over every outcome.
+            val payload = read.retained as? StoredWatchProgressPayload ?: when (outcome) {
                 LoadOutcome.Load, LoadOutcome.Adopt -> read.decoded as? StoredWatchProgressPayload
                 LoadOutcome.Quarantine, LoadOutcome.LoadEmpty, LoadOutcome.Hold -> null
             } ?: StoredWatchProgressPayload()
@@ -2512,7 +2513,7 @@ object WatchProgressRepository {
                     owner = ref.toStoredStamp(),
                 ),
                 owner = ref,
-            ),
+            ).also { OwnerGuard.checkStamp("persist", it.payload.owner, it.owner) },
         )
     }
 

@@ -34,6 +34,9 @@ internal interface PersistQueueControl<K> {
     /** Q12: the install of an account window that signs [account] in again. */
     fun reopen(account: AccountKey)
 
+    /** Q16 (load step 2, first): the payload of [key]'s retained request when it is [ref]'s, else null; changes no state. */
+    fun readThrough(key: K, ref: ProfileRef): Any?
+
     /**
      * Q11, Q13-Q14: drop [account]'s pending requests and settle its write in flight within a bound
      * ([CloseBound]: [timeoutMs] for the data write, then the rename's own bound). True when the
@@ -101,7 +104,12 @@ internal class OwnerPersistQueue<K, P>(
     internal fun resetForTest() = synchronized(lock) {
         state = PersistQueue.initial()
         waiters.clear()
+        stagedForTest = null
     }
+
+    /** Tests (D13): wraps each staged write, to hold it before RenameStart or in its rename; null in production. */
+    @kotlin.concurrent.Volatile
+    internal var stagedForTest: (suspend (InFlightWrite<K, P>, StagedWrite) -> StagedWrite)? = null
 
     /** Tests: every output, in order (T24 compares the runner with the model). */
     internal var onOutput: (PersistOutput<K, P>) -> Unit = {}
@@ -122,6 +130,8 @@ internal class OwnerPersistQueue<K, P>(
     override fun reopen(account: AccountKey) {
         synchronized(lock) { stepLocked(PersistEvent.Reopen(account)) }
     }
+
+    override fun readThrough(key: K, ref: ProfileRef): Any? = synchronized(lock) { PersistQueue.readThrough(state, key, ref)?.payload }
 
     override fun accountsWithWork(): Set<AccountKey> = synchronized(lock) {
         state.pending.values.mapTo(mutableSetOf()) { it.account }.also { set -> state.inFlight?.let { set += it.request.account } }
@@ -202,7 +212,7 @@ internal class OwnerPersistQueue<K, P>(
             var ok = false
             var ends = true
             try {
-                val staged = writer.stage(write.request, write.writeId)
+                val staged = writer.stage(write.request, write.writeId)?.let { stagedForTest?.invoke(write, it) ?: it }
                 if (staged != null) {
                     // Q13: under the lock, the write starts its rename or learns it was abandoned or fenced.
                     var renaming = false

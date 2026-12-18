@@ -1684,7 +1684,7 @@ object WatchedRepository {
         if (!IdentityGate.barrierMode) return persist()
         OwnerGuard.check("watched.persist")
         val ref = txn?.ref ?: return
-        ownedWatchedQueue.enqueue(PersistRequest(ref.slot, ref.account, txn.seq, storedPayload().copy(owner = ref.toStoredStamp()), owner = ref))
+        ownedWatchedQueue.enqueue(PersistRequest(ref.slot, ref.account, txn.seq, storedPayload().copy(owner = ref.toStoredStamp()), owner = ref).also { OwnerGuard.checkStamp("watched.persist", it.payload.owner, it.owner) })
     }
 
     /** The tip's publish then persist, of one section. */
@@ -1762,7 +1762,8 @@ object WatchedRepository {
 
         /** Outside every lock: the effective source, and the items store, provider keys and cursors of the payload. */
         override fun stage(ref: ProfileRef, read: SlotRead, outcome: LoadOutcome): StagedLoad<WatchedUiState> {
-            val payload = when (outcome) {
+            // D13: the payload the queue retained for this ref wins over every outcome.
+            val payload = read.retained as? StoredWatchedPayload ?: when (outcome) {
                 LoadOutcome.Load, LoadOutcome.Adopt -> read.decoded as? StoredWatchedPayload
                 LoadOutcome.Quarantine, LoadOutcome.LoadEmpty, LoadOutcome.Hold -> null
             } ?: StoredWatchedPayload()

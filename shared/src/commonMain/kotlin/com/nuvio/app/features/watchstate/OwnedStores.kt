@@ -13,8 +13,11 @@ import com.nuvio.app.features.watchstate.rules.LoadOutcome
  * (WatchedRepository), loaded, held, unloaded and cleared together under one load.
  */
 
-/** What the load step read at a slot (no lock): what was found, and the decoded payload (store-specific). */
-class SlotRead(val found: FileFound, val decoded: Any?)
+/**
+ * What the load step read at a slot (no lock): what was found, the decoded payload (store-specific),
+ * and (D13) the queue's retained payload of the load's ref, captured before the file read.
+ */
+class SlotRead(val found: FileFound, val decoded: Any?, val retained: Any? = null)
 
 /** A staging copy built outside the commit lock; installed in one commit section (2.6 step 4). */
 fun interface StagedLoad<U> {
@@ -51,7 +54,8 @@ internal interface OwnedStore<U> {
     /**
      * Load step 3, outside the commit lock: the reloads that belong to the apply (settings, provider
      * caches) and the staging copy (memory, source). [outcome] is Load, Adopt or LoadEmpty; a
-     * quarantined file is staged as empty.
+     * quarantined file is staged as empty. D13: a [SlotRead.retained] payload is the staged memory
+     * for every outcome.
      */
     fun stage(ref: ProfileRef, read: SlotRead, outcome: LoadOutcome): StagedLoad<U>
 

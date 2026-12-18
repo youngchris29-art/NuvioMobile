@@ -3,6 +3,8 @@ package com.nuvio.app.features.watchstate
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.features.watchprogress.StoredOwnerStamp
+import com.nuvio.app.features.watchprogress.toStoredStamp
 
 /*
  * Ownership spec rev 7, sections 2.4, 2.11, 2.12: what an owner section's block receives, and the
@@ -50,5 +52,12 @@ object OwnerGuard {
         if (IdentityLocks.ownerSectionDepth > 0 && IdentityLocks.commitDepth > 0) return
         log.e { "[WatchState] unowned write site=$site" }
         if (IdentityLocks.strictLockOrder) error("[WatchState] unowned write site=$site")
+    }
+
+    /** OW6 (D13): an enqueued payload carries its request owner's stamp; logged, and thrown under strict lock order. */
+    fun checkStamp(site: String, stamp: StoredOwnerStamp?, owner: ProfileRef) {
+        if (stamp == owner.toStoredStamp()) return
+        log.e { "[WatchState] payload stamp is not its owner's site=$site slot=${owner.slot}" }
+        if (IdentityLocks.strictLockOrder) error("[WatchState] payload stamp is not its owner's site=$site")
     }
 }

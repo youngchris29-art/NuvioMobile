@@ -151,6 +151,10 @@ object WatchStateOwner {
     /** Tests: runs inside the load step between the read and the install section (T16, T26). */
     internal var beforeInstallForTest: () -> Unit = {}
 
+    /** Tests (D13, IT8): runs in the load step between a store's ReadThrough and its file read, with the store's name. */
+    @kotlin.concurrent.Volatile
+    internal var betweenReadThroughAndReadSlotForTest: ((String) -> Unit)? = null
+
     /**
      * tvOS, once, where the barrier router is installed: registers the apply-start hook and the
      * list-publication hook, and starts the owed-pull driver (2.6). [owedPull] runs one pull bound
@@ -509,10 +513,16 @@ object WatchStateOwner {
         fun stage(ref: ProfileRef): StagedLoad<U> = store.stage(ref, read, outcome)
     }
 
+    /**
+     * D13's read order: (1) the queue's retained payload of [ref], captured and kept unchanged; (2) the
+     * file, which LoadDecision alone decides; (3) the store stages (1) when there is one (SlotRead).
+     */
     private fun <U> readStore(store: OwnedStore<U>, ref: ProfileRef, underRecovery: Boolean): StoreRead<U> {
         store.sweepQuarantine(nowEpochMs())
+        val captured = store.persistControl.readThrough(ref.slot, ref)
+        betweenReadThroughAndReadSlotForTest?.invoke(store.name)
         val read = store.readSlot(ref.slot)
-        return StoreRead(store, read, LoadDecision.decide(read.found, ref, underRecovery))
+        return StoreRead(store, SlotRead(read.found, read.decoded, captured), LoadDecision.decide(read.found, ref, underRecovery))
     }
 
     /**
@@ -884,6 +894,7 @@ object WatchStateOwner {
         launchReload = { request -> scope.launch { IdentityBarrier.selectProfile(request) } }
         applyStartTargets = emptyList()
         beforeInstallForTest = {}
+        betweenReadThroughAndReadSlotForTest = null
         return cancelled
     }
 

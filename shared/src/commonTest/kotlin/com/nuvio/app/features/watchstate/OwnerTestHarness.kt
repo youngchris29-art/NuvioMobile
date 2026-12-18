@@ -169,7 +169,8 @@ internal open class FakeStore<U>(
 
     override fun stage(ref: ProfileRef, read: SlotRead, outcome: LoadOutcome): StagedLoad<U> {
         if (failStage) error("fake stage failure")
-        val rows = when (outcome) {
+        // D13: a retained payload of the load's ref wins over every outcome.
+        val rows = (read.retained as? FakeFile)?.rows ?: when (outcome) {
             LoadOutcome.Load, LoadOutcome.Adopt -> (read.decoded as FakeFile).rows
             LoadOutcome.Quarantine, LoadOutcome.LoadEmpty, LoadOutcome.Hold -> emptyList()
         }
