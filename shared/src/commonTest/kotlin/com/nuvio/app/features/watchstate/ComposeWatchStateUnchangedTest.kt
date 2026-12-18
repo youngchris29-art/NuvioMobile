@@ -9,6 +9,13 @@ import com.nuvio.app.features.profiles.DisplayedProfile
 import com.nuvio.app.features.profiles.NuvioProfile
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.profiles.ProfileState
+import com.nuvio.app.features.watched.StoredWatchedPayload
+import com.nuvio.app.features.watched.WatchedItem
+import com.nuvio.app.features.watched.WatchedRepository
+import com.nuvio.app.features.watched.WatchedStorage
+import com.nuvio.app.features.watched.WatchedUiState
+import com.nuvio.app.features.watched.watchedItemKey
+import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
 import com.nuvio.app.features.watchprogress.WatchProgressCodec
 import com.nuvio.app.features.watchprogress.WatchProgressPlaybackSession
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
@@ -155,4 +162,69 @@ class ComposeWatchStateUnchangedTest {
     }
 
     private val listLock = kotlinx.atomicfu.locks.SynchronizedObject()
+
+    private class RecordingWatchedAdapter : WatchedSyncAdapter {
+        val calls = mutableListOf<String>()
+        private val lock = kotlinx.atomicfu.locks.SynchronizedObject()
+        override suspend fun pull(profileId: Int, pageSize: Int): List<WatchedItem> = emptyList()
+        override suspend fun push(profileId: Int, items: Collection<WatchedItem>) {
+            kotlinx.atomicfu.locks.synchronized(lock) { calls += "push:$profileId:${items.map { it.id }}" }
+        }
+        override suspend fun delete(profileId: Int, items: Collection<WatchedItem>) {
+            kotlinx.atomicfu.locks.synchronized(lock) { calls += "delete:$profileId:${items.map { it.id }}" }
+        }
+        fun snapshot(): List<String> = kotlinx.atomicfu.locks.synchronized(lock) { calls.toList() }
+    }
+
+    /**
+     * O1b W3 (OW16): WatchedRepository's entry points as composeApp calls them (`ensureLoaded`,
+     * `onProfileChanged`, `uiState`, `fullyWatchedSeriesKeys`, the marks, `clearLocalState`) run
+     * today's path in base mode: the load, the flows, the synchronous unstamped save, the sends at
+     * once, the view mirrored with a null ref, and nothing on the watched queue.
+     */
+    @Test
+    fun watchedRepositoryRunsTodaysPathForComposeApp() = runBlocking {
+        val watchedKey = com.nuvio.app.features.watched.watchedPayloadKey(slot)
+        val outputs = mutableListOf<PersistOutput<Int, *>>()
+        val adapter = RecordingWatchedAdapter()
+        val originalAdapter = WatchedRepository.syncAdapter
+        WatchedRepository.syncAdapter = adapter
+        WatchedRepository.ownedWatchedQueue.onOutput = { synchronizedAdd(outputs, it) }
+        WatchedStorage.removeKey(watchedKey)
+        try {
+            WatchedRepository.clearLocalState()
+            assertEquals(WatchedUiState(), WatchedRepository.uiState.value)
+            WatchedRepository.onProfileChanged(slot)
+            WatchedRepository.ensureLoaded()
+            assertTrue(WatchedRepository.uiState.value.isLoaded, "composeApp's load runs")
+
+            WatchedRepository.markWatched(WatchedItem(id = "tt-c1", type = "movie", name = "C1", markedAtEpochMs = 1L))
+            assertEquals(listOf("tt-c1"), WatchedRepository.uiState.value.items.map { it.id }, "the legacy flow is assigned")
+            assertTrue(WatchedRepository.isWatched("tt-c1", "movie"))
+            val saved = checkNotNull(WatchedStorage.loadKey(watchedKey)) { "today's save is synchronous" }
+            val stored = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(StoredWatchedPayload.serializer(), saved)
+            assertNull(stored.owner, "today's file carries no owner stamp")
+            assertEquals(listOf("tt-c1"), WatchStateOwner.view.value.watched.items.map { it.id }, "the base view mirrors the flow")
+            assertNull(WatchStateOwner.view.value.ref)
+
+            WatchedRepository.updateFullyWatchedSeries("tt-cs", "series", isFullyWatched = true)
+            assertTrue(watchedItemKey("series", "tt-cs") in WatchedRepository.fullyWatchedSeriesKeys.value, "the series-keys flow is assigned")
+            assertTrue(WatchedRepository.isFullyWatchedSeries("tt-cs", "series"))
+
+            WatchedRepository.unmarkWatched(WatchedItem(id = "tt-c1", type = "movie", name = "C1", markedAtEpochMs = 1L))
+            assertTrue(WatchedRepository.uiState.value.items.isEmpty())
+            eventually(timeoutMs = 10_000) { adapter.snapshot().size >= 2 }
+            assertEquals(listOf("push:$slot:[tt-c1]", "delete:$slot:[tt-c1]"), adapter.snapshot(), "today's sends")
+
+            WatchedRepository.clearLocalState()
+            assertEquals(WatchedUiState(), WatchedRepository.uiState.value, "composeApp's wipe resets the flow")
+            assertTrue(WatchedRepository.fullyWatchedSeriesKeys.value.isEmpty())
+            assertFalse(outputs.any(), "the watched queue saw nothing in base mode")
+        } finally {
+            WatchedRepository.ownedWatchedQueue.onOutput = {}
+            WatchedRepository.syncAdapter = originalAdapter
+            WatchedRepository.clearLocalState()
+            WatchedStorage.removeKey(watchedKey)
+        }
+    }
 }

@@ -7,7 +7,15 @@ import com.nuvio.app.core.identity.CommitResult
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.WorkStamp
+import com.nuvio.app.features.watchstate.Binding
 import com.nuvio.app.features.watchstate.CredentialLoadGate
+import com.nuvio.app.features.watchstate.LoadState
+import com.nuvio.app.features.watchstate.SectionResult
+import com.nuvio.app.features.watchstate.rules.NextUpBinding
+import com.nuvio.app.features.watchstate.rules.PersistRequest
+import com.nuvio.app.features.watchprogress.WatchProgressRepository
+import com.nuvio.app.features.watchprogress.WatchProgressUiState
+import com.nuvio.app.features.watchprogress.toStoredStamp
 import com.nuvio.app.features.watchstate.OwnedStore
 import com.nuvio.app.features.watchstate.OwnerGuard
 import com.nuvio.app.features.watchstate.OwnerPersistQueue
@@ -295,6 +303,10 @@ object WatchedRepository {
         }
         previousAccountJob.cancel()
         stopExtraKeysObserver()
+        // O1b D3: in barrier mode the memory is the owner's to clear (its clear step, run by the
+        // progress store's wipe before this one); only the old account's scope is cancelled here, so a
+        // send captured before the wipe runs nothing. The legacy flows stay dark.
+        if (IdentityGate.barrierMode) return
         hasLoaded = false
         currentProfileId = 1
         profileGeneration += 1L
@@ -321,6 +333,9 @@ object WatchedRepository {
     }
 
     private fun loadFromDisk(profileId: Int) {
+        // O1b D3: unreachable in barrier mode (only the owner's readSlot and stage read the file); a
+        // backstop, refused whatever is loaded (no load is of slot -1).
+        if (watchedRefused("loadFromDisk", slot = -1)) return
         // Fork: a profile switch lands here without routing through activateEffectiveSource,
         // so stop the observer explicitly — otherwise it stays pinned to the previous
         // currentProfileId until some later source activation happens to cancel it.
@@ -428,6 +443,8 @@ object WatchedRepository {
     }
 
     internal fun activateSource(source: WatchProgressSource): WatchProgressSource {
+        // O1b D3: barrier mode never loads here; against a store the owner has not loaded it touches nothing.
+        if (watchedRefused("activateSource")) return activeSource
         if (!hasLoaded) {
             loadFromDisk(ProfileRepository.activeProfileId)
         }
@@ -436,10 +453,12 @@ object WatchedRepository {
 
     private fun activateEffectiveSource(source: WatchProgressSource): WatchProgressSource {
         if (activeSource == source) return source
-        stopExtraKeysObserver()
-        activeSource = source
-        sourceGeneration += 1L
-        publish()
+        mutate("watched.activateSource") { txn ->
+            stopExtraKeysObserver()
+            activeSource = source
+            sourceGeneration += 1L
+            publishLocked(txn)
+        } ?: return activeSource
         startExtraKeysObserverIfNeeded()
         return source
     }
@@ -468,6 +487,7 @@ object WatchedRepository {
             )
 
     suspend fun pullFromServer(profileId: Int) {
+        if (watchedRefused("pullFromServer", profileId)) return
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.ensureLoaded(profileId)
         TrackingSettingsRepository.ensureLoaded()
@@ -482,6 +502,7 @@ object WatchedRepository {
     }
 
     suspend fun forceSnapshotRefreshFromServer(profileId: Int) {
+        if (watchedRefused("forceSnapshotRefreshFromServer", profileId)) return
         ensureTrackingProvidersRegistered()
         TrackingProviderRegistry.ensureLoaded(profileId)
         TrackingSettingsRepository.ensureLoaded()
@@ -507,6 +528,8 @@ object WatchedRepository {
             log.d { "Skipping watched refresh for inactive profile $profileId" }
             return false
         }
+        // O1b D3: barrier mode never loads here (W4 tickets the pull; until then it applies in sections).
+        if (watchedRefused("refreshForSource", profileId)) return false
         if (!hasLoaded || currentProfileId != profileId) {
             loadFromDisk(profileId)
         }
@@ -517,10 +540,11 @@ object WatchedRepository {
             val authState = AuthRepository.state.value
             if (authState !is AuthState.Authenticated || authState.isAnonymous) {
                 // Local watched state is authoritative when this account has no Nuvio upstream.
-                nuvioHasLoaded = true
-                nuvioHasLoadedRemote = true
-                publish()
-                return true
+                return mutate("watched.pullLocal") { txn ->
+                    nuvioHasLoaded = true
+                    nuvioHasLoadedRemote = true
+                    publishLocked(txn)
+                } != null
             }
         }
         return try {
@@ -576,9 +600,11 @@ object WatchedRepository {
         )
         if (!applied || !isActiveOperation(operation)) return false
         if (cursorBeforeSnapshot != null) {
-            deltaCursorEventId = cursorBeforeSnapshot
-            deltaInitialized = true
-            persist()
+            mutate("watched.pullCursor") { txn ->
+                deltaCursorEventId = cursorBeforeSnapshot
+                deltaInitialized = true
+                persistLocked(txn)
+            } ?: return false
         }
         return true
     }
@@ -596,7 +622,8 @@ object WatchedRepository {
         val extraWatchedKeys = adapter.pullExtraWatchedKeys(profileId)
         val source = operation.sourceOperation.source
         if (!isActiveOperation(operation)) return false
-        itemsStore.update { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
+        // O1b D3: in barrier mode the merge and the rest of the apply are owner sections (W4 tickets them).
+        mutate("watched.pullSnapshot") { itemsStore.update { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
             val items = source.providerId
                 ?.let { providerId -> providerItems[providerId]?.values.orEmpty() }
                 ?: nuvioItems.values
@@ -617,25 +644,27 @@ object WatchedRepository {
             )
             dirtyKeys.clear()
             dirtyKeys += merged.dirtyKeys
-        }
-        adapter.pullFullyWatchedSeriesKeys(profileId)?.let { keys ->
-            setFullyWatchedSeriesKeysForSource(source, keys)
-        }
-        source.providerId?.let { providerId ->
-            providerExtraWatchedKeys[providerId] = extraWatchedKeys
-            loadedProviders += providerId
-            providersLoadedFromRemote += providerId
-        } ?: run {
-            nuvioHasLoaded = true
-            nuvioHasLoadedRemote = true
-            if (resetDeltaState) {
-                deltaCursorEventId = 0L
-                deltaInitialized = false
+        } } ?: return false
+        val fullyWatchedSeriesKeys = adapter.pullFullyWatchedSeriesKeys(profileId)
+        return mutate("watched.pullSnapshot") { txn ->
+            fullyWatchedSeriesKeys?.let { keys ->
+                setFullyWatchedSeriesKeysForSource(source, keys)
             }
-        }
-        publish()
-        persist()
-        return true
+            source.providerId?.let { providerId ->
+                providerExtraWatchedKeys[providerId] = extraWatchedKeys
+                loadedProviders += providerId
+                providersLoadedFromRemote += providerId
+            } ?: run {
+                nuvioHasLoaded = true
+                nuvioHasLoadedRemote = true
+                if (resetDeltaState) {
+                    deltaCursorEventId = 0L
+                    deltaInitialized = false
+                }
+            }
+            publishLocked(txn)
+            persistLocked(txn)
+        } != null
     }
 
     private suspend fun pullSupabaseDeltaFromServer(
@@ -667,10 +696,11 @@ object WatchedRepository {
                 resetDeltaState = false,
             )
             if (!applied || !isActiveOperation(operation)) return false
-            deltaCursorEventId = cursorBeforeSnapshot
-            deltaInitialized = true
-            persist()
-            return true
+            return mutate("watched.pullCursor") { txn ->
+                deltaCursorEventId = cursorBeforeSnapshot
+                deltaInitialized = true
+                persistLocked(txn)
+            } != null
         }
 
         var cursor = deltaCursorEventId
@@ -685,32 +715,35 @@ object WatchedRepository {
             if (!isActiveOperation(operation)) return false
             if (events.isEmpty()) break
 
-            itemsStore.update { nuvioItems, _, dirtyNuvioKeys, _ ->
-                applyWatchedDeltaEvents(
-                    targetItems = nuvioItems,
-                    dirtyKeys = dirtyNuvioKeys,
-                    events = events,
-                )
-            }
             cursor = maxOf(cursor, events.maxOf { it.eventId })
-            deltaCursorEventId = cursor
-            deltaInitialized = true
+            mutate("watched.pullDelta") {
+                itemsStore.update { nuvioItems, _, dirtyNuvioKeys, _ ->
+                    applyWatchedDeltaEvents(
+                        targetItems = nuvioItems,
+                        dirtyKeys = dirtyNuvioKeys,
+                        events = events,
+                    )
+                }
+                deltaCursorEventId = cursor
+                deltaInitialized = true
+            } ?: return false
             changed = true
 
             if (events.size < watchedItemsDeltaPageSize) break
         }
 
         if (!isActiveOperation(operation)) return false
-        nuvioHasLoaded = true
-        val remoteReadinessChanged = !nuvioHasLoadedRemote
-        nuvioHasLoadedRemote = true
-        if (changed || remoteReadinessChanged) {
-            publish()
-        }
-        if (changed) {
-            persist()
-        }
-        return true
+        return mutate("watched.pullDelta") { txn ->
+            nuvioHasLoaded = true
+            val remoteReadinessChanged = !nuvioHasLoadedRemote
+            nuvioHasLoadedRemote = true
+            if (changed || remoteReadinessChanged) {
+                publishLocked(txn)
+            }
+            if (changed) {
+                persistLocked(txn)
+            }
+        } != null
     }
 
     private fun applyWatchedDeltaEvents(
@@ -864,10 +897,10 @@ object WatchedRepository {
         // Upstream 6fefbcdab (#2244): a show dismissed from Continue Watching comes back once
         // one of its episodes is marked watched. The id list is a pure helper so the rule is
         // unit-testable without this object's load path (Fork: upstream inlines it).
-        dismissedNextUpContentIdsToRestore(items).forEach {
-            ContinueWatchingPreferencesRepository.removeDismissedNextUpKeysForContent(it)
-        }
-        markWatched(items = items, trackerHistorySync = WatchedTrackerHistorySync.Mirror)
+        // O1b D5: in barrier mode the restore follows the mark's section, bound to its stamp.
+        val restore = dismissedNextUpContentIdsToRestore(items)
+        if (!IdentityGate.barrierMode) restore.forEach(ContinueWatchingPreferencesRepository::removeDismissedNextUpKeysForContent)
+        markWatched(items = items, trackerHistorySync = WatchedTrackerHistorySync.Mirror, restoreDismissed = restore)
     }
 
     fun markWatchedFromPlaybackCompletion(item: WatchedItem, syncRemote: Boolean = true) {
@@ -897,16 +930,20 @@ object WatchedRepository {
             // The owner's slot must still be the active one (R6 keeps them equal while Open); never load another.
             val slot = bound.stamp.token.scope.slot
             if (IdentityRuntime.activeSlot() != slot) return@commitBound null
-            if (!hasLoaded) CredentialLoadGate.timed("watched", "completionLoad") {
+            // O1b D3: barrier mode never loads here; the owner section below refuses an unloaded store.
+            if (!hasLoaded && !IdentityGate.barrierMode) CredentialLoadGate.timed("watched", "completionLoad") {
                 loadFromDisk(slot)
                 if (activeSource != loadSource) { activeSource = loadSource; sourceGeneration += 1L }
             }
             if (currentProfileId != slot) return@commitBound null
             CredentialLoadGate.timed("watched", "completionCascade") {
-                val (marked, source) = writeMarks(listOf(item))
-                persist()
-                if (syncRemote) push = marksPush(marked, WatchedTrackerHistorySync.Skip, source)
-            }
+                // O1b D3 (W3): the write is an owner section nested in this one; W5 moves it into the upsert's.
+                mutate("watched.completionCascade") { txn ->
+                    val (marked, source) = writeMarks(listOf(item))
+                    commitLocked(txn)
+                    if (syncRemote) push = marksPush(marked, WatchedTrackerHistorySync.Skip, source, txn.ref)
+                }
+            } ?: return@commitBound null
             scopeToken()
         }
         val token = (result as? CommitResult.Committed)?.value
@@ -914,7 +951,6 @@ object WatchedRepository {
             log.i { "[WatchState] completion cascade dropped key=${item.id} watched slot=$currentProfileId" }
             return null
         }
-        publish()
         startExtraKeysObserverIfNeeded()
         push?.invoke()
         return token
@@ -924,23 +960,32 @@ object WatchedRepository {
         items: Collection<WatchedItem>,
         trackerHistorySync: WatchedTrackerHistorySync,
         syncRemote: Boolean = true,
+        restoreDismissed: List<String> = emptyList(),
     ) {
         ensureLoaded()
         if (items.isEmpty()) return
-        val (timestampedItems, source) = writeMarks(items)
-        publish()
-        persist()
-        if (syncRemote) {
-            pushMarksToServer(
-                items = timestampedItems,
-                trackerHistorySync = trackerHistorySync,
-                source = source,
-            )
+        mutate("watched.mark") { txn ->
+            val (timestampedItems, source) = writeMarks(items)
+            commitLocked(txn)
+            if (IdentityGate.barrierMode && restoreDismissed.isNotEmpty()) {
+                // O1b D5: the dismissed keys after the unlock, in a section of the mark's stamp (dropped when it no longer holds).
+                val stamp = IdentityGate.stamp()
+                txn.afterUnlock {
+                    IdentityGate.commitBound(stamp, CommitKind.LocalWrite, "watched.dismissedRestore") {
+                        restoreDismissed.forEach(ContinueWatchingPreferencesRepository::removeDismissedNextUpKeysForContent)
+                    }
+                }
+            }
+            // D3 (4.4, CH): the tip's capture, at the tip's point; barrier mode launches it after the outermost unlock.
+            if (!syncRemote) return@mutate
+            if (IdentityGate.barrierMode) txn.afterUnlock(marksPush(timestampedItems, trackerHistorySync, source, txn.ref))
+            else pushMarksToServer(timestampedItems, trackerHistorySync, source)
         }
     }
 
     /** The in-memory mark of [items] in the active source, restamped now; returns them and the source. */
     private fun writeMarks(items: Collection<WatchedItem>): Pair<List<WatchedItem>, WatchProgressSource> {
+        OwnerGuard.check("watched.mark")
         val source = activeSource
         val markedAt = WatchedClock.nowEpochMs()
         val timestampedItems = items.map { watchedItem ->
@@ -990,7 +1035,15 @@ object WatchedRepository {
         ensureLoaded()
         if (items.isEmpty()) return
         // FEAT-85 (review round 2 P3-2): drop Up Next's temporary Trakt mark seeds for these too.
-        ContinueWatchingNextUp.onUnmarkedWatched(items)
+        // O1b D5: in barrier mode after the unlock, through the binding of the section that unmarks.
+        if (!IdentityGate.barrierMode) ContinueWatchingNextUp.onUnmarkedWatched(items)
+        mutate("watched.unmark") { txn -> unmarkLocked(txn, items) }
+    }
+
+    /** The unmark's memory change, persist request, publication and delete capture, in its section. */
+    private fun unmarkLocked(txn: OwnerTxn, items: Collection<WatchedItem>) {
+        OwnerGuard.check("watched.unmark")
+        txn.ref?.let { ref -> NextUpBinding(ref, txn.seq) }?.let { call -> txn.afterUnlock { ContinueWatchingNextUp.onUnmarkedWatched(items, call) } }
         val source = activeSource
         val (removedItems, removedExtraKeys) = itemsStore.update { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
             val targetItems = source.providerId
@@ -1021,20 +1074,19 @@ object WatchedRepository {
             }
             removed to extraKeysChanged
         }
+        // D3 (4.4, CH): each delete captured as the tip captures it, launched after the outermost unlock.
         if (removedItems.isNotEmpty()) {
-            publish()
-            persist()
-            pushDeleteToServer(items = removedItems, source = source)
+            commitLocked(txn)
+            sendDelete(txn, removedItems, source)
         } else if (source.providerId != null) {
             // Nothing matched locally, but the title can still be watched on the provider under an
             // alternate id (that is what `providerExtraWatchedKeys` records). Republish to drop the
             // stale keys, and push the delete so the unmark actually sticks — otherwise the next
             // provider pull re-reports the title as watched and the toggle silently reverts.
             if (removedExtraKeys) {
-                publish()
-                persist()
+                commitLocked(txn)
             }
-            pushDeleteToServer(items = items.toList(), source = source)
+            sendDelete(txn, items.toList(), source)
         }
     }
 
@@ -1045,6 +1097,8 @@ object WatchedRepository {
         episode: Int? = null,
     ): Boolean {
         ensureLoaded()
+        // O1b D3: barrier mode reads the owner's view for the displayed profile (empty during a wipe or switch).
+        if (IdentityGate.barrierMode) return WatchStateOwner.view.value.isWatched(WatchStateOwner.displayedActive(), id, type, season, episode)
         val source = activeSource
         val keys = watchedItemKeys(type = type, id = id, season = season, episode = episode)
         val stored = itemsStore.read { nuvioItems, providerItems, _, _ ->
@@ -1058,6 +1112,7 @@ object WatchedRepository {
     }
 
     fun isFullyWatchedSeries(id: String, type: String): Boolean {
+        if (IdentityGate.barrierMode) return WatchStateOwner.view.value.isFullyWatchedSeries(WatchStateOwner.displayedActive(), id, type)
         val keys = watchedItemKeys(type = type, id = id)
         return keys.any(_fullyWatchedSeriesKeys.value::contains)
     }
@@ -1150,17 +1205,18 @@ object WatchedRepository {
     internal fun updateFullyWatchedSeriesStates(states: Map<String, Boolean>) {
         if (states.isEmpty()) return
         ensureLoaded()
-        val source = activeSource
-        val current = fullyWatchedSeriesKeysForSource(source)
-        val updated = current.toMutableSet().apply {
-            states.forEach { (key, isFullyWatched) ->
-                if (isFullyWatched) add(key) else remove(key)
+        mutate("watched.fullySeries") { txn ->
+            val source = activeSource
+            val current = fullyWatchedSeriesKeysForSource(source)
+            val updated = current.toMutableSet().apply {
+                states.forEach { (key, isFullyWatched) ->
+                    if (isFullyWatched) add(key) else remove(key)
+                }
             }
+            if (updated == current) return@mutate
+            setFullyWatchedSeriesKeysForSource(source = source, keys = updated)
+            commitLocked(txn)
         }
-        if (updated == current) return
-        setFullyWatchedSeriesKeysForSource(source = source, keys = updated)
-        publish()
-        persist()
     }
 
     private fun pushMarksToServer(
@@ -1169,11 +1225,15 @@ object WatchedRepository {
         source: WatchProgressSource,
     ) = marksPush(items, trackerHistorySync, source)()
 
-    /** O1a r6 (R1): the push's slot, generation and account scope captured now; the caller launches it. */
+    /**
+     * O1a r6 (R1): the push's slot, generation and account scope captured now; the caller launches it.
+     * O1b D3 (4.4): [ref], the section's, binds the acknowledging write ([recordSuccessfulPush]).
+     */
     private fun marksPush(
         items: Collection<WatchedItem>,
         trackerHistorySync: WatchedTrackerHistorySync,
         source: WatchProgressSource,
+        ref: ProfileRef? = null,
     ): () -> Unit {
         val profileId = currentProfileId
         val operationGeneration = profileGeneration
@@ -1192,6 +1252,7 @@ object WatchedRepository {
                         profileId = profileId,
                         operationGeneration = operationGeneration,
                         items = items,
+                        ref = ref,
                     )
                 }
             }.onFailure { e ->
@@ -1203,9 +1264,16 @@ object WatchedRepository {
     private fun pushDeleteToServer(
         items: Collection<WatchedItem>,
         source: WatchProgressSource,
-    ) {
+    ) = deletePush(items, source)()
+
+    /** O1b D3 (4.4): the tip's delete capture (slot and account scope, no generation); the caller launches it on that scope. */
+    private fun deletePush(
+        items: Collection<WatchedItem>,
+        source: WatchProgressSource,
+    ): () -> Unit {
         val profileId = currentProfileId
-        accountScopeSnapshot().launch {
+        val accountScope = accountScopeSnapshot()
+        return { accountScope.launch {
             runCatching {
                 if (items.isEmpty()) return@runCatching
                 deleteFromTargetsForSource(
@@ -1216,10 +1284,11 @@ object WatchedRepository {
             }.onFailure { e ->
                 log.e(e) { "Failed to push watched item delete" }
             }
-        }
+        } }
     }
 
     private fun publish() {
+        if (IdentityGate.barrierMode) return // O1b D3: the legacy flows are dark; sections publish into the view.
         val state = watchedState()
         _fullyWatchedSeriesKeys.value = state.fullyWatchedSeriesKeys
         // The legacy flow carries no series keys (its own flow does), so its values are the tip's.
@@ -1295,23 +1364,25 @@ object WatchedRepository {
                                 log.w(error) { "Failed to refresh watched items from ${providerId.storageId}" }
                             },
                         ) ?: return@collectLatest
-                        providerExtraWatchedKeys[providerId] = extraKeys
-                        itemsStore.update { _, providerItems, _, dirtyProviderKeys ->
-                            val dirtyKeys = dirtyProviderKeys.getOrPut(providerId, ::mutableSetOf)
-                            val merged = mergeWatchedSnapshot(
-                                serverItems = freshItems,
-                                localItems = providerItems[providerId]?.values.orEmpty().toList(),
-                                dirtyKeys = dirtyKeys,
-                                acknowledgeDirtyByPresence = true,
-                            )
-                            providerItems[providerId] = merged.items.toMutableMap()
-                            dirtyKeys.clear()
-                            dirtyKeys += merged.dirtyKeys
+                        // O1b D3: the observer's apply is an owner section (W4 binds it to its load).
+                        mutate("watched.observer") { txn ->
+                            providerExtraWatchedKeys[providerId] = extraKeys
+                            itemsStore.update { _, providerItems, _, dirtyProviderKeys ->
+                                val dirtyKeys = dirtyProviderKeys.getOrPut(providerId, ::mutableSetOf)
+                                val merged = mergeWatchedSnapshot(
+                                    serverItems = freshItems,
+                                    localItems = providerItems[providerId]?.values.orEmpty().toList(),
+                                    dirtyKeys = dirtyKeys,
+                                    acknowledgeDirtyByPresence = true,
+                                )
+                                providerItems[providerId] = merged.items.toMutableMap()
+                                dirtyKeys.clear()
+                                dirtyKeys += merged.dirtyKeys
+                            }
+                            loadedProviders += providerId
+                            providersLoadedFromRemote += providerId
+                            commitLocked(txn)
                         }
-                        loadedProviders += providerId
-                        providersLoadedFromRemote += providerId
-                        publish()
-                        persist()
                     }
                 }
         }
@@ -1322,10 +1393,64 @@ object WatchedRepository {
         extraKeysObserverJob = null
     }
 
+    // ---- O1b D3 (W3): every mutation is an owner section bound to Profile(ref) (the loaded owner's when
+    // [ref] is null). Base mode runs each block at once with the tip's publish and synchronous save.
+
+    /** The section's value, or null when the owner refused it (logged by the owner with [site]). */
+    private fun <T> mutate(site: String, ref: ProfileRef? = null, block: (OwnerTxn) -> T): T? {
+        val result = if (ref != null) WatchStateOwner.section(Binding.Profile(ref), site, block = block) else WatchStateOwner.sectionCurrent(site, block = block)
+        return (result as? SectionResult.Done)?.value
+    }
+
+    /** Barrier mode: into the owner's view under the section's ref and seq. Base mode: the tip's publish. */
+    private fun publishLocked(txn: OwnerTxn) {
+        if (IdentityGate.barrierMode) WatchStateOwner.publishWatched(txn, watchedState()) else publish()
+    }
+
+    /** Barrier mode: a request on the watched queue carrying the section's slot, account, seq and stamp. Base mode: the tip's save. */
+    private fun persistLocked(txn: OwnerTxn?) {
+        if (!IdentityGate.barrierMode) return persist()
+        OwnerGuard.check("watched.persist")
+        val ref = txn?.ref ?: return
+        ownedWatchedQueue.enqueue(PersistRequest(ref.slot, ref.account, txn.seq, storedPayload().copy(owner = ref.toStoredStamp())))
+    }
+
+    /** The tip's publish then persist, of one section. */
+    private fun commitLocked(txn: OwnerTxn) {
+        publishLocked(txn)
+        persistLocked(txn)
+    }
+
+    /** D3 (4.4, CH): the delete captured here; barrier mode launches it after the outermost unlock, base mode at once (the tip). */
+    private fun sendDelete(txn: OwnerTxn, items: Collection<WatchedItem>, source: WatchProgressSource) {
+        if (IdentityGate.barrierMode) txn.afterUnlock(deletePush(items, source)) else pushDeleteToServer(items, source)
+    }
+
+    /**
+     * O1b D3: the watched and progress parts of one value for a synchronous reader (Shuffle, the
+     * resume prompt). Barrier mode: the owner's view through its accessors for the displayed profile,
+     * so both belong to one ref and seq (empty when it shows another). Base mode: the tip's flows.
+     */
+    internal fun watchPartsNow(): Pair<WatchedUiState, WatchProgressUiState> {
+        if (!IdentityGate.barrierMode) return uiState.value to WatchProgressRepository.uiState.value
+        val view = WatchStateOwner.view.value
+        val displayed = WatchStateOwner.displayedActive()
+        return view.watchedRows(displayed) to view.progressRows(displayed)
+    }
+
+    /** Barrier mode: [op] against a store the owner has not loaded (for [slot], when given) is refused and logged. */
+    private fun watchedRefused(op: String, slot: Int? = null): Boolean {
+        if (!IdentityGate.barrierMode) return false
+        val load = WatchStateOwner.loadState()
+        if (load is LoadState.Loaded && (slot == null || load.ref.slot == slot)) return false
+        log.i { "[WatchState] watched refused op=$op load=${load::class.simpleName}(seq=${load.seq})" }
+        return true
+    }
+
     // ---- Ownership spec (O1b D1, D2), barrier mode only: the watched queue and the owned store the
     // owner's load and clear steps drive (installed on tvOS by the barrier router). composeApp never
-    // reaches any of it (OW16). Until W3 no mutation enqueues to the queue (pinned by
-    // WatchedQueueIdleUntilW3Test): the legacy paths below still load, write and publish as at the tip.
+    // reaches any of it (OW16). From W3 every barrier-mode persist is a request on this queue, made
+    // only by `persistLocked` (pinned by WatchedOwnedQueueTest).
 
     /** D2 (rev 4.1): a fixed scope of WR's own, never [accountScope], which the wipe cancels and rebuilds. */
     private val ownedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + uncaughtCoroutineLogger("WatchedRepository"))
@@ -1397,7 +1522,15 @@ object WatchedRepository {
     }
 
     private fun persist() {
-        val storedPayload = itemsStore.read { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
+        WatchedStorage.savePayload(
+            currentProfileId,
+            json.encodeToString(storedPayload()),
+        )
+    }
+
+    /** The tip's persisted payload of this store's memory. */
+    private fun storedPayload(): StoredWatchedPayload =
+        itemsStore.read { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
             val providerIds = buildSet {
                 addAll(providerItems.keys)
                 addAll(dirtyProviderKeys.keys)
@@ -1430,13 +1563,22 @@ object WatchedRepository {
                 },
             )
         }
-        WatchedStorage.savePayload(
-            currentProfileId,
-            json.encodeToString(storedPayload),
-        )
-    }
 
     private fun recordSuccessfulPush(
+        profileId: Int,
+        operationGeneration: Long,
+        items: Collection<WatchedItem>,
+        ref: ProfileRef? = null,
+    ) {
+        // O1b D3 (4.4): barrier mode acknowledges only in a section of the ref captured with the push;
+        // refused or stale, it writes nothing. The tip's profile and generation check stays inside.
+        if (!IdentityGate.barrierMode) return recordSuccessfulPushLocked(null, profileId, operationGeneration, items)
+        if (ref == null) return
+        mutate("watched.acknowledgePush", ref) { txn -> recordSuccessfulPushLocked(txn, profileId, operationGeneration, items) }
+    }
+
+    private fun recordSuccessfulPushLocked(
+        txn: OwnerTxn?,
         profileId: Int,
         operationGeneration: Long,
         items: Collection<WatchedItem>,
@@ -1466,7 +1608,7 @@ object WatchedRepository {
                 true
             }
         }
-        if (changed) persist()
+        if (changed) persistLocked(txn)
     }
 
     private suspend fun pushToTargetsForSource(

@@ -49,10 +49,12 @@ object ResumePromptRepository {
         val settings = EpisodeShuffleRepository.uiState.value.settings(meta.id, meta.type)
         val nextEpisode = if (settings.enabled) {
             WatchedRepository.ensureLoaded()
+            // O1b D3: both parts from one value (the owner's view in barrier mode).
+            val (watched, progress) = WatchedRepository.watchPartsNow()
             EpisodeShuffleRepository.shuffle.select(
                 ProfileRepository.activeProfileId, meta.id, meta.videos, settings.includeWatched,
-                watchedShuffleEpisodes(meta.id, meta.type, meta.videos, WatchedRepository.uiState.value.watchedKeys),
-                shuffleEpisodeProgress(meta.id, WatchProgressRepository.uiState.value.entries),
+                watchedShuffleEpisodes(meta.id, meta.type, meta.videos, watched.watchedKeys),
+                shuffleEpisodeProgress(meta.id, progress.entries),
                 ShuffleSurface.PLAYBACK, current = entry.seasonNumber!! to entry.episodeNumber!!,
             )
         } else meta.nextReleasedEpisodeAfter(

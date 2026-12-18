@@ -246,6 +246,9 @@ object WatchStateOwner {
     /** Inside a section (commit lock held): the admitted load as a transaction, or null when nothing is loaded. */
     fun loadedTxnLocked(): OwnerTxn? = (load as? LoadState.Loaded)?.let { OwnerTxn(it.ref, it.seq) }
 
+    /** The load as it is now (one commit lock hold): what a store's refused operation logs (O1b D3). */
+    fun loadState(): LoadState = IdentityLocks.withCommit { load }
+
     /** The loaded seq, or null when nothing is loaded (one commit lock hold; a value to bind a later section to). */
     fun loadedSeq(): Long? = IdentityLocks.withCommit { (load as? LoadState.Loaded)?.seq }
 
@@ -757,7 +760,7 @@ object WatchStateOwner {
 
     // ======================================================================================== tests
 
-    internal fun loadStateForTest(): LoadState = IdentityLocks.withCommit { load }
+    internal fun loadStateForTest(): LoadState = loadState()
 
     internal fun resetForTest() {
         driverJob?.cancel()

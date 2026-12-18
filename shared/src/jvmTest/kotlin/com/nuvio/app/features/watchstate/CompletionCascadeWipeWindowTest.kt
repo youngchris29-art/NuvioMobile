@@ -7,6 +7,7 @@ import com.nuvio.app.core.account.AccountDataCleaner
 import com.nuvio.app.core.account.AccountDataCleanerProvider
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.identity.AccountKey
+import com.nuvio.app.core.identity.AccountToken
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityImmediate
 import com.nuvio.app.core.identity.IdentityPhase
@@ -57,6 +58,10 @@ import kotlinx.coroutines.runBlocking
  * and after step 2). The late completion runs on another thread, started and joined inside the
  * body, so a deadlock fails the test instead of hanging. The next account opens through the real
  * `publishAuth` and `chainEnded` path, with the serial bump a sign-in makes.
+ *
+ * O1b W3 (D3): barrier mode has no lazy load any more. The memory clear is the owner's clear step,
+ * the next account's load is the owner's load step, rows are read from the owner's view and writes
+ * land through the watched queue; the two lazy-load cases now pin that the cascade never loads.
  */
 class CompletionCascadeWipeWindowTest {
     private class RecordingAdapter : WatchedSyncAdapter {
@@ -122,15 +127,26 @@ class CompletionCascadeWipeWindowTest {
 
     private fun item(id: String) = WatchedItem(id = id, type = "movie", name = "Movie $id", markedAtEpochMs = 1_700_000_000_000L)
 
-    private fun heldInMemory(id: String): Boolean = WatchedRepository.uiState.value.items.any { it.id == id }
+    // O1b W3 (D3): WR's flows are dark in barrier mode. The rows are the owner's view, "loaded" is the
+    // owner's load, and a write lands through the watched queue after its section.
+    private fun viewIds(): List<String> = WatchStateOwner.view.value.watched.items.map { it.id }
+    private fun heldInMemory(id: String): Boolean = id in viewIds()
     private fun persisted(slot: Int, id: String): Boolean = WatchedStorage.loadPayload(slot).orEmpty().contains(id)
-    private fun isLoaded(): Boolean = WatchedRepository.uiState.value.isLoaded
+    private fun persistedSoon(slot: Int, id: String): Boolean {
+        val until = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < until) {
+            if (persisted(slot, id)) return true
+            Thread.sleep(10)
+        }
+        return false
+    }
+    private fun isLoaded(): Boolean = WatchStateOwner.loadStateForTest() is LoadState.Loaded
 
     /** Account A's data on slot 1 (memory and file), written while the phase is Open. */
     private fun seedOutgoingAccount(): com.nuvio.app.core.identity.WorkStamp {
         val ownerA = checkNotNull(IdentityGate.stamp())
         assertNotNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-old"), syncRemote = false, owner = ownerA))
-        assertTrue(persisted(1, "tt-old"), "seed: the outgoing account's item was not persisted")
+        assertTrue(persistedSoon(1, "tt-old"), "seed: the outgoing account's item was not persisted")
         assertTrue(heldInMemory("tt-old"), "seed: the outgoing account's item was not in memory")
         return ownerA
     }
@@ -193,7 +209,7 @@ class CompletionCascadeWipeWindowTest {
 
     private fun wipeStep1MemoryClear() {
         recordPhase("before step 1")
-        WatchedRepository.clearLocalState()
+        memoryClear()
         assertTrue(persisted(1, "tt-old"), "wipe step 1 must not have erased the file yet")
         assertFalse(heldInMemory("tt-old"), "memory still held the outgoing item after the wipe's clear")
         assertFalse(isLoaded(), "store still loaded after the wipe's clear")
@@ -206,7 +222,7 @@ class CompletionCascadeWipeWindowTest {
         val published = IdentityGate.state.value
         assertTrue(published.phase is IdentityPhase.Open, "the gate did not open for the next account: ${published.phase}")
         assertEquals(other, published.scope.account, "the gate opened on the wrong account")
-        legacyFanOutLoad(1)
+        ownerLoad(other, 1)
     }
 
     private fun assertStoreUntouchedByLateCompletion() {
@@ -214,7 +230,7 @@ class CompletionCascadeWipeWindowTest {
         assertFalse(heldInMemory("tt-old"), "outgoing account's watched item reloaded into memory during the wipe")
         assertFalse(heldInMemory("tt-late"), "a dropped completion landed in memory")
         assertFalse(heldInMemory("tt-late-direct"), "a dropped direct completion landed in memory")
-        assertTrue(WatchedRepository.uiState.value.items.isEmpty(), "memory not empty after the wipe's clear: ${WatchedRepository.uiState.value.items.map { it.id }}")
+        assertTrue(viewIds().isEmpty(), "memory not empty after the wipe's clear: ${viewIds()}")
         assertTrue(adapter.pushed.isEmpty(), "a push was recorded for a dropped completion: ${adapter.pushed.toList()}")
         assertEquals(2, lines.size, lines.toString())
     }
@@ -226,10 +242,10 @@ class CompletionCascadeWipeWindowTest {
 
         val ownerB = checkNotNull(IdentityGate.stamp())
         assertNotNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-new"), syncRemote = false, owner = ownerB))
-        assertTrue(persisted(1, "tt-new"), "the next account's write was not persisted")
+        assertTrue(persistedSoon(1, "tt-new"), "the next account's write was not persisted")
         assertFalse(persisted(1, "tt-old"), "outgoing account's item persisted by the next account's write")
         assertFalse(persisted(1, "tt-late"), "a dropped completion persisted with the next account's write")
-        assertEquals(listOf("tt-new"), WatchedRepository.uiState.value.items.map { it.id })
+        assertEquals(listOf("tt-new"), viewIds())
     }
 
     @Test
@@ -285,6 +301,7 @@ class CompletionCascadeWipeWindowTest {
         assertTrue(isLoaded(), "the next account's load did not run")
         val ownerB = checkNotNull(IdentityGate.stamp())
         assertNotNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-new"), syncRemote = false, owner = ownerB))
+        assertTrue(persistedSoon(1, "tt-new"), "the next account's write was not persisted")
         lines.clear()
 
         assertNull(
@@ -293,7 +310,7 @@ class CompletionCascadeWipeWindowTest {
         )
 
         assertEquals(1, lines.size, lines.toString())
-        assertEquals(listOf("tt-new"), WatchedRepository.uiState.value.items.map { it.id })
+        assertEquals(listOf("tt-new"), viewIds())
         assertFalse(heldInMemory("tt-late"), "outgoing account's late completion landed in memory")
         assertFalse(persisted(1, "tt-late"), "outgoing account's late completion persisted into the next account's file")
         assertFalse(persisted(1, "tt-old"), "outgoing account's item persisted into the next account's file")
@@ -306,43 +323,49 @@ class CompletionCascadeWipeWindowTest {
     @Test
     fun anUnloadedStoreIsNotLoadedForAnOwnerSlotThatIsNotTheActiveSlot() {
         seedOutgoingAccount()
-        WatchedRepository.clearLocalState()
+        memoryClear()
         val owner = checkNotNull(IdentityGate.stamp())
         IdentityRuntime.activeSlot = { 2 }
 
         assertNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-mismatch"), syncRemote = false, owner = owner))
 
         assertFalse(isLoaded(), "the section loaded a slot that is not the active one")
-        assertTrue(WatchedRepository.uiState.value.items.isEmpty())
+        assertTrue(viewIds().isEmpty())
         assertFalse(persisted(1, "tt-mismatch"), "the mark persisted for a non-active slot")
         assertTrue(persisted(1, "tt-old"), "the slot's file was rewritten")
         assertEquals(1, lines.size, lines.toString())
     }
 
+    /**
+     * O1b W3 (D3, inverts O1a's lazy-load control): the cascade never loads. Against an unloaded owner
+     * (the wipe's memory clear while the owner still holds the identity) its section is refused, it
+     * drops, and nothing is loaded, published or written; the owner's load step loads the file.
+     */
     @Test
-    fun controlAnUnloadedStoreLoadsInsideTheSectionWhenTheOwnerHolds() {
+    fun anUnloadedStoreIsNotLoadedByTheCascadeWhenTheOwnerHolds() {
         seedOutgoingAccount()
-        WatchedRepository.clearLocalState()
-        assertFalse(isLoaded(), "control: store still loaded after the memory clear")
-        assertTrue(persisted(1, "tt-old"), "control: the file lost the seeded item")
+        memoryClear()
+        val raw = WatchedStorage.loadPayload(1)
+        assertFalse(isLoaded(), "store still loaded after the memory clear")
+        assertTrue(persisted(1, "tt-old"), "the file lost the seeded item")
 
         val owner = checkNotNull(IdentityGate.stamp())
-        assertNotNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-after"), syncRemote = false, owner = owner))
+        assertNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-after"), syncRemote = false, owner = owner))
 
-        assertTrue(isLoaded(), "the load inside the section did not run while the owner holds")
-        assertTrue(heldInMemory("tt-old"), "the earlier item was not loaded before the write")
-        assertTrue(heldInMemory("tt-after"))
-        assertTrue(persisted(1, "tt-old"), "the write overwrote the file without the earlier item")
-        assertTrue(persisted(1, "tt-after"))
-        assertEquals(0, lines.size, lines.toString())
+        assertFalse(isLoaded(), "the cascade loaded the store")
+        assertTrue(viewIds().isEmpty(), "the cascade published rows: ${viewIds()}")
+        assertEquals(raw, WatchedStorage.loadPayload(1), "the cascade wrote the file")
+        assertEquals(1, lines.size, lines.toString())
     }
 
+    /** O1b W3 (D3): after the owner's load step reloads the slot, the same completion lands and the view equals the disk. */
     @Test
-    fun anUnloadedStoreWithTheItemAlreadyWatchedPublishesWhatIsOnDisk() {
+    fun afterTheOwnersReloadTheCompletionLandsAndTheViewEqualsTheDisk() {
         seedOutgoingAccount()
-        WatchedRepository.clearLocalState()
-        assertFalse(isLoaded(), "unloaded store: still loaded after the memory clear")
-        assertTrue(persisted(1, "tt-old"), "unloaded store: the file lost the seeded item")
+        memoryClear()
+        OwnerFixture.loadInApply(1, transitionId = 2)
+        assertTrue(isLoaded(), "the owner's load step did not load the slot")
+        assertEquals(listOf("tt-old"), viewIds(), "the reload did not load what is on disk")
 
         val owner = checkNotNull(IdentityGate.stamp())
         assertNotNull(
@@ -350,25 +373,21 @@ class CompletionCascadeWipeWindowTest {
             "a completion for an item already watched on disk returned null",
         )
 
-        assertTrue(isLoaded(), "the store did not load for the completion")
-        assertEquals(setOf("tt-old"), WatchedRepository.uiState.value.items.map { it.id }.toSet(), "published state differs from the disk")
+        assertEquals(setOf("tt-old"), viewIds().toSet(), "published state differs from the disk")
         assertTrue(persisted(1, "tt-old"), "the item vanished from the file")
-        val payload = WatchedStorage.loadPayload(1).orEmpty()
-        WatchedRepository.uiState.value.items.forEach { assertTrue(payload.contains(it.id), "published ${it.id} is not on disk") }
         assertEquals(0, lines.size, lines.toString())
     }
 
-    /**
-     * O1b W3 Stage B (D3): in barrier mode the fan-out's `watched` step no longer loads WR, so this
-     * test's stand-in for the tip's fan-out load runs the legacy load with barrier mode off for the
-     * call. Interim: W3's dark flows and W5's B-T7 rewrite of this class replace it.
-     */
-    private fun legacyFanOutLoad(slot: Int) {
-        IdentityGate.barrierMode = false
-        try {
-            WatchedRepository.onProfileChanged(slot)
-        } finally {
-            IdentityGate.barrierMode = true
-        }
+    /** The wipe's memory clear for this store in barrier mode: the owner's clear step, then WR's scope rotation (as the installer runs them). */
+    private fun memoryClear() {
+        WatchStateOwner.clear()
+        WatchedRepository.clearLocalState()
+    }
+
+    /** O1b W3 (D3): only the owner's load step loads WR; [account]'s load of [slot] from the runtime's current Open state. */
+    private fun ownerLoad(account: AccountKey, slot: Int) {
+        val row = OwnerFixture.row(slot, id = "srv-next-$slot")
+        OwnerFixture.profiles = OwnerFixture.profiles.copy(profiles = listOf(row), activeProfile = row, listToken = AccountToken(account, 2))
+        OwnerFixture.loadInApply(slot, transitionId = 3, open = IdentityRuntime.snapshot())
     }
 }

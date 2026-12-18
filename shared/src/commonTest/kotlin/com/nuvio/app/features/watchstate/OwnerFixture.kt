@@ -89,9 +89,11 @@ internal object OwnerFixture {
         return ref
     }
 
-    /** A profile apply of [slot]: phase Applying under the apply lock, the real load step, then Open. */
-    fun loadInApply(slot: Int, transitionId: Long = 1) {
-        val open = openState(slot)
+    /**
+     * A profile apply of [slot]: phase Applying under the apply lock, the real load step, then Open.
+     * [open]: the Open state to apply from and return to (O1b W3: another account's, after a wipe).
+     */
+    fun loadInApply(slot: Int, transitionId: Long = 1, open: BarrierState = openState(slot)) {
         IdentityRuntime.setForTest(
             open.copy(drained = DrainedOp(TransitionKind.ProfileSelect, DrainedStage.Applying, windowsAtBegin = 0, transitionId = transitionId)),
         )

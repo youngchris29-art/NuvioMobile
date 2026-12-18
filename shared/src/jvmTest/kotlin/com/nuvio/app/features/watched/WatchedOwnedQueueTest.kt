@@ -1,8 +1,8 @@
 package com.nuvio.app.features.watched
 
-import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
+import com.nuvio.app.features.watchprogress.StoredOwnerStamp
 import com.nuvio.app.features.watchprogress.WatchProgressStorage
 import com.nuvio.app.features.watchprogress.toStoredStamp
 import com.nuvio.app.features.watchstate.Incarnation
@@ -31,18 +31,14 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
- * O1b W1 (spec rev 4.2, D1 "Between W1 and W3"): the real watched store is installed with the
- * progress store from W1 on, but no mutation enqueues to the watched queue before W3. That keeps
- * D1's interval argument true: no watched file is stamped, every watched file reads unstamped and
- * is adopted (L4), nothing is quarantined, and the install never writes the file. WR's legacy
- * mutations, `persist()`, `publish()` and lazy load run as at the tip meanwhile.
- *
- * The first two tests are the coordinator's guard and fail the moment anything enqueues on the
- * watched queue: one drives the legacy entry points and the owner's steps in barrier mode, the other
- * reads the main sources. The last two are the real-store smoke (part of B-T3): an unstamped file
- * adopted, and another incarnation's stamped file quarantined into the watched store's own place.
+ * O1b W3 (spec D3, 2.6.1; inverts W1's `WatchedQueueIdleUntilW3Test`): in barrier mode every WR
+ * mutation is an owner section whose persist is a request on the watched queue carrying the
+ * section's slot, account, seq and stamp; a refused section enqueues nothing; only `persistLocked`
+ * enqueues. A wipe in the middle of a watched write leaves the writer free (the clear step's close
+ * handles it) and the queue's fixed scope alive for the next load. The last two tests are W1's
+ * real-store smoke (part of B-T3), kept: an unstamped file adopted, another incarnation's quarantined.
  */
-class WatchedQueueIdleUntilW3Test {
+class WatchedOwnedQueueTest {
     private class QuietAdapter : WatchedSyncAdapter {
         override suspend fun pull(profileId: Int, pageSize: Int): List<WatchedItem> = emptyList()
         override suspend fun push(profileId: Int, items: Collection<WatchedItem>) = Unit
@@ -53,21 +49,19 @@ class WatchedQueueIdleUntilW3Test {
     private val key = watchedPayloadKey(1)
     private val indexKey = "watched_quarantine_index"
     private lateinit var originalAdapter: WatchedSyncAdapter
-    private val enqueued = CopyOnWriteArrayList<String>()
+    private val requests = CopyOnWriteArrayList<PersistRequest<Int, StoredWatchedPayload>>()
+    private val outputs = CopyOnWriteArrayList<String>()
 
     @BeforeTest
     fun enter() {
-        PersistedSignInKeys.blank("WatchedQueueIdleUntilW3Test")
+        PersistedSignInKeys.blank("WatchedOwnedQueueTest")
         originalAdapter = WatchedRepository.syncAdapter
         WatchedRepository.syncAdapter = QuietAdapter()
         WatchedRepository.clearLocalState()
         cleanWatchedStorage()
-        // Only an Enqueue (and the Pick it triggers) reports these outputs.
         WatchedRepository.ownedWatchedQueue.onOutput = { output ->
-            when (output) {
-                is PersistOutput.Write, is PersistOutput.Dropped, PersistOutput.NoPick, PersistOutput.Idle -> enqueued += output.toString()
-                else -> Unit
-            }
+            outputs += output::class.simpleName.orEmpty()
+            if (output is PersistOutput.Write) requests += output.write.request
         }
     }
 
@@ -80,7 +74,7 @@ class WatchedQueueIdleUntilW3Test {
             WatchedRepository.clearLocalState()
             cleanWatchedStorage()
         } finally {
-            PersistedSignInKeys.blank("WatchedQueueIdleUntilW3Test")
+            PersistedSignInKeys.blank("WatchedOwnedQueueTest")
         }
     }
 
@@ -93,57 +87,103 @@ class WatchedQueueIdleUntilW3Test {
 
     private fun item(id: String) = WatchedItem(id = id, type = "movie", name = "Movie $id", markedAtEpochMs = 1_700_000_000_000L)
 
-    private fun writeWatchedFile(ids: List<String>, owner: com.nuvio.app.features.watchprogress.StoredOwnerStamp?): String {
+    private fun writeWatchedFile(ids: List<String>, owner: StoredOwnerStamp?): String {
         val raw = json.encodeToString(StoredWatchedPayload(items = ids.map(::item), owner = owner))
         WatchedStorage.saveKey(key, raw)
         return raw
     }
 
-    private fun fileStamp(): com.nuvio.app.features.watchprogress.StoredOwnerStamp? =
-        WatchedStorage.loadKey(key)?.takeIf { it.isNotBlank() }?.let { Json { ignoreUnknownKeys = true }.decodeFromString<StoredWatchedPayload>(it).owner }
+    private fun filePayload(): StoredWatchedPayload? =
+        WatchedStorage.loadKey(key)?.takeIf { it.isNotBlank() }?.let { Json { ignoreUnknownKeys = true }.decodeFromString<StoredWatchedPayload>(it) }
 
-    // O1b W3 removes or inverts this: from W3 on every barrier-mode mutation enqueues on the watched queue.
+    /** Polls the live file until [check] holds (the queue writes after the section). */
+    private fun fileSoon(check: (StoredWatchedPayload?) -> Boolean): StoredWatchedPayload? {
+        val until = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < until) {
+            val payload = filePayload()
+            if (check(payload)) return payload
+            Thread.sleep(10)
+        }
+        return filePayload()
+    }
+
+    private fun loaded(): LoadState.Loaded = assertIs(WatchStateOwner.loadStateForTest())
+
     @Test
-    fun nothingEnqueuesOnTheWatchedQueueInBarrierModeBeforeW3() {
+    fun everyBarrierModeMutationEnqueuesWithTheSectionsSlotAccountSeqAndStamp() {
         writeWatchedFile(listOf("tt-file"), owner = null)
         OwnerFixture.enter(slot = 1)
-        val ref = (WatchStateOwner.loadStateForTest() as LoadState.Loaded).ref
+        val load = loaded()
+        val stamp = load.ref.toStoredStamp()
 
-        // The legacy entry points (unbound in barrier mode until W3/W5) and the bound cascade.
-        WatchedRepository.onProfileChanged(1)
-        WatchedRepository.ensureLoaded()
         WatchedRepository.markWatched(item("tt-1"))
         WatchedRepository.markWatched(listOf(item("tt-2"), item("tt-3")))
         WatchedRepository.unmarkWatched(item("tt-2"))
         WatchedRepository.toggleWatched(item("tt-4"))
         WatchedRepository.toggleWatched(item("tt-4"))
         WatchedRepository.updateFullyWatchedSeries("tt-series", "series", isFullyWatched = true)
-        WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-5"), syncRemote = false, owner = IdentityGate.stamp())
-        runBlocking {
-            WatchedRepository.pullFromServer(1)
-            WatchedRepository.forceSnapshotRefreshFromServer(1)
+        assertNotNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-5"), syncRemote = false, owner = IdentityGate.stamp()))
+
+        val file = fileSoon { p -> p?.owner == stamp && p.items.map { it.id }.toSet() == setOf("tt-file", "tt-1", "tt-3", "tt-5") && watchedItemKey("series", "tt-series") in p.fullyWatchedSeriesKeys }
+        assertNotNull(file, "the watched queue wrote nothing")
+        assertEquals(stamp, file.owner, "the file carries the section's stamp")
+        assertEquals(setOf("tt-file", "tt-1", "tt-3", "tt-5"), file.items.map { it.id }.toSet())
+        assertTrue(requests.isNotEmpty(), "no request reached the writer")
+        requests.forEach { request ->
+            assertEquals(1, request.key, "slot")
+            assertEquals(OwnerFixture.account, request.account, "account")
+            assertEquals(load.seq, request.seq, "seq")
+            assertEquals(stamp, request.payload.owner, "stamp")
         }
-        // The owner's steps over both stores: a reload, an unload, a reload, and the clear.
-        OwnerFixture.loadInApply(1, transitionId = 2)
-        WatchStateOwner.unloadUnless(AccountKey.Account("user-shown"))
-        OwnerFixture.loadInApply(1, transitionId = 3)
-        assertEquals(ref, (WatchStateOwner.loadStateForTest() as LoadState.Loaded).ref)
-        WatchStateOwner.clear()
-        WatchedRepository.clearLocalState()
-        Thread.sleep(200) // any write a stray enqueue launched would have reported by now
-
-        assertTrue(enqueued.isEmpty(), "O1b W1: nothing may enqueue on the watched queue before W3; saw $enqueued")
-        assertNull(fileStamp(), "O1b W1: the watched file stays unstamped (legacy writes only)")
-        assertTrue(WatchedStorage.loadKey(key).orEmpty().contains("tt-1"), "the legacy persist() still wrote the file")
-
-        // Control: the hook sees an enqueue (here one the clear's close drops).
-        WatchedRepository.ownedWatchedQueue.enqueue(PersistRequest(1, OwnerFixture.account, 0, StoredWatchedPayload()))
-        assertTrue(enqueued.isNotEmpty(), "the guard's hook must see an enqueue")
+        assertEquals(setOf("tt-file", "tt-1", "tt-3", "tt-5"), WatchStateOwner.view.value.watched.items.map { it.id }.toSet(), "each section published into the view")
+        assertEquals(WatchedUiState(), WatchedRepository.uiState.value, "D3: the legacy flow stays dark")
     }
 
-    // O1b W3 removes or inverts this: W3 adds the watched queue's enqueue sites.
     @Test
-    fun noMainSourceEnqueuesOnTheWatchedQueue() {
+    fun aRefusedMutationEnqueuesNothing() {
+        OwnerFixture.enter(slot = 1)
+        WatchStateOwner.clear()
+        Thread.sleep(100)
+        outputs.clear()
+        requests.clear()
+
+        WatchedRepository.markWatched(item("tt-refused"))
+        WatchedRepository.unmarkWatched(item("tt-refused"))
+        WatchedRepository.updateFullyWatchedSeries("tt-series", "series", isFullyWatched = true)
+        assertNull(WatchedRepository.markWatchedFromPlaybackCompletion(item("tt-refused"), syncRemote = false, owner = IdentityGate.stamp()))
+        Thread.sleep(200)
+
+        assertTrue(outputs.isEmpty(), "a refused section reached the queue: $outputs")
+        assertNull(WatchedStorage.loadKey(key), "a refused section wrote the file")
+    }
+
+    /**
+     * The wipe mid watched write: the write is in flight when the wipe runs its clear step (both queues
+     * closed for the account) and WR's scope rotation. The close returns, nothing of the account is left
+     * on the queue (the writer is free), and the fixed scope still runs the next load's writes.
+     */
+    @Test
+    fun aWipeMidWatchedWriteLeavesTheWriterFreeAndTheFixedScopeAlive() {
+        OwnerFixture.enter(slot = 1)
+        WatchedRepository.markWatched(item("tt-inflight"))
+        WatchStateOwner.clear()
+        WatchedRepository.clearLocalState()
+
+        assertTrue(WatchedRepository.ownedWatchedQueue.accountsWithWork().isEmpty(), "the close left work on the watched queue")
+        assertTrue(WatchStateOwner.view.value.watched.items.isEmpty(), "the clear left rows in the view")
+
+        WatchedStorage.removeKey(key) // the wipe's file erase
+        OwnerFixture.loadInApply(1, transitionId = 2)
+        val stamp = loaded().ref.toStoredStamp()
+        WatchedRepository.markWatched(item("tt-next"))
+        val file = fileSoon { p -> p?.items?.map { it.id } == listOf("tt-next") }
+        assertEquals(listOf("tt-next"), file?.items?.map { it.id }, "the fixed scope did not run the next load's write")
+        assertEquals(stamp, file?.owner)
+    }
+
+    /** Only `persistLocked` names the queue's enqueue, and it carries the section's seq and stamp. */
+    @Test
+    fun onlyTheOwnedPersistEnqueuesOnTheWatchedQueue() {
         val mainSources = File("src").listFiles().orEmpty()
             .filter { it.isDirectory && it.name.endsWith("Main") }
             .flatMap { root -> root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList() }
@@ -155,10 +195,13 @@ class WatchedQueueIdleUntilW3Test {
             }
         }
         val references = code.filter { "ownedWatchedQueue" in it }
-        assertEquals(2, references.size, "only the declaration and persistControl name the watched queue: $references")
-        assertTrue(references.any { "val ownedWatchedQueue" in it } && references.any { "get() = ownedWatchedQueue" in it }, "$references")
-        val enqueues = code.filter { it.startsWith("WatchedRepository.kt:") && ".enqueue(" in it }
-        assertTrue(enqueues.isEmpty(), "WatchedRepository enqueues before W3: $enqueues")
+        assertEquals(3, references.size, "the declaration, persistControl and persistLocked's enqueue: $references")
+        val enqueue = references.single { ".enqueue(" in it }
+        assertTrue(enqueue.startsWith("WatchedRepository.kt:"), enqueue)
+        assertTrue("txn.seq" in enqueue && "ref.toStoredStamp()" in enqueue, enqueue)
+        val repository = File("src/commonMain/kotlin/com/nuvio/app/features/watched/WatchedRepository.kt").readText()
+        val body = repository.substringAfter("private fun persistLocked(").substringBefore("\n    }\n")
+        assertTrue("OwnerGuard.check(" in body && "ownedWatchedQueue.enqueue(" in body, body)
     }
 
     @Test
@@ -172,7 +215,7 @@ class WatchedQueueIdleUntilW3Test {
         assertTrue(view.isWatched(WatchStateOwner.displayedActive(OwnerFixture.profiles), "tt-adopt", "movie"))
         assertEquals(raw, WatchedStorage.loadKey(key), "the install never writes the file")
         assertSame(legacyBefore, WatchedRepository.uiState.value, "D3: the install publishes only into the view, never _uiState")
-        assertTrue(WatchedRepository.isWatched("tt-adopt", "movie"), "WR's memory was swapped in under the install")
+        assertTrue(WatchedRepository.isWatched("tt-adopt", "movie"), "WR's read is the view's in barrier mode")
     }
 
     @Test

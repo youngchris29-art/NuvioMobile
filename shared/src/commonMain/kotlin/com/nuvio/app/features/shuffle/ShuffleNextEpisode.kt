@@ -46,14 +46,16 @@ object ShuffleNextEpisode {
         }
         WatchedRepository.ensureLoaded()
         WatchProgressRepository.ensureLoaded()
+        // O1b D3: both parts from one value (the owner's view in barrier mode).
+        val (watched, progress) = WatchedRepository.watchPartsNow()
         return selectNext(
             profileId = profileId,
             contentId = contentId,
             contentType = contentType,
             videos = videos,
             includeWatched = settings.includeWatched,
-            watchedKeys = WatchedRepository.uiState.value.watchedKeys,
-            entries = WatchProgressRepository.uiState.value.entries,
+            watchedKeys = watched.watchedKeys,
+            entries = progress.entries,
             currentSeason = currentSeason,
             currentEpisode = currentEpisode,
             shuffle = EpisodeShuffleRepository.shuffle,

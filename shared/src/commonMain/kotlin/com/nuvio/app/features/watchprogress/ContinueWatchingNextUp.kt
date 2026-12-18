@@ -938,12 +938,22 @@ object ContinueWatchingNextUp {
         val ref = view.ref ?: return if (IdentityGate.barrierMode) emptyList() else resolveBaseEntries(limit)
         ensureInputsLoaded()
         return withContext(Dispatchers.Default) {
-            engine.resolve({ currentInputs(ref.slot, entries) }, limit, NextUpBinding(ref, view.seq))
+            // O1b D3: the history from the same view as the rows (WR's flows are dark in barrier mode).
+            engine.resolve({ currentInputs(ref.slot, entries, view.watched.items) }, limit, NextUpBinding(ref, view.seq))
         }
     }
 
     /** The repositories' current state (StateFlow values: safe to read off main). */
-    private fun currentInputs(slot: Int? = null, frameEntries: List<WatchProgressEntry>? = null): NextUpInputs {
+    private fun currentInputs(
+        slot: Int? = null,
+        frameEntries: List<WatchProgressEntry>? = null,
+        frameHistory: List<WatchedItem>? = null,
+    ): NextUpInputs {
+        // O1b D3: barrier mode with no frame reads one value of the owner's view for the slot, rows and history.
+        if (IdentityGate.barrierMode && frameEntries == null) {
+            val view = WatchStateOwner.view.value
+            return currentInputs(view.ref?.slot ?: slot, view.progress.entries, view.watched.items)
+        }
         val prefs = ContinueWatchingPreferencesRepository.uiState.value
         val source = WatchProgressRepository.activeSourceState.value
         return NextUpInputs(
@@ -957,7 +967,7 @@ object ContinueWatchingNextUp {
             // The published projection (the same list mobile's Home reads), not a private snapshot.
             entries = frameEntries ?: WatchProgressRepository.uiState.value.entries,
             // Read only off Trakt; see [NextUpInputs.historyItems].
-            historyItems = if (source == WatchProgressSource.TRAKT) emptyList() else WatchedRepository.uiState.value.items,
+            historyItems = if (source == WatchProgressSource.TRAKT) emptyList() else frameHistory ?: WatchedRepository.uiState.value.items,
             isProgressSeed = { entry, now -> WatchProgressRepository.shouldUseAsNextUpSeed(entry, now) },
         )
     }
@@ -1027,6 +1037,9 @@ object ContinueWatchingNextUp {
             call = view?.ref?.let { NextUpBinding(it, view.seq) },
         )
     }
+
+    /** O1b D5: WatchedRepository's unmark, after its section's unlock, with that section's binding. */
+    internal fun onUnmarkedWatched(items: Collection<WatchedItem>, call: NextUpBinding) = engine.onUnmarkedWatched(items, call)
 
     /** See [NextUpEngine.onUnmarkedWatched]. */
     fun onUnmarkedWatched(items: Collection<WatchedItem>) {

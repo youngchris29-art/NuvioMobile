@@ -111,8 +111,18 @@ class CompletionCascadeBoundTest {
         epoch = IdentityEpoch(epoch),
     )
 
-    private fun heldInMemory(id: String): Boolean = WatchedRepository.uiState.value.items.any { it.id == id }
+    // O1b W3 (D3): WR's flows are dark in barrier mode; the rows are the owner's view, and a write
+    // lands through the watched queue, after the section.
+    private fun heldInMemory(id: String): Boolean = WatchStateOwner.view.value.watched.items.any { it.id == id }
     private fun persisted(slot: Int, id: String): Boolean = WatchedStorage.loadPayload(slot).orEmpty().contains(id)
+    private fun persistedSoon(slot: Int, id: String): Boolean {
+        val until = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < until) {
+            if (persisted(slot, id)) return true
+            Thread.sleep(10)
+        }
+        return false
+    }
     private fun dropLines(): Int = lines.size
 
     private fun assertDroppedWithoutAnyWrite(id: String, slotsToCheck: List<Int>) {
@@ -129,7 +139,7 @@ class CompletionCascadeBoundTest {
         WatchingActions.onProgressEntryUpdated(movie("tt-control"), syncRemote = true, bound = true, owner = owner)
 
         assertTrue(heldInMemory("tt-control"))
-        assertTrue(persisted(1, "tt-control"))
+        assertTrue(persistedSoon(1, "tt-control"))
         withTimeout(10_000) { adapter.firstPush.await() }
         assertEquals(listOf(1 to listOf("tt-control")), adapter.pushed.toList())
         assertEquals(0, dropLines())
@@ -144,7 +154,7 @@ class CompletionCascadeBoundTest {
         assertNotNull(token)
         assertEquals(WatchedRepository.scopeToken(), token)
         assertEquals(1, token.profileId)
-        assertTrue(persisted(1, "tt-token"))
+        assertTrue(persistedSoon(1, "tt-token"))
         assertEquals(0, dropLines())
     }
 
@@ -154,7 +164,7 @@ class CompletionCascadeBoundTest {
         // The fan-out moves everything to slot 2 (epoch 2) before the cascade starts.
         IdentityRuntime.setForTest(open(OwnerFixture.account, slot = 2, epoch = 2))
         IdentityRuntime.activeSlot = { 2 }
-        legacyFanOutLoad(2)
+        ownerLoad(2)
         assertEquals(2, WatchedRepository.loadedProfileId)
 
         WatchingActions.onProgressEntryUpdated(movie("tt-switch"), syncRemote = true, bound = true, owner = owner)
@@ -190,16 +200,12 @@ class CompletionCascadeBoundTest {
     }
 
     /**
-     * O1b W3 Stage B (D3): in barrier mode the fan-out's `watched` step no longer loads WR, so this
-     * test's stand-in for the tip's fan-out load runs the legacy load with barrier mode off for the
-     * call. Interim: W3's dark flows and W5's B-T7 rewrite of this class replace it.
+     * O1b W3 (D3): in barrier mode only the owner's load step loads WR, so the switch is the owner's
+     * load of [slot] (both stores), applied from the runtime's current Open state.
      */
-    private fun legacyFanOutLoad(slot: Int) {
-        IdentityGate.barrierMode = false
-        try {
-            WatchedRepository.onProfileChanged(slot)
-        } finally {
-            IdentityGate.barrierMode = true
-        }
+    private fun ownerLoad(slot: Int) {
+        val rows = listOf(OwnerFixture.row(1), OwnerFixture.row(2))
+        OwnerFixture.profiles = OwnerFixture.profiles.copy(profiles = rows, activeProfile = rows.first { it.profileIndex == slot })
+        OwnerFixture.loadInApply(slot, transitionId = 2, open = IdentityRuntime.snapshot())
     }
 }
