@@ -117,6 +117,13 @@ object WatchStateOwner {
 
     private val _view = MutableStateFlow(WatchView.empty(seq = 0, baseMode = true))
 
+    /**
+     * D8 (4.21): set while an install's stores install, so their own publishes write no interim view
+     * (the new seq with one part empty); the install assigns the view once with both parts. Every
+     * barrier-mode publish holds the commit lock the install holds, so only the install's own are skipped.
+     */
+    @Volatile private var installing = false
+
     /** The one publication of rows (2.15); screens read it only through [WatchView.progressRows]. */
     val view: StateFlow<WatchView> = _view.asStateFlow()
 
@@ -486,6 +493,7 @@ object WatchStateOwner {
             return
         }
         OwnerGuard.check(site)
+        if (installing) return
         val t = txn ?: (load as? LoadState.Loaded)?.let { OwnerTxn(it.ref, it.seq) }
         if (t?.ref == null) return
         val current = _view.value
@@ -674,8 +682,10 @@ object WatchStateOwner {
                 for (i in sourceGeneration.indices) sourceGeneration[i] += 1
                 observerDebt = ObserverDebt.decide(ObserverDebtEvent.Installed(reservation.seq), observerDebt)
                 // D1 step 5: both staged parts in this one section, under the one txn, then both queues opened.
-                val progress = stagedProgress.installLocked(txn)
-                val watched = stagedWatched.installLocked(txn)
+                installing = true
+                val (progress, watched) = try {
+                    stagedProgress.installLocked(txn) to stagedWatched.installLocked(txn)
+                } finally { installing = false }
                 reloadRequestedFor = null
                 for (store in stores.all) {
                     store.persistControl.reopen(ref.account)

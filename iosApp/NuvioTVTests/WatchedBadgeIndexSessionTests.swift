@@ -148,14 +148,12 @@ final class WatchedBadgeIndexSessionTests: XCTestCase {
         b.end()
     }
 
-    /// The same interim inside a running session (a reinstall of the displayed profile: same ref, a
-    /// new seq, e.g. the owner's reload of the same row). The index renders whatever frame the model
-    /// publishes, so IF the model publishes the interim, the tick vanishes for that frame and comes
-    /// back with the final view. On tvOS the apply runs off Main (`TvOsProviderInstaller`:
-    /// `IdentityBarrier.applyDispatcher = Dispatchers.Default`) and `ProfileFrameModel.resync` reads
-    /// `WatchStateOwner.shared.view.value_` without the commit lock, so a Main delivery can read the
-    /// interim. Kept as an expected failure: it starts failing (an unexpected pass) once fixed.
-    func testAnInterimViewInsideASessionFlickersTheTicks() {
+    /// A reinstall of the displayed profile inside a running session (same ref, a new seq, e.g. the
+    /// owner's reload of the same row). Since O1b note 4.21 the owner publishes no interim view: the
+    /// install assigns the view once with both parts (proved in Kotlin by `SameRefReinstallViewTest`,
+    /// which records every view value of a reinstall). So the model receives the final view only,
+    /// and the tick holds through the reinstall.
+    func testASameProfileReinstallInsideASessionKeepsTheTicks() {
         let model = ProfileFrameModel(watchesKotlin: false)
         let index = WatchedBadgeIndex(source: model)
         model.receive(state: state(Fx.b))
@@ -163,12 +161,8 @@ final class WatchedBadgeIndexSessionTests: XCTestCase {
         let b = session(Fx.b, owning: index)
         b.start()
         XCTAssertTrue(ticks(index, "shared"))
-        model.receive(view: view(of: Fx.b, seq: 3, marks: []))          // the reinstall's interim
-        XCTExpectFailure("O1b W7a: an interim view (watched part empty) published inside a session flickers the ticks") {
-            XCTAssertTrue(ticks(index, "shared"), "the tick holds through the reinstall")
-        }
-        model.receive(view: view(of: Fx.b, seq: 3, marks: ["shared"]))  // the reinstall's final view
-        XCTAssertTrue(ticks(index, "shared"), "back with the final view")
+        model.receive(view: view(of: Fx.b, seq: 3, marks: ["shared"]))  // the reinstall's one view
+        XCTAssertTrue(ticks(index, "shared"), "the tick holds through the reinstall")
         b.end()
     }
 }
