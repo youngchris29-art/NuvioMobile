@@ -271,9 +271,9 @@ object WatchProgressSourceCoordinator {
         loadSeq?.let { WatchedRepository.requestPull(it, source, snapshot = force, owedSeq = owedSeq) } ?: false
 
     /** O1b 4.24 P17 (3a1-1): the owner's owed progress run of load [seq]: the loaded profile's source, forced, bound to [seq]. */
-    suspend fun owedProgressPull(seq: Long) {
+    internal suspend fun owedProgressPull(seq: Long) {
         val slot = WatchStateOwner.view.value.takeIf { it.seq == seq }?.ref?.slot ?: return
-        refreshActiveSource(profileId = slot, force = true, owedSeq = seq)
+        refreshSource(profileId = slot, force = true, owedSeq = seq)
     }
 
     @kotlin.concurrent.Volatile internal var beforeOwedContextForTest: (suspend () -> Unit)? = null // tests: 4.24 case 6
@@ -402,11 +402,16 @@ object WatchProgressSourceCoordinator {
         }
     }
 
-    /** [owedSeq] (4.24 P17): set only by [owedProgressPull]; the context is bound to that load, never a demand. */
     suspend fun refreshActiveSource(
         profileId: Int,
         force: Boolean = true,
-        owedSeq: Long? = null,
+    ): WatchProgressSourceTransitionResult = refreshSource(profileId, force, owedSeq = null)
+
+    /** [owedSeq] (4.24 P17): set only by [owedProgressPull] (private, so no demand can pass one); the context is bound to that load. */
+    private suspend fun refreshSource(
+        profileId: Int,
+        force: Boolean,
+        owedSeq: Long?,
     ): WatchProgressSourceTransitionResult {
         val operationGeneration = synchronized(startLock) { lifecycleGeneration }
         ensureSourceStateLoadedForGeneration(operationGeneration)

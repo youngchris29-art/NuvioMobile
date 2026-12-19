@@ -105,7 +105,7 @@ sealed interface SectionResult<out T> {
 }
 
 /** 4.24: a watched caller's admission ([WatchStateOwner.requestWatchedLocked]). */
-sealed interface WatchedAdmission {
+internal sealed interface WatchedAdmission {
     data object Refused : WatchedAdmission
     data object Served : WatchedAdmission
     data class Joined(val handle: CompletableDeferred<PullJobEnd?>, val binding: CallerBinding) : WatchedAdmission
@@ -842,7 +842,7 @@ object WatchStateOwner {
      * Returns the joined or launched job's handle and the caller's binding, [WatchedAdmission.Served] for an
      * owed run's caller of a store that owes nothing (4.24 P17), or [WatchedAdmission.Refused].
      */
-    fun requestWatchedLocked(seq: Long, sourceMatches: Boolean, snapshot: Boolean, owedRun: Boolean = false): WatchedAdmission {
+    internal fun requestWatchedLocked(seq: Long, sourceMatches: Boolean, snapshot: Boolean, owedRun: Boolean = false): WatchedAdmission {
         val outputs = pullsLocked(OwnedStoreId.Watched, PullsEvent.RequestCaller(OwnedStoreId.Watched, seq, sourceMatches, snapshot, owedRun))
         if (PullsOutput.Served in outputs) return WatchedAdmission.Served
         val join = outputs.filterIsInstance<PullsOutput.Join>().firstOrNull() ?: return WatchedAdmission.Refused
