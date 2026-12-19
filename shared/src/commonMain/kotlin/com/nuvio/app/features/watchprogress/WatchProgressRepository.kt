@@ -1121,16 +1121,8 @@ object WatchProgressRepository {
             resetDeltaState = cursorBeforeSnapshot == null,
             operationGeneration = operationGeneration,
             preserveLocalEntries = true,
+            cursorAfter = cursorBeforeSnapshot,
         )
-        if (!isActiveOperation(profileId, operationGeneration)) return
-
-        applyPull(profileId, operationGeneration, "snapshotCursor") {
-            if (cursorBeforeSnapshot != null) {
-                deltaCursorEventId = cursorBeforeSnapshot
-                deltaInitialized = true
-                persist()
-            }
-        }
     }
 
     private suspend fun pullSupabaseDeltaFromServer(
@@ -1167,17 +1159,8 @@ object WatchProgressRepository {
                 profileId = profileId,
                 resetDeltaState = false,
                 operationGeneration = operationGeneration,
+                cursorAfter = cursorBeforeSnapshot,
             )
-            if (!isActiveOperation(profileId, operationGeneration)) return
-            applyPull(profileId, operationGeneration, "deltaInit") {
-                deltaCursorEventId = cursorBeforeSnapshot
-                deltaInitialized = true
-                persist()
-            } ?: return
-            log.d {
-                "Watch progress delta initialized for profile $profileId: cursor=$deltaCursorEventId " +
-                    "entries=${localEntryCount()}"
-            }
             return
         }
 
@@ -1270,15 +1253,21 @@ object WatchProgressRepository {
         }
     }
 
+    /**
+     * O1b 4.24 P18 (3a3-1): [cursorAfter], the delta cursor read before this snapshot (exclusive with
+     * [resetDeltaState]), moves only in this snapshot's own section, before its `persist()`: a refused snapshot moves nothing.
+     */
     private suspend fun pullFullFromAdapter(
         profileId: Int,
         resetDeltaState: Boolean,
         operationGeneration: Long,
         preserveLocalEntries: Boolean = true,
+        cursorAfter: Long? = null,
     ) {
         val serverEntries = syncAdapter.pull(profileId = profileId)
         if (!isActiveOperation(profileId, operationGeneration)) return
         applyPull(profileId, operationGeneration, "snapshot", marks = true) {
+            if (cursorAfter != null) { deltaCursorEventId = cursorAfter; deltaInitialized = true }
             applySnapshotPull(profileId, serverEntries, resetDeltaState, preserveLocalEntries)
         }
     }

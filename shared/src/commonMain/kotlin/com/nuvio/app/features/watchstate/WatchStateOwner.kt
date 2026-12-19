@@ -166,6 +166,10 @@ object WatchStateOwner {
     @kotlin.concurrent.Volatile
     internal var betweenReadThroughAndReadSlotForTest: ((String) -> Unit)? = null
 
+    /** Tests (4.24 P18): runs after [applyTicket]'s phase refusal, with the site: outside the section; under the commit hold when reached through [observerApply]. */
+    @kotlin.concurrent.Volatile
+    internal var afterPhaseRefusalForTest: ((String) -> Unit)? = null
+
     /**
      * tvOS, once, where the barrier router is installed: registers the apply-start hook and the
      * list-publication hook, and starts the owed-pull driver (2.6). [owedPull] runs one pull bound
@@ -440,6 +444,7 @@ object WatchStateOwner {
             is SectionResult.Done -> result.value
             else -> {
                 log.i { "[WatchState] pull dropped (${PullDropReason.StaleLoad}) site=$site seq=${ticket.seq}: $result" }
+                if (result is SectionResult.PhaseRejected) afterPhaseRefusalForTest?.invoke(site)
                 TicketApply.Dropped(PullDropReason.StaleLoad, phaseRefused = result is SectionResult.PhaseRejected)
             }
         }
@@ -950,6 +955,7 @@ object WatchStateOwner {
         applyStartTargets = emptyList()
         beforeInstallForTest = {}
         betweenReadThroughAndReadSlotForTest = null
+        afterPhaseRefusalForTest = null
         return cancelled
     }
 

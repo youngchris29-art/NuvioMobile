@@ -15,6 +15,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -130,5 +131,111 @@ class WatchProgressDeltaCursorTest {
         assertTrue(slot2?.entries.orEmpty().none { it.videoId.startsWith("tt-d") })
         assertTrue(WatchStateOwner.view.value.progress.entries.none { it.videoId.startsWith("tt-d") })
         assertEquals(3L, readStoredFile(1)?.deltaCursorEventId, "slot 1's file keeps its own cursor")
+    }
+
+    // O1b 4.24 P18 (3a3-1): the snapshot's cursor moves in the snapshot's own section, before its persist;
+    // each case reads the stored state back from disk.
+
+    private fun signIn() {
+        WatchProgressRepository.nuvioSignedInForTest = { true }
+        WatchProgressRepository.metaFetcher = { _, id -> MetaDetails(id = id, type = "movie", name = "Fetched $id", poster = "https://example.com/$id/p.jpg", background = "https://example.com/$id/b.jpg") }
+        adapter.records = listOf(serverRecord("tt-srv"))
+    }
+
+    private suspend fun forcedRefresh() = WatchProgressRepository.refreshForSource(
+        profileId = 1, source = WatchProgressSource.NUVIO_SYNC, sourceChanged = false, force = true,
+    )
+
+    /** M41: a forced snapshot with a cursor stores the cursor with the snapshot's own write. */
+    @Test
+    fun aForcedSnapshotPersistsItsCursor() = runTest {
+        signIn()
+        adapter.cursor = 7L
+        assertTrue(forcedRefresh())
+        val file = watcher.awaitFile { payload -> payload.entries.any { it.videoId == "tt-srv" } }
+        assertEquals(7L, file.deltaCursorEventId, "the forced snapshot's write did not carry its cursor")
+        assertTrue(file.deltaInitialized, "the forced snapshot's write did not initialise the delta")
+    }
+
+    /** M41: a delta initialisation snapshot stores its cursor with the snapshot's own write. */
+    @Test
+    fun anInitialisationSnapshotPersistsItsCursor() = runTest {
+        signIn()
+        adapter.cursor = 3L
+        assertTrue(refresh())
+        val file = watcher.awaitFile { payload -> payload.entries.any { it.videoId == "tt-srv" } }
+        assertEquals(3L, file.deltaCursorEventId, "the initialisation snapshot's write did not carry its cursor")
+        assertTrue(file.deltaInitialized, "the initialisation snapshot's write did not initialise the delta")
+    }
+
+    /** M42: a snapshot with no cursor keeps the reset to cursor 0, not initialised. */
+    @Test
+    fun aSnapshotWithNoCursorResetsTheCursor() = runTest {
+        signIn()
+        adapter.cursor = 3L
+        assertTrue(refresh())
+        watcher.awaitFile { it.deltaInitialized && it.deltaCursorEventId == 3L }
+
+        adapter.cursor = null
+        adapter.records = listOf(serverRecord("tt-srv2"))
+        assertTrue(forcedRefresh())
+        val file = watcher.awaitFile { payload -> payload.entries.any { it.videoId == "tt-srv2" } }
+        assertEquals(0L, file.deltaCursorEventId, "a snapshot with no cursor kept the old cursor")
+        assertFalse(file.deltaInitialized, "a snapshot with no cursor left the delta initialised")
+    }
+
+    /** Delete events for keys nobody holds: they change no entry and move the cursor. */
+    private fun deletes(ids: LongRange) = ids.map { id ->
+        ProgressDeltaEvent(
+            eventId = id, operation = "delete", progressKey = "absent-$id", contentId = "absent-$id", contentType = "movie",
+            videoId = "absent-$id", position = 0L, duration = 0L, lastWatched = 0L,
+        )
+    }
+
+    /** A delta pull of [first] (a full page) and [second], held at the second page's fetch; returns its gate and the pull. */
+    private suspend fun kotlinx.coroutines.CoroutineScope.pullHeldAtSecondPage(first: LongRange, second: LongRange): Pair<CompletableDeferred<Unit>, kotlinx.coroutines.Deferred<Boolean>> {
+        adapter.deltaPages.trySend(deletes(first))
+        adapter.deltaPages.trySend(deletes(second))
+        val firstGate = CompletableDeferred<Unit>()
+        adapter.deltaGate = firstGate
+        val pull = async(Dispatchers.Default) { refresh() }
+        awaitReceive(adapter.deltaStarted)
+        val secondGate = CompletableDeferred<Unit>()
+        adapter.deltaGate = secondGate
+        firstGate.complete(Unit)
+        awaitReceive(adapter.deltaStarted)
+        return secondGate to pull
+    }
+
+    /** The in-memory cursor as a later persist of the same load carries it (a save, read back from disk). */
+    private suspend fun cursorAfterASave(videoId: String): Long {
+        WatchProgressRepository.upsertPlaybackProgress(sweepSession(videoId), sweepSnapshot(60_000L), syncRemote = false)
+        return watcher.awaitFile { payload -> payload.entries.any { it.videoId == videoId } }.deltaCursorEventId
+    }
+
+    /** F4 beside P18: each delta page moves the cursor in its own section; a refused second page leaves the first page's. */
+    @Test
+    fun twoDeltaPagesEachMoveTheCursorInTheirOwnSection() = runTest {
+        signIn()
+        adapter.cursor = 3L
+        assertTrue(refresh())
+        watcher.awaitFile { it.deltaInitialized && it.deltaCursorEventId == 3L }
+
+        val (gate, pull) = pullHeldAtSecondPage(4L..903L, 904L..905L)
+        assertEquals(903L, cursorAfterASave("tt-save-1"), "the first page did not move the cursor in its section")
+        gate.complete(Unit)
+        assertTrue(pull.await())
+        assertEquals(905L, watcher.awaitFile { it.deltaCursorEventId == 905L }.deltaCursorEventId)
+
+        val (refusedGate, refusedPull) = pullHeldAtSecondPage(906L..1805L, 1806L..1806L)
+        assertEquals(1805L, cursorAfterASave("tt-save-2"), "the first page did not move the cursor in its section")
+        OwnerFixture.applying()
+        try {
+            refusedGate.complete(Unit)
+            assertFalse(refusedPull.await(), "a refused second page reported applied")
+        } finally {
+            OwnerFixture.reopen()
+        }
+        assertEquals(1805L, cursorAfterASave("tt-save-3"), "a refused second page moved the cursor")
     }
 }
