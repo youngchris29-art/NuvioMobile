@@ -14,6 +14,7 @@ import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.normalizeWatchedMarkedAtEpochMs
 import com.nuvio.app.features.watching.domain.WatchingContentRef
 import com.nuvio.app.features.watchstate.Binding
+import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.WatchView
 import com.nuvio.app.features.watchstate.rules.NextUpAdmission
@@ -496,6 +497,8 @@ internal class NextUpEngine(
 
     /** videoId of each resolved next-up entry → its dismiss key (seed episode, as mobile keys it). */
     private var dismissKeysByVideoId: Map<String, String> = emptyMap()
+    /** O1b W8 (P22): the load seq of the call whose resolve wrote [dismissKeysByVideoId] (null: base mode or none). */
+    private var dismissKeysSeq: Long? = null
 
     /**
      * Conclusive results of the last refresh by [nextUpResolveKey]; a null entry is a settled "no
@@ -592,13 +595,14 @@ internal class NextUpEngine(
     suspend fun resolve(inputs: () -> NextUpInputs, limit: Int, call: NextUpBinding? = null): List<WatchProgressEntry> =
         resolveMutex.withLock {
             val startGeneration = synchronized(lock) { if (admitLocked(call)) generation else null } ?: return@withLock emptyList()
-            resolveLocked(inputs(), startGeneration, limit)
+            resolveLocked(inputs(), startGeneration, limit, call?.seq)
         }
 
     private suspend fun resolveLocked(
         inputs: NextUpInputs,
         startGeneration: Long,
         limit: Int,
+        callSeq: Long?,
     ): List<WatchProgressEntry> {
         val now = inputs.nowEpochMs
         val source = inputs.source
@@ -676,6 +680,7 @@ internal class NextUpEngine(
             if (generation != startGeneration) return emptyList()
             resolvedByKey = outcomes.filter { it.conclusive }
                 .associate { it.key to CachedOutcome(it.entry, it.recheckAtEpochMs) }
+            dismissKeysSeq = callSeq
             dismissKeysByVideoId = resolved.associate { (entry, seed) ->
                 entry.videoId to nextUpDismissKey(seed.contentId, seed.seasonNumber, seed.episodeNumber)
             }
@@ -710,9 +715,12 @@ internal class NextUpEngine(
         inputs: () -> NextUpInputs,
         addDismissedKey: (String) -> Unit,
         clearProgress: (WatchProgressEntry) -> Unit,
+        seq: Long? = null,
     ) {
         if (entry.isContinueWatchingNextUp) {
-            val key = synchronized(lock) { dismissKeysByVideoId[entry.videoId] } ?: return
+            // O1b W8 (P22): with a load [seq], only keys a resolve bound to that load wrote.
+            val key = synchronized(lock) { if (seq == null || dismissKeysSeq == seq) dismissKeysByVideoId[entry.videoId] else null.also { log.i { "upnext remove refused: keys built for another load" } } }
+                ?: return
             addDismissedKey(key)
             return
         }
@@ -804,6 +812,7 @@ internal class NextUpEngine(
         generation += 1
         resolvedByKey = emptyMap()
         dismissKeysByVideoId = emptyMap()
+        dismissKeysSeq = null
         recentTraktMarks = emptyList()
         lastStageOne = null
         lastSummary = null
@@ -985,39 +994,25 @@ object ContinueWatchingNextUp {
         )
 
     /**
-     * See [NextUpEngine.removeFromContinueWatching]. Ownership spec 2.7 (G23), barrier mode: the
-     * user action captures the loaded profile first; the progress clear is one owner section bound
-     * to it (refused, logged, if the profile changed). The dismissal is a preferences write (file
-     * IO), so it stays outside the commit lock, before the clear as today.
+     * See [NextUpEngine.removeFromContinueWatching]. O1b W8 (P22), barrier mode: [ref] is the frame's the card was
+     * rendered from (null refused). The plan reads one owner view of that ref; its dismissal's memory change and
+     * its clear land in ONE section bound to that view's load, or neither; the file write runs after the unlock.
      */
-    fun removeFromContinueWatching(entry: WatchProgressEntry) {
-        val captured = if (IdentityGate.barrierMode) {
-            WatchStateOwner.capture() ?: run {
-                Logger.withTag("WatchState").i { "[WatchState] CW remove dropped: no loaded profile is current" }
-                return
-            }
-        } else {
-            null
+    fun removeFromContinueWatching(entry: WatchProgressEntry, ref: ProfileRef?) {
+        val clear = { card: WatchProgressEntry -> WatchProgressRepository.clearProgress(videoId = card.videoId, parentMetaId = card.parentMetaId) }
+        if (!IdentityGate.barrierMode) return engine.removeFromContinueWatching(entry, { ensureInputsLoaded(); currentInputs() }, ContinueWatchingPreferencesRepository::addDismissedNextUpKey, clear)
+        // A null ref is refused before any load; the loads run outside any lock (C3); then ONE read of the owner's view.
+        val view = ref?.let { ensureInputsLoaded(); WatchStateOwner.view.value }
+        if (view == null || view.ref != ref) return Logger.withTag("WatchState").i { "[WatchState] CW remove refused: no ref, or not the loaded profile's" } // BUG-283: no ref printed
+        val keys = mutableListOf<String>()
+        var card: WatchProgressEntry? = null
+        engine.removeFromContinueWatching(entry, { currentInputs(view.ref?.slot, view.progress.entries, view.watched.items) }, { keys += it }, { card = it }, view.seq)
+        if (keys.isEmpty() && card == null) return
+        WatchStateOwner.section(Binding.Load(view.seq), "cwRemove") { txn ->
+            // The dismissal first, as before: the refresh the clear schedules must already see it.
+            if (ContinueWatchingPreferencesRepository.addDismissedNextUpKeysInMemory(keys)) txn.afterUnlock { ContinueWatchingPreferencesRepository.persist() }
+            card?.let(clear)
         }
-        engine.removeFromContinueWatching(
-            entry = entry,
-            inputs = {
-                ensureInputsLoaded()
-                currentInputs()
-            },
-            addDismissedKey = ContinueWatchingPreferencesRepository::addDismissedNextUpKey,
-            clearProgress = { card ->
-                if (captured == null) {
-                    WatchProgressRepository.clearProgress(videoId = card.videoId, parentMetaId = card.parentMetaId)
-                } else {
-                    // C3 (code round 1): clearProgress skips its load inside the section.
-                    WatchProgressRepository.ensureLoaded()
-                    WatchStateOwner.section(Binding.Profile(captured), "cwRemove") {
-                        WatchProgressRepository.clearProgress(videoId = card.videoId, parentMetaId = card.parentMetaId)
-                    }
-                }
-            },
-        )
     }
 
     /**

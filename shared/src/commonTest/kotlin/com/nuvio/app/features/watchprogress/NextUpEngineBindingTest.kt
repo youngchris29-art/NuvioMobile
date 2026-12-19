@@ -291,4 +291,30 @@ class NextUpEngineBindingTest {
         assertEquals(0, fakes.fetches)
         advanceTimeBy(ContinueWatchingNextUpTraktRefetchDelayMs + 1)
     }
+
+    /**
+     * O1b whole-stage W8 (P22, M65): an Up Next card's Remove uses a dismiss key only when the resolve that wrote the
+     * key map was bound to the Remove's own load. Here, rather than through ContinueWatchingNextUp: the production
+     * engine has no metadata seam, so no test can resolve a card through it.
+     */
+    @Test
+    fun anUpNextCardRemoveUsesOnlyKeysBuiltForTheCapturedLoad() = runTest {
+        val fakes = Fakes().apply { metaById["tt1"] = series("tt1") }
+        val engine = engine(fakes, this)
+        val entries = listOf(progress("tt1", 4, completed = true))
+        val card = engine.resolve({ traktInputs(entries) }, 20, a(1)).single()
+        assertEquals("tt1:1:5", card.videoId)
+        val dismissed = mutableListOf<String>()
+        val remove = { seq: Long ->
+            engine.removeFromContinueWatching(card, { traktInputs(entries) }, { dismissed += it }, { error("an Up Next card's Remove cleared progress") }, seq)
+        }
+        // A2 of the same ref (load 2) with no new resolve: the key map is still load 1's.
+        remove(2)
+        assertTrue(dismissed.isEmpty(), "a Remove on load 2 used keys resolved for load 1")
+        // After load 2's own resolve, the same Remove dismisses.
+        assertEquals(listOf("tt1:1:5"), engine.resolve({ traktInputs(entries) }, 20, a(2)).map { it.videoId })
+        remove(2)
+        assertEquals(listOf(nextUpDismissKey("tt1", 1, 4)), dismissed, "a Remove on load 2 did not dismiss after load 2's resolve")
+        advanceTimeBy(ContinueWatchingNextUpTraktRefetchDelayMs + 1)
+    }
 }

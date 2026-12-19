@@ -136,7 +136,7 @@ struct LibraryProviderRowsView: View {
             ContinueWatchingRow(
                 entries: model.resumeWatching,
                 onSelect: { onResume(ResumeTarget(entry: $0)) },
-                onRemove: { [cardActions] in cardActions.removeProgress($0) },
+                onRemove: ContinueWatchingMark.press(from: model) { [cardActions] in cardActions.removeProgress($0, $1) },
                 onGoToDetails: onGoToDetails,
                 onPlayManually: { onResume(ResumeTarget(entry: $0, forceManual: true)) },
                 onStartOver: { onResume(ResumeTarget(entry: $0, startFromBeginning: true)) },

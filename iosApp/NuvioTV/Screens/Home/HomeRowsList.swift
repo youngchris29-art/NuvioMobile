@@ -46,9 +46,10 @@ final class HomeRowActions {
 
     /// Continue Watching › Remove. An Up Next card is dismissed (synced with the phone); a
     /// progress card clears its progress and dismisses the Up Next its removal would uncover, so
-    /// the series leaves the row (`ContinueWatchingNextUp.removeFromContinueWatching`).
-    func removeProgress(_ entry: WatchProgressEntry) {
-        ContinueWatchingNextUp.shared.removeFromContinueWatching(entry: entry)
+    /// the series leaves the row (`ContinueWatchingNextUp.removeFromContinueWatching`). O1b W8 (P22): with the
+    /// [mark] recorded beside the row's entries, as Mark Watched.
+    func removeProgress(_ entry: WatchProgressEntry, _ mark: FrameAction<Never?>) {
+        ContinueWatchingMark.remove(entry, mark)
     }
 
     /// Continue Watching › Mark Episode Watched / Mark as Watched, with the [mark] recorded beside the
@@ -100,6 +101,12 @@ enum ContinueWatchingMark {
     /// Kotlin seeds only after the mark's section ran, bound to that section's load; this is the one call.
     @MainActor static func perform(_ entry: WatchProgressEntry, _ mark: FrameAction<Never?>) {
         _ = WatchingActions.shared.markProgressEntryWatched(entry: entry, nowEpochMs: Int64(Date().timeIntervalSince1970 * 1000), ref: mark.ref)
+    }
+
+    /// O1b W8 (P22): Continue Watching › Remove for the frame the card was rendered from (Kotlin refuses it once that
+    /// load is gone). The record is the row's action context, so Remove reads it through [press] as Mark Watched does.
+    @MainActor static func remove(_ entry: WatchProgressEntry, _ mark: FrameAction<Never?>) {
+        ContinueWatchingNextUp.shared.removeFromContinueWatching(entry: entry, ref: mark.ref)
     }
 }
 
@@ -168,7 +175,7 @@ struct HomeRowsList: View {
             ContinueWatchingRow(
                 entries: model.continueWatching,
                 onSelect: { [actions] in actions.resume(ResumeTarget(entry: $0)) },
-                onRemove: { [actions] in actions.removeProgress($0) },
+                onRemove: ContinueWatchingMark.press(from: model) { [actions] in actions.removeProgress($0, $1) },
                 onGoToDetails: { [actions] in actions.goToDetails($0) },
                 onPlayManually: { [actions] in actions.resume(ResumeTarget(entry: $0, forceManual: true)) },
                 onStartOver: { [actions] in actions.resume(ResumeTarget(entry: $0, startFromBeginning: true)) },

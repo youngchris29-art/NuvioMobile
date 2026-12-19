@@ -284,7 +284,7 @@ struct StageStripHome: View {
             entries: model.continueWatching,
             onSelect: { actions.resume(ResumeTarget(entry: $0)) },
             // Up Next cards are dismissed, progress cards cleared (`ContinueWatchingNextUp`).
-            onRemove: { ContinueWatchingNextUp.shared.removeFromContinueWatching(entry: $0) },
+            onRemove: ContinueWatchingMark.press(from: model) { ContinueWatchingMark.remove($0, $1) },
             onGoToDetails: { actions.push(TitleRoute(preview: HomeRowPreviews.entry($0))) },
             onPlayManually: { actions.resume(ResumeTarget(entry: $0, forceManual: true)) },
             onStartOver: { actions.resume(ResumeTarget(entry: $0, startFromBeginning: true)) },

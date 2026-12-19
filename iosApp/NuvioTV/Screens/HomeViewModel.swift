@@ -288,6 +288,8 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
     /// for, one value; `frameIdentity` is the identity of the frame the row is currently built from.
     private var nextUpHeld: HeldNextUp?
     private var frameIdentity: String?
+    /// O1b W9 (P23): whether the frame the row was last built from shows its own rows; held Up Next shows only then.
+    private var frameShows = false
     /// Review P3-1: the pipeline's first Up Next refresh skips the debounce, later ones wait it
     /// (`NextUpRefreshScheduler`, unit-tested in `NextUpRefreshPacingTests`).
     private lazy var nextUpScheduler = NextUpRefreshScheduler { [weak self] in
@@ -1145,6 +1147,7 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
             limit: ContinueWatchingRowKt.ContinueWatchingRowScanLimit
         )
         continueWatchingMark = ContinueWatchingMark.context(of: frame)
+        frameShows = frame.view.shows(displayed: frame.displayed)
         publishContinueWatching()
         scheduleNextUpRefresh()
     }
@@ -1162,7 +1165,7 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
     private func publishContinueWatching() {
         let next = ContinueWatchingNextUpKt.mergeContinueWatchingWithNextUp(
             inProgress: inProgressContinueWatching,
-            nextUp: HeldNextUp.entries(nextUpHeld, for: frameIdentity)
+            nextUp: HeldNextUp.entries(nextUpHeld, for: frameShows ? frameIdentity : nil)
         )
         if ContinueWatchingMark.mustPublish(entriesChanged: next != continueWatching, mark: continueWatchingMark, published: publishedMark) {
             continueWatching = next

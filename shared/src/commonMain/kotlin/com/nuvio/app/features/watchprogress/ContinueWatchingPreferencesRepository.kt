@@ -182,6 +182,12 @@ object ContinueWatchingPreferencesRepository {
         persist()
     }
 
+    /** O1b W8 (P22): [addDismissedNextUpKey]'s memory half, for an owner section; whether memory changed. */
+    internal fun addDismissedNextUpKeysInMemory(keys: List<String>): Boolean {
+        val added = keys.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        return !_uiState.getAndUpdate { if (it.dismissedNextUpKeys.containsAll(added)) it else it.copy(dismissedNextUpKeys = it.dismissedNextUpKeys + added) }.dismissedNextUpKeys.containsAll(added)
+    }
+
     fun setShowResumePromptOnLaunch(enabled: Boolean) {
         ensureLoaded()
         _uiState.update { state -> state.copy(showResumePromptOnLaunch = enabled) }
@@ -236,7 +242,7 @@ object ContinueWatchingPreferencesRepository {
         return previous.dismissedNextUpKeys.any(matches)
     }
 
-    private fun persist() {
+    internal fun persist() {
         // Review r2 P3-5: one snapshot; reading `_uiState.value` per field could persist a torn
         // mix of two concurrent updates (the mutators run on more than one dispatcher).
         val state = _uiState.value

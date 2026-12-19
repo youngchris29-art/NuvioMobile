@@ -150,6 +150,21 @@ final class LibraryProviderRowsFrameTests: XCTestCase {
         XCTAssertGreaterThan(publishes, 0, "the sink did not see a republish")
     }
 
+    /// O1b whole-stage W8 (P22): the Library's Remove reads the recorded mark when the body builds, as Mark Watched;
+    /// a press after the record moved to another frame passes the built frame's ref.
+    func testARemovePressCarriesTheRefOfTheFrameItWasBuiltFrom() throws {
+        let m = model()
+        m.applyForTest(rows(for: Self.a, ids: ["x"]))
+        m.publishResume(try frame(Self.a, seq: 1))
+        var passed: [FrameAction<Never?>] = []
+        let remove = ContinueWatchingMark.press(from: m) { passed.append($1) } // the card's body build under A
+        m.applyForTest(rows(for: Self.b, ids: ["y"]))
+        m.publishResume(try frame(Self.b, seq: 2))
+        XCTAssertNotEqual(m.continueWatchingMark.ref, Self.ref(of: Self.a), "the precondition: the record moved to B")
+        remove(Self.entry("x"))
+        XCTAssertEqual(passed.map(\.ref), [Self.ref(of: Self.a)], "the Remove passed the newer frame's ref")
+    }
+
     /// Case 1.
     func testRowsTaggedForTheShownProfileAppear() throws {
         _ = try frame(Self.a, seq: 1)

@@ -398,6 +398,54 @@ extension CurrentProfileContextTests {
         XCTAssertEqual(homeTags(home), ["B", "UP-B"])
     }
 
+    /// O1b whole-stage W9 (P23): the same identity with a view that does not show its rows (held): no held Up Next,
+    /// through the frame's own refresh and through an Up Next acceptance; it returns once the view shows again.
+    func testHeldUpNextHidesWhileTheFrameDoesNotShowItsRows() throws {
+        let model = ProfileFrameModel(watchesKotlin: false)
+        let home = boundHome(model)
+        feed(model, Self.a, seq: 1)
+        let identityA = try XCTUnwrap(model.frame?.identity)
+        home.acceptNextUp(upNext("A"), resolvedFor: identityA)
+        XCTAssertEqual(homeTags(home), ["A", "UP-A"], "the precondition: A's Up Next is held and shown")
+        model.receive(view: Self.view(of: nil, seq: 2, staleRowsTag: "A"))
+        let held = try XCTUnwrap(model.frame)
+        XCTAssertEqual(held.identity, identityA, "the hold kept the frame's identity")
+        XCTAssertFalse(held.view.shows(displayed: held.displayed), "the held view shows its rows")
+        XCTAssertEqual(homeTags(home), [], "a frame that does not show its rows kept A's held Up Next (frame refresh)")
+        home.acceptNextUp(upNext("A"), resolvedFor: identityA)
+        XCTAssertEqual(homeTags(home), [], "a frame that does not show its rows showed an accepted Up Next")
+        // The preference-driven publish (HomeViewModel :976) reads the same recorded value; it needs the live
+        // preferences watcher, which this fixture does not start (Not verified).
+        model.receive(view: Self.view(of: Self.a, seq: 3))
+        XCTAssertEqual(homeTags(home), ["A", "UP-A"], "the held Up Next did not return when the frame shows again")
+    }
+
+    /// W9's control: a frame that shows its rows shows the Up Next held for its identity.
+    func testHeldUpNextShowsForTheShownFrame() throws {
+        let model = ProfileFrameModel(watchesKotlin: false)
+        let home = boundHome(model)
+        feed(model, Self.a, seq: 1)
+        let frame = try XCTUnwrap(model.frame)
+        XCTAssertTrue(frame.view.shows(displayed: frame.displayed))
+        home.acceptNextUp(upNext("A"), resolvedFor: try XCTUnwrap(frame.identity))
+        XCTAssertEqual(homeTags(home), ["A", "UP-A"])
+    }
+
+    /// O1b whole-stage W8 (P22): Classic's and the Stage Strip's Remove read Home's recorded mark when the body
+    /// builds (`ContinueWatchingMark.press(from:)`); a press after the record moved passes the built frame's ref.
+    func testARemovePressCarriesTheRefOfTheFrameItWasBuiltFrom() throws {
+        let model = ProfileFrameModel(watchesKotlin: false)
+        let home = boundHome(model)
+        feed(model, Self.a, seq: 1)
+        let refA = try XCTUnwrap(home.continueWatchingMark.ref)
+        var passed: [FrameAction<Never?>] = []
+        let remove = ContinueWatchingMark.press(from: home) { passed.append($1) } // the card's body build under A
+        feed(model, Self.b, seq: 2)
+        XCTAssertNotEqual(home.continueWatchingMark.ref, refA, "the precondition: the record moved to B")
+        remove(home.continueWatching.first ?? Self.entry("A"))
+        XCTAssertEqual(passed.map(\.ref), [refA], "the Remove passed the newer frame's ref")
+    }
+
     /// The pure decision over its cases.
     func testHeldNextUpDecision() {
         let held = HeldNextUp(identity: "1:A", entries: upNext("A"))
@@ -486,7 +534,7 @@ final class WatchedReadLintTests: XCTestCase {
     ]
     /// The action calls a screen may make only with the frame's ref (a top-level `ref:` argument).
     private static let refCalls = try! NSRegularExpression(
-        pattern: #"\b(WatchedRepository\.shared\.(?:toggleWatched|markWatched|unmarkWatched)|WatchingActions\.shared\.[A-Za-z_][A-Za-z0-9_]*)\s*\("#
+        pattern: #"\b(WatchedRepository\.shared\.(?:toggleWatched|markWatched|unmarkWatched)|WatchingActions\.shared\.[A-Za-z_][A-Za-z0-9_]*|ContinueWatchingNextUp\.shared\.removeFromContinueWatching)\s*\("#
     )
     /// E1 (code round 1): the toggles that decide mark or unmark from the live state also carry the label's state.
     private static let expectationCalls: Set<String> = ["WatchedRepository.shared.toggleWatched", "WatchingActions.shared.togglePosterWatchedAsync"]
@@ -713,6 +761,17 @@ final class WatchedReadLintTests: XCTestCase {
         XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.markWatched(item: x, ref: self)"),
                        ["WatchedRepository.shared.markWatched(…) ref: self is not a name or one member of one"], "ref: self passed")
         XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.markWatched(item: x, ref: nilRef)"), [], "a name starting with nil failed")
+    }
+
+    /// O1b whole-stage W8 (P22): Continue Watching › Remove is an action call too (D5 named WA and WR only, so the
+    /// pattern could not see `ContinueWatchingNextUp`).
+    func testARemoveWithoutRefIsAnOffense() {
+        XCTAssertEqual(Self.actionOffenses(in: "ContinueWatchingNextUp.shared.removeFromContinueWatching(entry: e)"),
+                       ["ContinueWatchingNextUp.shared.removeFromContinueWatching(…) without ref:"], "a ref-less Remove passed")
+        XCTAssertEqual(Self.actionOffenses(in: "ContinueWatchingNextUp.shared.removeFromContinueWatching(entry: e, ref: mark.ref)"), [],
+                       "a Remove with the recorded mark's ref failed")
+        XCTAssertEqual(Self.actionOffenses(in: "ContinueWatchingNextUp.shared.removeFromContinueWatching(entry: e, ref: nil)"),
+                       ["ContinueWatchingNextUp.shared.removeFromContinueWatching(…) ref: nil is not a name or one member of one"], "ref: nil passed")
     }
 
     /// Code review round 2 (2b5-1, site 4): a recorded action context is bound where the body builds,
