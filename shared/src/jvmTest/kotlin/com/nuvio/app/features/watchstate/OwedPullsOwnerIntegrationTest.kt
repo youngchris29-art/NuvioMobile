@@ -159,14 +159,14 @@ class OwedPullsOwnerIntegrationTest {
     }
 
     /** A watched caller of the loaded seq and its source (WR.requestPull's hold); admitted or the test fails. */
-    private fun request(snapshot: Boolean): Pair<CompletableDeferred<PullJobEnd?>, CallerBinding> = assertNotNull(
+    private fun request(snapshot: Boolean): WatchedAdmission.Joined = assertIs<WatchedAdmission.Joined>(
         IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq(), sourceMatches = true, snapshot = snapshot) },
         "the caller was not admitted",
     )
 
     private fun end(handle: CompletableDeferred<PullJobEnd?>): PullJobEnd? = runBlocking { withTimeout(10_000) { handle.await() } }
 
-    private fun result(caller: Pair<CompletableDeferred<PullJobEnd?>, CallerBinding>): Boolean = OwedPulls.callerResult(caller.second, end(caller.first))
+    private fun result(caller: WatchedAdmission.Joined): Boolean = OwedPulls.callerResult(caller.binding, end(caller.handle))
 
 
     /**
@@ -321,7 +321,7 @@ class OwedPullsOwnerIntegrationTest {
         eventually("the first caller's pull marked and holds before its end") { marked.get() == 2 }
         assertFalse(owed(), "the job's mark left the store owing nothing")
         val second = request(snapshot = false)
-        assertTrue(first.first === second.first, "the caller in the window did not join the running job")
+        assertTrue(first.handle === second.handle, "the caller in the window did not join the running job")
         assertTrue(owed(), "the caller's request raised no debt")
         assertTrue(covered(), "an owed store with nothing failed is not covered")
         afterMark = null
@@ -348,7 +348,7 @@ class OwedPullsOwnerIntegrationTest {
         eventually("the first caller's pull is running") { calls.get() == 2 }
         WatchStateOwner.runOwedPullIfNeeded()
         val second = request(snapshot = true)
-        assertTrue(first.first === second.first, "the second caller did not join the running job")
+        assertTrue(first.handle === second.handle, "the second caller did not join the running job")
         gate = null
         held.complete(Unit)
         assertTrue(result(first))
@@ -369,7 +369,7 @@ class OwedPullsOwnerIntegrationTest {
         // coverage is read before the requests and again once every owner job has ended.
         assertTrue(WatchStateOwner.pullCovered(OwnedStoreId.Watched), "a failure was recorded before the requests")
         WatchStateOwner.runOwedPullIfNeeded()
-        assertNull(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq(), sourceMatches = true, snapshot = true) }, "a caller was admitted with no runner")
+        assertEquals(WatchedAdmission.Refused, IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq(), sourceMatches = true, snapshot = true) }, "a caller was admitted with no runner")
         assertFalse(runBlocking { withTimeout(10_000) { WatchedRepository.requestPull(seq(), WatchProgressSource.NUVIO_SYNC, snapshot = true) } })
         awaitOwnerJobsQuiet("the requests")
         assertTrue(WatchStateOwner.pullCovered(OwnedStoreId.Watched), "a request with no runner ran a job that failed")
@@ -382,15 +382,15 @@ class OwedPullsOwnerIntegrationTest {
         val held = CompletableDeferred<Unit>().also { gate = it }
         val first = request(snapshot = true)
         val second = request(snapshot = true)
-        assertTrue(first.first === second.first)
+        assertTrue(first.handle === second.handle)
         val scope = CoroutineScope(Dispatchers.Default)
-        val cancelled = scope.async { first.first.await() }
-        val kept = scope.async { OwedPulls.callerResult(second.second, second.first.await()) }
+        val cancelled = scope.async { first.handle.await() }
+        val kept = scope.async { OwedPulls.callerResult(second.binding, second.handle.await()) }
         cancelled.cancel()
         gate = null
         held.complete(Unit)
         assertTrue(runBlocking { withTimeout(10_000) { kept.await() } }, "the remaining caller lost the job's result")
-        assertFalse(first.first.isCancelled, "a waiter's cancel cancelled the job's handle")
+        assertFalse(first.handle.isCancelled, "a waiter's cancel cancelled the job's handle")
         awaitOwnerJobsQuiet("the job")
         assertEquals(2, calls.get())
     }
@@ -409,7 +409,7 @@ class OwedPullsOwnerIntegrationTest {
             IdentityLocks.afterCommitUnlock { WatchStateOwner.install(OwnerFixture.realStores, runner) {} }
             request(snapshot = true)
         }
-        assertNull(end(caller.first), "the dropped handle was not completed with null")
+        assertNull(end(caller.handle), "the dropped handle was not completed with null")
         awaitOwnerJobsQuiet("whatever the queued launch started")
         assertEquals(1, calls.get(), "a launch decided before the reset ran its runner after it")
     }
@@ -426,7 +426,7 @@ class OwedPullsOwnerIntegrationTest {
         OwnerFixture.applying()
         gate = null
         held.complete(Unit)
-        assertNull(end(caller.first), "a pull with no ticket has no end value")
+        assertNull(end(caller.handle), "a pull with no ticket has no end value")
         awaitOwnerJobsQuiet("the refused job")
         assertEquals(2, calls.get(), "a job launched outside Open")
         assertTrue(owed(), "the caller's debt is still owed")
@@ -447,7 +447,7 @@ class OwedPullsOwnerIntegrationTest {
         eventually("B's owed pull is running") { calls.get() == 3 }
         gate = null
         held.complete(Unit)
-        assertNull(end(caller.first), "A's job took a ticket")
+        assertNull(end(caller.handle), "A's job took a ticket")
         eventually("B's pull applied") { !owed() }
         awaitOwnerJobsQuiet("both jobs")
         assertEquals(3, calls.get(), "B was fetched more than once")
@@ -499,10 +499,10 @@ class OwedPullsOwnerIntegrationTest {
         val newHeld = CompletableDeferred<Unit>()
         gates = gates + (generation() to newHeld)
         val newCaller = request(snapshot = true)
-        assertTrue(oldCaller.first !== newCaller.first, "the source change's caller joined the old generation's job")
+        assertTrue(oldCaller.handle !== newCaller.handle, "the source change's caller joined the old generation's job")
         eventually("the new generation's job is running") { calls.get() == 3 }
         oldHeld.complete(Unit)
-        assertNull(end(oldCaller.first), "a thrown pull has no end value")
+        assertNull(end(oldCaller.handle), "a thrown pull has no end value")
         assertTrue(covered(), "the old generation's throw was recorded as a failure")
         assertTrue(owed(), "the new generation's pull is still owed")
         newHeld.complete(Unit)

@@ -96,8 +96,8 @@ class WatchProgressSourceTransitionRunner(
     private val refreshProgressFor: (suspend (WatchProgressSourceContext, Boolean, Boolean) -> Boolean)? = null,
     /** O1b D4: when set, the watched activation of the context's load; true when it changed the source. */
     private val activateWatchedSourceFor: ((WatchProgressSourceContext) -> Boolean)? = null,
-    /** O1b D4: when set, the watched refresh of the context's load (its Boolean: the activation changed the source). */
-    private val refreshWatchedFor: (suspend (WatchProgressSourceContext, Boolean, Boolean) -> Boolean)? = null,
+    /** O1b D4: when set, the watched refresh of the context's load (the activation changed the source; force; 4.24: the owed run's seq). */
+    private val refreshWatchedFor: (suspend (WatchProgressSourceContext, Boolean, Boolean, Long?) -> Boolean)? = null,
 ) {
     private val transitionMutex = Mutex()
     private val lifecycleLock = SynchronizedObject()
@@ -113,6 +113,7 @@ class WatchProgressSourceTransitionRunner(
         refreshIfUnchanged: Boolean,
         forceSnapshot: Boolean,
         transitionGeneration: Long = currentGeneration(),
+        owedSeq: Long? = null,
     ): WatchProgressSourceTransitionResult = transitionMutex.withLock {
         val (previousContext, sourceChanged, watchedSourceChanged) = synchronized(lifecycleLock) {
             ensureCurrentGeneration(transitionGeneration)
@@ -163,7 +164,7 @@ class WatchProgressSourceTransitionRunner(
                 ensureCurrentGeneration(transitionGeneration)
                 async(start = CoroutineStart.UNDISPATCHED) {
                     runRefresh {
-                        refreshWatchedFor?.invoke(context, watchedSourceChanged, forceSnapshot) ?: refreshWatched(
+                        refreshWatchedFor?.invoke(context, watchedSourceChanged, forceSnapshot, owedSeq) ?: refreshWatched(
                             context.profileId,
                             context.effectiveSource,
                             forceSnapshot,
@@ -253,11 +254,11 @@ object WatchProgressSourceCoordinator {
                 context.loadSeq?.let { seq -> WatchedRepository.activateSourceFor(seq, context.effectiveSource) } == true
             }
         },
-        refreshWatchedFor = { context, _, force ->
+        refreshWatchedFor = { context, _, force, owedSeq ->
             if (!IdentityGate.barrierMode) {
                 WatchedRepository.refreshForSource(context.profileId, context.effectiveSource, force)
             } else {
-                refreshWatchedFor(context.loadSeq, context.effectiveSource, force)
+                refreshWatchedFor(context.loadSeq, context.effectiveSource, force, owedSeq)
             }
         },
     )
@@ -266,8 +267,16 @@ object WatchProgressSourceCoordinator {
      * O1b 4.22 F: the transition's watched refresh is the owner's `Request(Caller)` for its load and
      * source (WR.requestPull): it joins or starts the store's one job, never a second pull beside it.
      */
-    internal suspend fun refreshWatchedFor(loadSeq: Long?, source: WatchProgressSource, force: Boolean): Boolean =
-        loadSeq?.let { WatchedRepository.requestPull(it, source, snapshot = force) } ?: false
+    internal suspend fun refreshWatchedFor(loadSeq: Long?, source: WatchProgressSource, force: Boolean, owedSeq: Long? = null): Boolean =
+        loadSeq?.let { WatchedRepository.requestPull(it, source, snapshot = force, owedSeq = owedSeq) } ?: false
+
+    /** O1b 4.24 P17 (3a1-1): the owner's owed progress run of load [seq]: the loaded profile's source, forced, bound to [seq]. */
+    suspend fun owedProgressPull(seq: Long) {
+        val slot = WatchStateOwner.view.value.takeIf { it.seq == seq }?.ref?.slot ?: return
+        refreshActiveSource(profileId = slot, force = true, owedSeq = seq)
+    }
+
+    @kotlin.concurrent.Volatile internal var beforeOwedContextForTest: (suspend () -> Unit)? = null // tests: 4.24 case 6
 
     fun ensureStarted() {
         val expectedGeneration = synchronized(startLock) { lifecycleGeneration }
@@ -393,19 +402,23 @@ object WatchProgressSourceCoordinator {
         }
     }
 
+    /** [owedSeq] (4.24 P17): set only by [owedProgressPull]; the context is bound to that load, never a demand. */
     suspend fun refreshActiveSource(
         profileId: Int,
         force: Boolean = true,
+        owedSeq: Long? = null,
     ): WatchProgressSourceTransitionResult {
         val operationGeneration = synchronized(startLock) { lifecycleGeneration }
         ensureSourceStateLoadedForGeneration(operationGeneration)
-        val context = currentContext(profileId)
+        if (owedSeq != null) beforeOwedContextForTest?.invoke()
+        val context = currentContext(profileId).let { if (owedSeq != null) it.copy(loadSeq = owedSeq) else it }
         return try {
             runTransition(
                 context = context,
                 refreshIfUnchanged = true,
                 forceSnapshot = force,
                 expectedCoordinatorGeneration = operationGeneration,
+                owedSeq = owedSeq,
             )
         } finally {
             ensureStartedForGeneration(operationGeneration)
@@ -475,6 +488,7 @@ object WatchProgressSourceCoordinator {
         refreshIfUnchanged: Boolean,
         forceSnapshot: Boolean,
         expectedCoordinatorGeneration: Long? = null,
+        owedSeq: Long? = null,
     ): WatchProgressSourceTransitionResult {
         currentCoroutineContext().ensureActive()
         val transitionToken = synchronized(startLock) {
@@ -525,6 +539,7 @@ object WatchProgressSourceCoordinator {
                     refreshIfUnchanged = refreshIfUnchanged,
                     forceSnapshot = forceSnapshot,
                     transitionGeneration = transitionToken.runnerGeneration,
+                    owedSeq = owedSeq,
                 )
             } catch (error: Throwable) {
                 synchronized(startLock) {

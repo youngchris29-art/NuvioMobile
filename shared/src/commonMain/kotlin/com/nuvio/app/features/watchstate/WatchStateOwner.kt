@@ -104,6 +104,13 @@ sealed interface SectionResult<out T> {
     data class PhaseRejected(val reason: RejectReason) : SectionResult<Nothing>
 }
 
+/** 4.24: a watched caller's admission ([WatchStateOwner.requestWatchedLocked]). */
+sealed interface WatchedAdmission {
+    data object Refused : WatchedAdmission
+    data object Served : WatchedAdmission
+    data class Joined(val handle: CompletableDeferred<PullJobEnd?>, val binding: CallerBinding) : WatchedAdmission
+}
+
 object WatchStateOwner {
     private val log = Logger.withTag("WatchState")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + uncaughtCoroutineLogger("WatchStateOwner"))
@@ -832,12 +839,14 @@ object WatchStateOwner {
 
     /**
      * 4.22 F: a watched caller's `Request(Caller)`, inside WR's commit hold (it compares its source there).
-     * Returns the joined or launched job's handle and the caller's binding, or null when refused.
+     * Returns the joined or launched job's handle and the caller's binding, [WatchedAdmission.Served] for an
+     * owed run's caller of a store that owes nothing (4.24 P17), or [WatchedAdmission.Refused].
      */
-    fun requestWatchedLocked(seq: Long, sourceMatches: Boolean, snapshot: Boolean): Pair<CompletableDeferred<PullJobEnd?>, CallerBinding>? {
-        val join = pullsLocked(OwnedStoreId.Watched, PullsEvent.RequestCaller(OwnedStoreId.Watched, seq, sourceMatches, snapshot))
-            .filterIsInstance<PullsOutput.Join>().firstOrNull() ?: return null
-        return handles.getValue(join.token) to join.binding
+    fun requestWatchedLocked(seq: Long, sourceMatches: Boolean, snapshot: Boolean, owedRun: Boolean = false): WatchedAdmission {
+        val outputs = pullsLocked(OwnedStoreId.Watched, PullsEvent.RequestCaller(OwnedStoreId.Watched, seq, sourceMatches, snapshot, owedRun))
+        if (PullsOutput.Served in outputs) return WatchedAdmission.Served
+        val join = outputs.filterIsInstance<PullsOutput.Join>().firstOrNull() ?: return WatchedAdmission.Refused
+        return WatchedAdmission.Joined(handles.getValue(join.token), join.binding)
     }
 
     /** 4.22: a watched pull of [ticket] failed with [cause]; returns the retry's wait when one is scheduled (D7). */
@@ -874,7 +883,7 @@ object WatchStateOwner {
                 IdentityLocks.afterCommitUnlock { launchPull(out) }
             }
             is PullsOutput.Settle -> handles.remove(out.token)?.let { handle -> IdentityLocks.afterCommitUnlock { handle.complete(end) } }
-            is PullsOutput.Join, is PullsOutput.ScheduleRetry -> Unit
+            is PullsOutput.Join, is PullsOutput.ScheduleRetry, PullsOutput.Served -> Unit
         }
         return step.outputs
     }

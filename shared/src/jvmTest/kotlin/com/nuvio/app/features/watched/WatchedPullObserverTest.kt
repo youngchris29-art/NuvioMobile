@@ -30,6 +30,7 @@ import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.PullJobEnd
 import com.nuvio.app.features.watchstate.SectionResult
 import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.WatchedAdmission
 import com.nuvio.app.features.watchstate.awaitOwnerJobsQuiet
 import com.nuvio.app.features.watchstate.awaitWatchedScopeQuiet
 import com.nuvio.app.features.watchstate.ownerJobsEnded
@@ -663,7 +664,7 @@ class WatchedPullObserverTest {
         assertEquals(2, realCalls.get(), "the old job's end pulled the new source")
 
         // The change's request, in WR.requestPull's hold (the transition's caller, made synchronously here so it is known to have joined).
-        val (handle, binding) = assertNotNull(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(s, sourceMatches = true, snapshot = true) })
+        val (handle, binding) = assertIs<WatchedAdmission.Joined>(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(s, sourceMatches = true, snapshot = true) })
         assertEquals(2, realCalls.get(), "the change's request started a second MDBList pull")
         mdbList.pullGate?.complete(Unit)
         assertFalse(OwedPulls.callerResult(binding, runBlocking { withTimeout(10_000) { handle.await() } }), "a failed pull was reported refreshed")

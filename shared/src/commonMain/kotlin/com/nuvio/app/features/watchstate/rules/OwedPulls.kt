@@ -73,7 +73,8 @@ sealed interface PullsEvent {
     /** L2 (4.23): the phase left `Open` (the departure hook, under the commit lock). It owes [store] a pull of the loaded seq. */
     data class Departed(val store: OwnedStoreId) : PullsEvent
     data class RequestOwed(val store: OwnedStoreId) : PullsEvent
-    data class RequestCaller(val store: OwnedStoreId, val seq: Long, val sourceMatches: Boolean, val snapshot: Boolean) : PullsEvent
+    /** [owedRun] (4.24 P17): the caller is an owed run's own leg, never a demand; false for every demand caller. */
+    data class RequestCaller(val store: OwnedStoreId, val seq: Long, val sourceMatches: Boolean, val snapshot: Boolean, val owedRun: Boolean = false) : PullsEvent
 
     /** [seq] and [generation] are the launched job's, carried from its `Launch`; [ticket] is its end's ticket (null for no ticket). */
     data class JobEnded(val store: OwnedStoreId, val token: Long, val seq: Long, val generation: Long?, val end: PullEnd, val ticket: PullTicketStamp? = null) : PullsEvent
@@ -84,6 +85,9 @@ sealed interface PullsOutput {
 
     /** Only a caller is joined: an owed request's join is consumed (the driver discards it). */
     data class Join(val token: Long, val binding: CallerBinding) : PullsOutput
+
+    /** 4.24 P17: an owed run's caller of a store that owes nothing: answered refreshed, nothing raised or launched. */
+    data object Served : PullsOutput
 
     /** Remove [token]'s handle under the lock; complete it after the unlock. */
     data class Settle(val token: Long) : PullsOutput
@@ -225,12 +229,13 @@ object OwedPulls {
     /**
      * The caller contract (draft 5). Sense 1, the store owes this load's pull: join or start the one job,
      * covering the demands it had (`at`). Sense 2, it owes nothing: the request is a demand (a debt), and
-     * a launch takes the caller's own snapshot flag.
+     * a launch takes the caller's own snapshot flag. An owed run's caller is never sense 2 (P17): it is `Served`.
      */
     private fun caller(state: OwedPullsState, e: PullsEvent.RequestCaller, v: PullView): PullsStep {
         if (!admitted(v) || e.seq != v.loaded || !e.sourceMatches) return PullsStep(state, emptyList())
         val s = state.watched
         val owes = owed(s, e.store, v) != null
+        if (!owes && e.owedRun) return PullsStep(state, listOf(PullsOutput.Served))
         var next = state
         val at = if (owes) {
             maxOf(s.debt?.takeIf { it.seq == e.seq }?.at ?: 0L, s.failed?.takeIf { it.seq == e.seq }?.at ?: 0L)

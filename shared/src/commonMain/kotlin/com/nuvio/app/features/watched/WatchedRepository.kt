@@ -10,6 +10,7 @@ import com.nuvio.app.features.watchstate.LoadState
 import com.nuvio.app.features.watchstate.LoadTicket
 import com.nuvio.app.features.watchstate.OwnedStoreId
 import com.nuvio.app.features.watchstate.PullJobEnd
+import com.nuvio.app.features.watchstate.WatchedAdmission
 import com.nuvio.app.features.watchstate.TicketApply
 import com.nuvio.app.features.watchstate.rules.OwedPulls
 import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
@@ -690,11 +691,17 @@ object WatchedRepository {
      * starts the one job of its key; the handle is awaited after the unlock. True only when a pull of
      * its binding applied that was issued after every demand it is owed for.
      */
-    internal suspend fun requestPull(seq: Long, source: WatchProgressSource, snapshot: Boolean): Boolean {
-        val (handle, binding) = IdentityLocks.withCommit {
-            WatchStateOwner.requestWatchedLocked(seq, sourceMatches = activeSource == source, snapshot)
-        } ?: return false
-        return OwedPulls.callerResult(binding, handle.await())
+    internal suspend fun requestPull(seq: Long, source: WatchProgressSource, snapshot: Boolean, owedSeq: Long? = null): Boolean {
+        // 4.24 P17: an owed run's caller (owedSeq) of another load requests nothing (defence; the transition cancels it first).
+        if (owedSeq != null && owedSeq != seq) return false
+        val admission = IdentityLocks.withCommit {
+            WatchStateOwner.requestWatchedLocked(seq, sourceMatches = activeSource == source, snapshot, owedRun = owedSeq != null)
+        }
+        return when (admission) {
+            WatchedAdmission.Refused -> false
+            WatchedAdmission.Served -> true
+            is WatchedAdmission.Joined -> OwedPulls.callerResult(admission.binding, admission.handle.await())
+        }
     }
 
     /** D4: the fetches of [pull], in the tip's order, then one apply; null is a failed pull. */

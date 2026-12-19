@@ -17,6 +17,7 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -89,7 +90,7 @@ class OwedPullCancelBeforeStartTest {
         val before = ownerScopeJob().children.toSet()
         // The caller's job is launched after the hold's unlock (on this thread), then cancelled at once:
         // no Default worker is free, so it has not been dispatched.
-        val (handle, _) = assertNotNull(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq, sourceMatches = true, snapshot = true) })
+        val (handle, _) = assertIs<WatchedAdmission.Joined>(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq, sourceMatches = true, snapshot = true) })
         val launched = ownerScopeJob().children.filter { it !in before && it !== ownerDriverJob() }.toList()
         assertEquals(1, launched.size, "the caller launched one job")
         launched.single().cancel()

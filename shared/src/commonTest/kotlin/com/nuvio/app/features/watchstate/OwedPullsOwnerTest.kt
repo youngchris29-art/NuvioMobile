@@ -13,6 +13,11 @@ import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.TransitionKind
 import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.watched.WatchedRepository
+import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
+import com.nuvio.app.features.watchprogress.RecordingSyncAdapter
+import com.nuvio.app.features.watchprogress.WatchProgressRepository
+import com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator
+import com.nuvio.app.features.watchprogress.awaitReceive
 import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
 import com.nuvio.app.features.watchstate.rules.OwedPulls
 import com.nuvio.app.features.watchstate.rules.PullDropReason
@@ -36,6 +41,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import kotlin.time.Duration
 import kotlin.time.TimeSource
 
 /**
@@ -61,14 +67,32 @@ class OwedPullsOwnerTest {
     @Volatile
     private var progressThrowNext: Throwable? = null
 
+    /** 3a1-1: when set, the watched run holds after its mark and before its end (the mark-to-end window). */
+    @Volatile
+    private var afterMark: CompletableDeferred<Unit>? = null
+
+    /** 3a1-1: the next watched run fails after its ticket with a transient Trakt cause, as WR's pull does (`watchedPullFailed`, then a `Failed` end). */
+    @Volatile
+    private var failNext = false
+
+    @Volatile
+    private var retryDelay: Duration? = null
+
     private val runner: suspend (Long, Long?, Boolean) -> PullJobEnd? = { s, _, _ ->
-        synchronized(lock) { calls += 1 }
+        synchronized(lock) { calls += 1; runSeqs += s }
         gate?.await()
         throwNext?.let { thrown -> throwNext = null; throw thrown }
         val ticket = (WatchStateOwner.section(Binding.Load(s), "test.job", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, OwnedStoreId.Watched) } as? SectionResult.Done)?.value
         ticket?.let { t ->
-            val applied = WatchStateOwner.section(Binding.Load(s), "test.pulled") { WatchStateOwner.markPulledLocked(t) }
-            PullJobEnd(t.stamp, if (applied is SectionResult.Done) OwedPullJobOutcome.Succeeded else OwedPullJobOutcome.Obsolete(PullDropReason.StaleLoad))
+            if (failNext) {
+                failNext = false
+                retryDelay = WatchStateOwner.watchedPullFailed(t, com.nuvio.app.features.trakt.TraktTokenUnavailableCause.Transient)
+                PullJobEnd(t.stamp, OwedPullJobOutcome.Failed)
+            } else {
+                val applied = WatchStateOwner.section(Binding.Load(s), "test.pulled") { WatchStateOwner.markPulledLocked(t) }
+                afterMark?.await()
+                PullJobEnd(t.stamp, if (applied is SectionResult.Done) OwedPullJobOutcome.Succeeded else OwedPullJobOutcome.Obsolete(PullDropReason.StaleLoad))
+            }
         }
     }
 
@@ -76,7 +100,17 @@ class OwedPullsOwnerTest {
     fun tearDown() {
         IdentityLocks.lockTraceForTest = null
         gate?.complete(Unit)
-        OwnerFixture.exit(slot = 1)
+        afterMark?.complete(Unit)
+        owedRunHold?.complete(Unit)
+        progressAdapter.pullGate?.complete(Unit)
+        WatchProgressSourceCoordinator.beforeOwedContextForTest = null
+        try {
+            if (coordinated) WatchProgressSourceCoordinator.clearLocalState()
+        } finally {
+            OwnerFixture.exit(slot = 1)
+            originalAdapter?.let { WatchProgressRepository.syncAdapter = it }
+            originalMetaFetcher?.let { WatchProgressRepository.metaFetcher = it }
+        }
     }
 
     private val progressRunner: suspend (Long) -> Unit = {
@@ -148,7 +182,7 @@ class OwedPullsOwnerTest {
     fun aHandleIsSettledAfterTheUnlockSoItsCompletionHandlerRunsOutsideTheCommitLock() {
         enter()
         gate = CompletableDeferred()
-        val (handle, _) = assertNotNull(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq(), sourceMatches = true, snapshot = true) })
+        val (handle, _) = assertIs<WatchedAdmission.Joined>(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq(), sourceMatches = true, snapshot = true) })
         var depth = -1
         var relocked = false
         handle.invokeOnCompletion {
@@ -196,7 +230,7 @@ class OwedPullsOwnerTest {
         gate = CompletableDeferred()
         enterLoaded()
         eventually("the driver's owed pull at Open is running") { calls() == 1 }
-        val (handle, binding) = assertNotNull(
+        val (handle, binding) = assertIs<WatchedAdmission.Joined>(
             IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq(), sourceMatches = true, snapshot = false) },
             "the caller was not admitted",
         )
@@ -211,7 +245,7 @@ class OwedPullsOwnerTest {
     @Test
     fun aCallerAfterTheDriversPullAppliedStartsItsOwnPullAndIsToldRefreshed() {
         enter()
-        val (handle, binding) = assertNotNull(
+        val (handle, binding) = assertIs<WatchedAdmission.Joined>(
             IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq(), sourceMatches = true, snapshot = false) },
         )
         val end = runBlocking { withTimeout(10_000) { handle.await() } }
@@ -229,8 +263,8 @@ class OwedPullsOwnerTest {
         enter()
         gate = CompletableDeferred()
         throwNext = IllegalStateException("a provider load threw")
-        val (first, firstBinding) = assertNotNull(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq(), sourceMatches = true, snapshot = true) })
-        val (joiner, joinerBinding) = assertNotNull(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq(), sourceMatches = true, snapshot = true) })
+        val (first, firstBinding) = assertIs<WatchedAdmission.Joined>(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq(), sourceMatches = true, snapshot = true) })
+        val (joiner, joinerBinding) = assertIs<WatchedAdmission.Joined>(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq(), sourceMatches = true, snapshot = true) })
         assertTrue(first === joiner, "the second caller did not join the running job")
         eventually("the caller's pull is running") { calls() == 2 }
         checkNotNull(gate).complete(Unit)
@@ -373,12 +407,15 @@ class OwedPullsOwnerTest {
         IdentityRuntime.reduce(BarrierEvent.DrainEnded(DrainEnd.Settled))
         assertIs<IdentityPhase.Applying>(IdentityRuntime.snapshot().phase) // a profile drain settles into its apply
         assertNull(WatchStateOwner.observerApply(emission, "test.observer") { error("applied") })
+        // 3c-8: the departure is the only progress demand here, so the progress store shows the departure's own debt.
+        assertTrue(progressOwed(), "the departure did not owe the progress store")
         IdentityRuntime.reduce(BarrierEvent.ApplyGate())
         IdentityRuntime.reduce(BarrierEvent.ApplyFinished(1, applied = false))
         assertIs<IdentityPhase.Open>(IdentityRuntime.snapshot().phase)
-        eventually("the return pulled the watched store") { calls() == 2 && !owed() }
+        eventually("the return pulled both stores") { calls() == 2 && progressCalls() == 2 && !owed() && !progressOwed() }
         awaitPullsQuiet("the return's pull")
         assertEquals(2, calls(), "one pull serves both the departure's and the refusal's debt")
+        assertEquals(2, progressCalls(), "the departure's progress debt was not pulled exactly once")
     }
 
     private enum class OldEnd { Failed, Cancelled, Threw }
@@ -386,7 +423,11 @@ class OwedPullsOwnerTest {
     /**
      * L2 (4.23) design round finding 1, P16: a job holding its ticket across a drain and B3a is joined by the
      * driver at the return. Its end (Failed with no cause, Cancelled, or Threw) never attempted the departure's
-     * debt, so the newer-demand rule pulls exactly once more, after the departure, and the store is then not owed.
+     * debt, so the store is pulled exactly once more, after the departure, and is then not owed.
+     *
+     * What each variant proves (round 3, 3c-2): the watched variants and progress Threw go through the newer-demand
+     * rule (P16). Progress Failed does not: the progress runner here records its failure and returns no ticket,
+     * and the return's request set `rewake` while it ran, so its end re-requests by that rewake; it proves rewake.
      */
     @Test
     fun anOlderJobJoinedAtTheReturnStillLeavesTheDeparturePulled() {
@@ -397,6 +438,8 @@ class OwedPullsOwnerTest {
 
     private fun olderWatchedJob(oldEnd: OldEnd) {
         val held = CompletableDeferred<Unit>()
+        val progressHeld = CompletableDeferred<Unit>()
+        var holdProgress = false
         val tickets = mutableListOf<LoadTicket>()
         val watched: suspend (Long, Long?, Boolean) -> PullJobEnd? = { s, _, _ ->
             val t = takeTicket(s, OwnedStoreId.Watched)
@@ -411,17 +454,23 @@ class OwedPullsOwnerTest {
             }
         }
         try {
-            OwnerFixture.enter(slot = 1, watchedPull = watched, owedPull = markingProgressRunner)
+            OwnerFixture.enter(slot = 1, watchedPull = watched, owedPull = { s -> if (holdProgress) progressHeld.await(); markingProgressRunner(s) })
             eventually("$oldEnd: the old job took its ticket") { synchronized(lock) { tickets.size } == 1 }
+            eventually("$oldEnd: the first progress pull ended") { !progressOwed() && WatchStateOwner.pullJobsInFlightForTest() == 1 }
+            holdProgress = true
             begin()
             b3a()
             WatchStateOwner.runOwedPullIfNeeded() // the driver's request at the return joins the running job
-            assertEquals(1, synchronized(lock) { tickets.size }, "$oldEnd: the return launched beside the running job")
+            // 3c-1: a launch stores its handle in the deciding hold, so the count is exact here: the old watched job
+            // and the departure's progress job (held). A watched job launched beside the old one makes it 3.
+            assertEquals(2, WatchStateOwner.pullJobsInFlightForTest(), "$oldEnd: the return launched beside the running job")
+            progressHeld.complete(Unit)
             held.complete(Unit)
             eventually("$oldEnd: one more pull after the departure") { synchronized(lock) { tickets.size } == 2 && !owed() }
             awaitPullsQuiet("$oldEnd: the re-request")
             assertEquals(2, synchronized(lock) { tickets.size }, "$oldEnd: exactly one more pull")
         } finally {
+            progressHeld.complete(Unit)
             held.complete(Unit)
             OwnerFixture.exit(slot = 1)
         }
@@ -454,5 +503,290 @@ class OwedPullsOwnerTest {
             held.complete(Unit)
             OwnerFixture.exit(slot = 1)
         }
+    }
+
+    // ================================================================================== 4.24 P17 (3a1-1)
+    // An owed run is never a demand. The progress job's body is the real coordinator's owed run
+    // (`WatchProgressSourceCoordinator.owedProgressPull`, the installer's own reference), whose transition makes
+    // its watched request through `WR.requestPull`; the watched job is this class's [runner]. The departure and
+    // the return go through real barrier steps. [owedRunHold] holds each owed run in the test's runner, before
+    // `owedProgressPull`, so the hold does not depend on the seq the mutations remove; case 6 uses the
+    // coordinator's own seam, between the view read and the context.
+
+    private val progressAdapter = RecordingSyncAdapter()
+    private var originalAdapter: ProgressSyncAdapter? = null
+    private var originalMetaFetcher: (suspend (String, String) -> com.nuvio.app.features.details.MetaDetails?)? = null
+
+    /** The seq of each watched run, in launch order (case 6 counts the moved load's runs). */
+    private val runSeqs = mutableListOf<Long>()
+
+    private fun runsOf(s: Long) = synchronized(lock) { runSeqs.count { it == s } }
+    private var coordinated = false
+
+    @Volatile
+    private var owedRunHold: CompletableDeferred<Unit>? = null
+
+    /** Each owed run's seq and how it ended ("ran" or "cancelled"), with its transition's result when it ran. */
+    private val owedRuns = mutableListOf<Pair<Long, String>>()
+
+    @Volatile
+    private var owedRunResult: Boolean? = null
+
+    private val coordinatedOwedRun: suspend (Long) -> Unit = { s ->
+        try {
+            owedRunHold?.await()
+            WatchProgressSourceCoordinator.owedProgressPull(s)
+            owedRunResult = WatchProgressSourceCoordinator.uiState.value.lastRefreshSucceeded
+            synchronized(lock) { owedRuns += s to "ran" }
+        } catch (e: CancellationException) {
+            synchronized(lock) { owedRuns += s to "cancelled" }
+            throw e
+        }
+    }
+
+    private fun owedRuns() = synchronized(lock) { owedRuns.toList() }
+
+    /** Watched fetches since [enterCoordinated] ended. */
+    @Volatile
+    private var base = 0
+
+    private fun fetches() = calls() - base
+
+    /** Slot 1 loaded with the coordinator's owed run; the load's first pulls have ended. */
+    private fun enterCoordinated(signedIn: Boolean = false) {
+        coordinated = true
+        originalAdapter = WatchProgressRepository.syncAdapter
+        WatchProgressRepository.syncAdapter = progressAdapter
+        WatchProgressRepository.nuvioSignedInForTest = { signedIn }
+        originalMetaFetcher = WatchProgressRepository.metaFetcher
+        WatchProgressRepository.metaFetcher = { _, _ -> null }
+        OwnerFixture.enter(slot = 1, watchedPull = runner, owedPull = coordinatedOwedRun)
+        WatchProgressRepository.nuvioSignedInForTest = { signedIn }
+        // No count at the entry: under M36 the load's own first owed run is a demand and may pull twice; each case
+        // counts from here, so orders 2 and 3 carry the kill themselves.
+        eventually("the load's first pulls ended") { calls() >= 1 && !owed() && !progressOwed() && WatchStateOwner.pullJobsInFlightForTest() == 0 && owedRuns().size == 1 }
+        base = calls()
+        synchronized(lock) { owedRuns.clear() }
+        owedRunResult = null
+        while (progressAdapter.pullStarted.tryReceive().isSuccess) Unit
+    }
+
+    /** A real profile select's Begin and a settled drain (the departure owes both stores), then an apply that applies nothing. */
+    private fun departAndReturn() {
+        IdentityRuntime.reduce(BarrierEvent.Begin(TransitionKind.ProfileSelect))
+        IdentityRuntime.reduce(BarrierEvent.DrainEnded(DrainEnd.Settled))
+        assertIs<IdentityPhase.Applying>(IdentityRuntime.snapshot().phase)
+        assertTrue(owed() && progressOwed(), "the departure owes both stores")
+        IdentityRuntime.reduce(BarrierEvent.ApplyGate())
+        IdentityRuntime.reduce(BarrierEvent.ApplyFinished(1, applied = false))
+        assertIs<IdentityPhase.Open>(IdentityRuntime.snapshot().phase)
+    }
+
+    private fun demand(): kotlinx.coroutines.Deferred<com.nuvio.app.features.watchprogress.WatchProgressSourceTransitionResult> =
+        CoroutineScope(Dispatchers.Default).async { WatchProgressSourceCoordinator.refreshActiveSource(profileId = 1, force = true) }
+
+    /** The return's owed run ran once and was told both stores refreshed; [watched] watched fetches since the entry. */
+    private fun assertReturnPulledOnce(watched: Int, what: String) {
+        eventually("$what: the return's jobs ended") { WatchStateOwner.pullJobsInFlightForTest() == 0 && owedRuns().isNotEmpty() }
+        assertEquals(watched, fetches(), "$what: watched fetches since the entry")
+        assertFalse(owed(), "$what: the watched store is still owed")
+        assertFalse(progressOwed(), "$what: the progress store is still owed")
+        assertEquals(listOf(seq() to "ran"), owedRuns(), "$what: the owed run")
+        assertEquals(true, owedRunResult, "$what: the owed run's transition was not told both stores refreshed")
+    }
+
+    /** Order 1: the owed run's watched caller arrives before the return's watched job applies (sense 1: it joins). */
+    @Test
+    fun aReturnToTheSameLoadPullsWatchedOnceWhicheverLegFinishesFirstOrder1() {
+        enterCoordinated()
+        gate = CompletableDeferred()
+        departAndReturn()
+        eventually("the return's watched job is running") { fetches() == 1 }
+        eventually("the owed run's transition started") { WatchProgressSourceCoordinator.uiState.value.isRefreshing }
+        // The caller's join has no observable here; the wait puts it before the gate opens (a later arrival is
+        // order 2, with the same expected outcome under the fix).
+        runBlocking { delay(200) }
+        checkNotNull(gate).complete(Unit)
+        assertReturnPulledOnce(watched = 1, what = "order 1")
+    }
+
+    /** Order 2: the caller arrives after the watched apply and before the job's end. It is served at once (M36: a demand that waits). */
+    @Test
+    fun aReturnToTheSameLoadPullsWatchedOnceWhicheverLegFinishesFirstOrder2() {
+        enterCoordinated()
+        afterMark = CompletableDeferred()
+        owedRunHold = CompletableDeferred()
+        departAndReturn()
+        eventually("the return's watched job applied and holds before its end") { fetches() == 1 && !owed() }
+        checkNotNull(owedRunHold).complete(Unit)
+        eventually("the owed run was answered while the watched job still ran", timeoutMs = 5_000) { owedRuns().isNotEmpty() }
+        checkNotNull(afterMark).complete(Unit)
+        assertReturnPulledOnce(watched = 1, what = "order 2")
+    }
+
+    /** Order 3: the caller arrives after the watched job's end. It is served (M36: a demand that launches a second pull). */
+    @Test
+    fun aReturnToTheSameLoadPullsWatchedOnceWhicheverLegFinishesFirstOrder3() {
+        enterCoordinated()
+        owedRunHold = CompletableDeferred()
+        departAndReturn()
+        eventually("the return's watched job ended and the owed run is held") { fetches() == 1 && !owed() && WatchStateOwner.pullJobsInFlightForTest() == 1 }
+        checkNotNull(owedRunHold).complete(Unit)
+        assertReturnPulledOnce(watched = 1, what = "order 3")
+    }
+
+    /** The failure case: the return's watched job fails (transient). The owed run joined it (sense 1) and is told not refreshed; D7 schedules its one retry, unchanged (M36c). */
+    @Test
+    fun aReturnToTheSameLoadPullsWatchedOnceWhicheverLegFinishesFirstWhenTheWatchedPullFails() {
+        enterCoordinated()
+        gate = CompletableDeferred()
+        failNext = true
+        departAndReturn()
+        eventually("the return's watched job is running") { fetches() == 1 }
+        eventually("the owed run's transition started") { WatchProgressSourceCoordinator.uiState.value.isRefreshing }
+        runBlocking { delay(200) } // the caller joins the gated job (sense 1); see order 1
+        checkNotNull(gate).complete(Unit)
+        eventually("the owed run ended") { owedRuns().isNotEmpty() && WatchStateOwner.pullJobsInFlightForTest() == 0 }
+        assertEquals(false, owedRunResult, "a failed watched pull was reported refreshed")
+        assertTrue(retryDelay != null, "a transient failure scheduled no retry (D7)")
+        assertEquals(1, fetches(), "the failure launched a pull beside its retry")
+        assertEquals(listOf(seq() to "ran"), owedRuns())
+    }
+
+    /** Case 5a: a demand's watched leg ran before the departure and it holds both mutexes; the owed run waits behind it and is served. */
+    @Test
+    fun aReturnToTheSameLoadPullsWatchedOnceBehindADemandWhoseWatchedLegRanFirst() {
+        enterCoordinated(signedIn = true)
+        val held = CompletableDeferred<Unit>()
+        progressAdapter.pullGate = held
+        val demand = demand()
+        runBlocking { awaitReceive(progressAdapter.pullStarted) } // the demand holds both mutexes
+        eventually("the demand's own watched pull ended") { fetches() == 1 && !owed() && WatchStateOwner.pullJobsInFlightForTest() == 0 }
+        departAndReturn()
+        eventually("the return's watched job ended, the owed run waits") { fetches() == 2 && !owed() && WatchStateOwner.pullJobsInFlightForTest() == 1 }
+        held.complete(Unit)
+        assertTrue(runBlocking { withTimeout(10_000) { demand.await() } }.watchedHistoryRefreshed, "the demand")
+        assertReturnPulledOnce(watched = 2, what = "5a: the demand's fetch and the return's")
+    }
+
+    /** Case 5b: a demand asks after the return's watched job ended (its own pull); the owed run waits behind it and adds none (M36: a third). */
+    @Test
+    fun aReturnToTheSameLoadPullsWatchedOnceWhenADemandAsksAfterTheReturnsPullEnded() {
+        enterCoordinated(signedIn = true)
+        owedRunHold = CompletableDeferred()
+        departAndReturn()
+        eventually("the return's watched job ended, the owed run is held") { fetches() == 1 && !owed() && WatchStateOwner.pullJobsInFlightForTest() == 1 }
+        val held = CompletableDeferred<Unit>()
+        progressAdapter.pullGate = held
+        val demand = demand()
+        runBlocking { awaitReceive(progressAdapter.pullStarted) }
+        eventually("the demand's own watched pull ended") { fetches() == 2 && !owed() }
+        checkNotNull(owedRunHold).complete(Unit) // the owed run now waits behind the demand
+        held.complete(Unit)
+        assertTrue(runBlocking { withTimeout(10_000) { demand.await() } }.watchedHistoryRefreshed, "the demand")
+        assertReturnPulledOnce(watched = 2, what = "5b: the driver's fetch and the demand's")
+    }
+
+    /** Case 5c: a demand is admitted in the return job's mark-to-end window: told not refreshed (sense 2), the end's re-request pulls; the owed run adds none. */
+    @Test
+    fun aReturnToTheSameLoadPullsWatchedOnceWhenADemandJoinsTheReturnsJobAfterItsApply() {
+        enterCoordinated(signedIn = true)
+        owedRunHold = CompletableDeferred()
+        val window = CompletableDeferred<Unit>()
+        afterMark = window
+        departAndReturn()
+        eventually("the return's watched job applied and holds before its end") { fetches() == 1 && !owed() }
+        val held = CompletableDeferred<Unit>()
+        progressAdapter.pullGate = held
+        val demand = demand()
+        runBlocking { awaitReceive(progressAdapter.pullStarted) }
+        eventually("the demand raised its debt and joined the running job") { owed() }
+        checkNotNull(owedRunHold).complete(Unit) // the owed run waits behind the demand
+        afterMark = null
+        window.complete(Unit)
+        eventually("the end's re-request applied") { fetches() == 2 && !owed() }
+        held.complete(Unit)
+        assertFalse(runBlocking { withTimeout(10_000) { demand.await() } }.watchedHistoryRefreshed, "a demand joined in the mark-to-end window is told not refreshed (sense 2)")
+        assertReturnPulledOnce(watched = 2, what = "5c: the driver's fetch and its re-request")
+    }
+
+    /** The control: the same order-3 position taken by a demand (no owed seq) launches its own watched pull. */
+    @Test
+    fun aDemandAfterTheReturnsWatchedPullLaunchesItsOwn() {
+        enterCoordinated()
+        owedRunHold = CompletableDeferred()
+        departAndReturn()
+        eventually("the return's watched job ended and the owed run is held") { fetches() == 1 && !owed() && WatchStateOwner.pullJobsInFlightForTest() == 1 }
+        assertTrue(runBlocking { withTimeout(10_000) { demand().await() } }.watchedHistoryRefreshed)
+        assertEquals(2, fetches(), "a demand after the return's pull did not launch its own")
+        checkNotNull(owedRunHold).complete(Unit)
+        assertReturnPulledOnce(watched = 2, what = "the control")
+    }
+
+    /** The control in order 2: a demand in the mark-to-end window joins, is told not refreshed, and the end re-requests (two launches). */
+    @Test
+    fun aDemandInTheReturnsMarkToEndWindowIsReRequested() {
+        enterCoordinated()
+        owedRunHold = CompletableDeferred()
+        val window = CompletableDeferred<Unit>()
+        afterMark = window
+        departAndReturn()
+        eventually("the return's watched job applied and holds before its end") { fetches() == 1 && !owed() }
+        val demand = demand()
+        eventually("the demand raised its debt") { owed() }
+        afterMark = null
+        window.complete(Unit)
+        assertFalse(runBlocking { withTimeout(10_000) { demand.await() } }.watchedHistoryRefreshed)
+        eventually("the end's re-request applied") { fetches() == 2 && !owed() }
+        checkNotNull(owedRunHold).complete(Unit)
+        assertReturnPulledOnce(watched = 2, what = "the order-2 control")
+    }
+
+    /**
+     * Case 6, variant 1 (M36d): a same-slot reinstall to q' between the owed run's view read and its context. The run
+     * of q is bound to q and ends Cancelled by the transition's earlier-load check; q' is pulled once, by its own job.
+     */
+    @Test
+    fun anOwedRunWhoseLoadMovesBeforeItsContextIsCancelled() {
+        enterCoordinated()
+        val q = seq()
+        var reinstalled = false
+        WatchProgressSourceCoordinator.beforeOwedContextForTest = {
+            if (!reinstalled) {
+                reinstalled = true
+                OwnerFixture.loadInApply(1)
+                WatchStateOwner.runOwedPullIfNeeded()
+            }
+        }
+        departAndReturn()
+        eventually("both owed runs ended") { owedRuns().size == 2 && WatchStateOwner.pullJobsInFlightForTest() == 0 && !owed() && !progressOwed() }
+        val moved = seq()
+        assertTrue(moved > q, "the reinstall did not move the load")
+        assertEquals(setOf(q to "cancelled", moved to "ran"), owedRuns().toSet(), "the moved run was not cancelled, or q' was not pulled by its own run")
+        assertEquals(1, runsOf(moved), "q' was not pulled exactly once")
+        assertEquals(true, owedRunResult, "q''s own run")
+    }
+
+    /** Case 6, variant 2: the reinstall is made while the owed run of q waits on the coordinator's mutex behind a demand. */
+    @Test
+    fun anOwedRunWhoseLoadMovesWhileItWaitsOnTheMutexIsCancelled() {
+        enterCoordinated(signedIn = true)
+        val q = seq()
+        val held = CompletableDeferred<Unit>()
+        progressAdapter.pullGate = held
+        val demand = demand()
+        runBlocking { awaitReceive(progressAdapter.pullStarted) }
+        eventually("the demand's own watched pull ended") { fetches() == 1 && !owed() && WatchStateOwner.pullJobsInFlightForTest() == 0 }
+        departAndReturn()
+        eventually("the return's watched job ended, the owed run of q waits") { fetches() == 2 && !owed() && WatchStateOwner.pullJobsInFlightForTest() == 1 }
+        OwnerFixture.loadInApply(1)
+        WatchStateOwner.runOwedPullIfNeeded()
+        held.complete(Unit)
+        runBlocking { withTimeout(10_000) { runCatching { demand.await() } } }
+        eventually("both owed runs ended") { owedRuns().size == 2 && WatchStateOwner.pullJobsInFlightForTest() == 0 && !owed() && !progressOwed() }
+        val moved = seq()
+        assertEquals(setOf(q to "cancelled", moved to "ran"), owedRuns().toSet())
+        assertEquals(3, fetches(), "watched fetches: the demand's, the return's (q) and q''s own")
+        assertEquals(1, runsOf(moved), "q' was not pulled exactly once")
     }
 }

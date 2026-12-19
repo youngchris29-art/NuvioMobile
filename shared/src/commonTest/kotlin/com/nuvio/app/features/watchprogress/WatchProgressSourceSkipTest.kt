@@ -26,7 +26,7 @@ class WatchProgressSourceSkipTest {
             refreshWatched = { _, _, _ -> error("the context-bound refresh is set") },
             refreshProgressFor = { _, sourceChanged, _ -> calls += Call("progress", sourceChanged); true },
             activateWatchedSourceFor = { watchedChanges },
-            refreshWatchedFor = { _, watchedSourceChanged, _ -> calls += Call("watched", watchedSourceChanged); true },
+            refreshWatchedFor = { _, watchedSourceChanged, _, _ -> calls += Call("watched", watchedSourceChanged); true },
         )
         val context = WatchProgressSourceContext(
             profileId = 1,
@@ -70,7 +70,7 @@ class WatchProgressSourceSkipTest {
             refreshWatched = { _, _, _ -> error("the context-bound refresh is set") },
             refreshProgressFor = { _, _, _ -> calls += "progress"; !fail.remove("progress") },
             activateWatchedSourceFor = { watchedChanges.also { watchedChanges = false } },
-            refreshWatchedFor = { _, _, _ -> calls += "watched"; !fail.remove("watched") },
+            refreshWatchedFor = { _, _, _, _ -> calls += "watched"; !fail.remove("watched") },
         )
     }
 

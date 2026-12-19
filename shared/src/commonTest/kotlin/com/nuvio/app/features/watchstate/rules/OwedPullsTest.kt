@@ -119,6 +119,34 @@ class OwedPullsTest {
         assertFalse(OwedPulls.callerResult(join.binding, PullJobEnd(ticket(9), OwedPullJobOutcome.Succeeded)))
     }
 
+    /** 4.24 P17 (M36b): an owed run's caller of a store that owes nothing is served: no debt, no launch, no join. */
+    @Test
+    fun anOwedRunCallerOfACoveredStoreIsServedAndRaisesNothing() {
+        val covered = StorePulls(mark = PullMark(q, g, 5))
+        val idle = OwedPulls.reduce(stateOf(w, covered, counter = 20), PullsEvent.RequestCaller(w, q, true, true, owedRun = true), view())
+        assertEquals(listOf<PullsOutput>(PullsOutput.Served), idle.outputs)
+        assertEquals(stateOf(w, covered, counter = 20), idle.state, "a served owed run changed the state")
+        // In the mark-to-end window too: the running job is not joined and no debt is raised.
+        val window = StorePulls(mark = PullMark(q, g, 9), job = PullJob(q, g, token = 4, snapshot = true))
+        val running = OwedPulls.reduce(stateOf(w, window), PullsEvent.RequestCaller(w, q, true, true, owedRun = true), view())
+        assertEquals(listOf<PullsOutput>(PullsOutput.Served), running.outputs)
+        assertEquals(stateOf(w, window), running.state)
+    }
+
+    /** 4.24 P17 (M36c): an owed run's caller of a store that owes is sense 1 unchanged: it joins the one job, or starts it. */
+    @Test
+    fun anOwedRunCallerOfAnOwedStoreJoinsOrStartsTheOneJob() {
+        val running = PullJob(q, g, token = 3, snapshot = true)
+        val owedWithJob = StorePulls(mark = PullMark(q, g, 2), debt = PullDebt(q, 12), job = running)
+        val joined = OwedPulls.reduce(stateOf(w, owedWithJob), PullsEvent.RequestCaller(w, q, true, false, owedRun = true), view())
+        assertEquals(listOf<PullsOutput>(PullsOutput.Join(3, CallerBinding(q, g, 12))), joined.outputs)
+        assertEquals(owedWithJob, joined.state.watched, "a sense-1 join changes nothing")
+        val owedIdle = StorePulls(mark = PullMark(q - 1, g, 2))
+        val started = OwedPulls.reduce(stateOf(w, owedIdle, counter = 20), PullsEvent.RequestCaller(w, q, true, false, owedRun = true), view())
+        assertEquals(listOf(PullsOutput.Launch(w, 21, q, g, true), PullsOutput.Join(21, CallerBinding(q, g, 0))), started.outputs, "sense 1 starts a snapshot")
+        assertNull(started.state.watched.debt, "an owed run raised a debt")
+    }
+
     // ------------------------------------------------------------------ named rows
 
     @Test

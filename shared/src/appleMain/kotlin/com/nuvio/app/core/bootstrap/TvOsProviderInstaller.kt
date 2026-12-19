@@ -273,10 +273,8 @@ private fun installIdentityBarrier() {
     WatchStateOwner.install(
         com.nuvio.app.features.watchstate.OwnedStores(WatchProgressRepository.ownedProgressStore, WatchedRepository.ownedWatchedStore),
         watchedPull = { seq, generation, snapshot -> WatchedRepository.refreshWatchedFor(seq, forceSnapshot = snapshot, generation = generation) },
-    ) { seq ->
-        val slot = WatchStateOwner.view.value.takeIf { it.seq == seq }?.ref?.slot ?: return@install
-        WatchProgressSourceCoordinator.refreshActiveSource(profileId = slot, force = true)
-    }
+        owedPull = WatchProgressSourceCoordinator::owedProgressPull,
+    )
     if (AppBuildConfig.IS_DEBUG_BUILD) {
         IdentityBarrier.debugHoldMs = { NSUserDefaults.standardUserDefaults.integerForKey("debug.identityHoldMs") }
         // W3b (8.5, 9.1.3): `-debug.cloudRefreshHoldMs <ms>`; Release and composeApp leave it null.

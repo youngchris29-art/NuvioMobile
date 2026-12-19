@@ -56,6 +56,7 @@ class OwedPullsModelTest {
 
         fun assertNotVacuous() {
             val missing = NAMES.filter { (values[it] ?: 0) == 0 }
+            println("[T25 counts] $values") // the counts go to the test's own output, read in reviews
             if (missing.isNotEmpty()) fail("[vacuous] never reached: $missing; counts $values")
         }
 
@@ -70,8 +71,16 @@ class OwedPullsModelTest {
                 "load reached the retry cap", "phase flap while a job ran", "waiter cancelled",
                 "progress pull marked then returned false", "request refused: no runner",
                 "NoTicket: launch generation left before the ticket",
-                "departure with a load", "departure with nothing loaded", "newer-demand re-request",
+                "departure with a load", "departure with nothing loaded",
+                // 3c-7: one floor per end kind; Cancelled is out of scope (only a runner of a left seq is cancelled
+                // here, and Install drops other-seq debts: CU, BUG-286).
+                "newer-demand re-request: Failed", "newer-demand re-request: Threw", "newer-demand re-request: NoTicket",
+                // 4.24 reopen window: a NoTicket end between the reopen and its driver, for each store.
+                "newer-demand re-request: NoTicket, Watched", "newer-demand re-request: NoTicket, Progress",
+                "owed-run caller served", "owed-run caller joined as sense 1",
                 "retry of an older load or source fired",
+                "driver after the reopen, in its own hold", "driver of an earlier reopen ran closed",
+                "out-of-job progress apply", "out-of-job progress failure",
             )
         }
     }
@@ -103,6 +112,9 @@ class OwedPullsModelTest {
         var loaded: Long? = null
         var nextSeq = 0L
         var open = false
+
+        /** 4.24: the reopen and the driver's `Request(Owed)` are two holds; a reopen may leave its driver to a later move. */
+        var driverPending = false
         val gen = longArrayOf(0, 0)
         val runnerOn = booleanArrayOf(true, true)
         val runners = mutableListOf<Runner>()
@@ -135,6 +147,7 @@ class OwedPullsModelTest {
                 checkAlways()
                 step++
             }
+            if (driverPending) runDriver()
             drain()
             if (open) close()
             apply(PullsEvent.Clear, OwnedStoreId.Watched)
@@ -160,14 +173,14 @@ class OwedPullsModelTest {
                 4 -> sourceChange()
                 5 -> if (!open) refusal() else runnerStep()
                 6 -> requestOwed(if (rnd.nextBoolean()) OwnedStoreId.Watched else OwnedStoreId.Progress)
-                7, 8 -> caller(loaded?.let { if (rnd.nextInt(5) == 0) it - 1 else it } ?: 0L, rnd.nextInt(6) != 0, rnd.nextBoolean())
+                7, 8 -> caller(loaded?.let { if (rnd.nextInt(5) == 0) it - 1 else it } ?: 0L, rnd.nextInt(6) != 0, rnd.nextBoolean(), owedRun = rnd.nextInt(3) == 0)
                 9, 10, 11, 12 -> runnerStep()
                 13 -> synthetic()
                 14 -> watchedOnlyToProgress()
                 15 -> toggleRunner()
                 16 -> fireTimer()
                 17 -> cancelWaiter()
-                else -> runnerStep()
+                else -> if (driverPending && rnd.nextBoolean()) runDriver() else runnerStep()
             }
         }
 
@@ -208,6 +221,13 @@ class OwedPullsModelTest {
 
         fun reopen() {
             open = true
+            // 4.24: the driver is its own move; runner steps (a NoTicket end among them) may land in Open before it.
+            if (rnd.nextInt(3) == 0) driverPending = true else driver()
+        }
+
+        fun runDriver() {
+            driverPending = false
+            c.hit(if (open) "driver after the reopen, in its own hold" else "driver of an earlier reopen ran closed")
             driver()
         }
 
@@ -242,7 +262,7 @@ class OwedPullsModelTest {
             }
         }
 
-        fun caller(seq: Long, sourceMatches: Boolean, snapshot: Boolean) {
+        fun caller(seq: Long, sourceMatches: Boolean, snapshot: Boolean, owedRun: Boolean = false) {
             val w = OwnedStoreId.Watched
             val v = view(w)
             val reason = when {
@@ -258,12 +278,21 @@ class OwedPullsModelTest {
             val debt = st.watched.debt?.seq == seq
             val running = runners.firstOrNull { it.store == w && it.end == null && it.seq == seq && it.generation == gen[w.ordinal] && it.token == st.watched.job?.token }
             val before = st
-            val step = apply(PullsEvent.RequestCaller(w, seq, sourceMatches, snapshot), w)
+            val step = apply(PullsEvent.RequestCaller(w, seq, sourceMatches, snapshot, owedRun), w)
             if (reason != null) {
                 c.hit(reason)
                 if (step.state != before || step.outputs.isNotEmpty()) fail("[P5] a refused caller ($reason) changed something")
                 return
             }
+            // P17 (4.24): an owed run's caller of a store that owes nothing is served and changes nothing; no other caller is served.
+            if (owedRun && !owes) {
+                c.hit("owed-run caller served")
+                if (step.outputs != listOf(PullsOutput.Served)) fail("[P17] an owed-run caller of a store that owes nothing got ${step.outputs}")
+                if (step.state != before) fail("[P17] an owed-run caller of a store that owes nothing changed the state")
+                return
+            }
+            if (PullsOutput.Served in step.outputs) fail("[P17] a caller was served (owedRun=$owedRun, owes=$owes)")
+            if (owedRun) c.hit("owed-run caller joined as sense 1")
             val join = step.outputs.filterIsInstance<PullsOutput.Join>().singleOrNull() ?: fail("[P5] an admitted caller got no join: ${step.outputs}")
             val launch = step.outputs.filterIsInstance<PullsOutput.Launch>().singleOrNull()
             if (owes) {
@@ -430,7 +459,12 @@ class OwedPullsModelTest {
             val ruleKind = end == PullEnd.Failed || end == PullEnd.Cancelled || end == PullEnd.Threw || (end == PullEnd.NoTicket && !rewake)
             if (matched && launched && ruleKind && !laterMark && debtBefore != null && debtBefore.seq == r.seq) {
                 if (!ruleFired.add(Triple(r.store, debtBefore.seq, debtBefore.at))) fail("[P10(b)] the newer-demand rule fired twice for ${r.store} debt $debtBefore")
-                c.hit("newer-demand re-request")
+                c.hit("newer-demand re-request: $end")
+                if (end == PullEnd.NoTicket) c.hit("newer-demand re-request: NoTicket, ${r.store}")
+            }
+            // 3c-7: P10(b) also sees a Failed end that re-requests with no debt of its seq (its retry is a timer, never a launch).
+            if (matched && launched && end == PullEnd.Failed && !rewake && (debtBefore == null || debtBefore.seq != r.seq)) {
+                fail("[P10(b)] a Failed end launched with no debt of its seq (debt $debtBefore)")
             }
             val i = r.store.ordinal
             val d = st[r.store].debt
@@ -455,9 +489,14 @@ class OwedPullsModelTest {
             val i = rnd.nextInt(synth.size)
             val (store, t) = synth[i]
             val job = st[store].job
-            if (job == null || job.seq != t.seq || (store == OwnedStoreId.Watched && job.generation != t.generation)) return
+            val inJob = job != null && job.seq == t.seq && (store == OwnedStoreId.Progress || job.generation == t.generation)
+            // 4.24: a progress demand (SyncManager, the coordinator's automatic transition) applies or fails with no
+            // owner job running, the reopen window included; a watched synthetic stays inside its key's job.
+            if (!inJob && store == OwnedStoreId.Watched) return
             synth.removeAt(i)
-            if (rnd.nextBoolean()) applied(store, t) else failure(store, t, CAUSES[rnd.nextInt(CAUSES.size)].takeIf { store == OwnedStoreId.Watched })
+            val apply = rnd.nextBoolean()
+            if (!inJob) c.hit(if (apply) "out-of-job progress apply" else "out-of-job progress failure")
+            if (apply) applied(store, t) else failure(store, t, CAUSES[rnd.nextInt(CAUSES.size)].takeIf { store == OwnedStoreId.Watched })
         }
 
         fun watchedOnlyToProgress() {
@@ -510,12 +549,14 @@ class OwedPullsModelTest {
             st = step.state
             val debt = st.progress.debt
             if (event !is PullsEvent.Departed && debt != null && debt != before.progress.debt) fail("[P11] $event set progress's debt $debt")
+            // P17 (4.24), on every application: an owed run's caller never raises a debt.
+            if (event is PullsEvent.RequestCaller && event.owedRun && st.watched.debt != before.watched.debt) fail("[P17] an owed-run caller raised a debt ${st.watched.debt}")
             if (trace.size == 24) trace.removeFirst()
             trace.addLast("$step:$event open=$open loaded=$loaded gen=${gen[store.ordinal]} -> ${step.outputs}")
             val owedRequest = event is PullsEvent.RequestOwed || event is PullsEvent.RetryFired || event is PullsEvent.JobEnded
             for (out in step.outputs) when (out) {
                 is PullsOutput.Launch -> launched(out, owedRequest)
-                is PullsOutput.Join -> Unit
+                is PullsOutput.Join, PullsOutput.Served -> Unit
                 is PullsOutput.Settle -> settle(out.token)
                 is PullsOutput.ScheduleRetry -> scheduled(out.seq, out.generation)
             }
@@ -592,6 +633,7 @@ class OwedPullsModelTest {
 
         /** P3 at quiescence: what the oracle says is owed has a timer coming or an unresolved failure, and then the next reopen launches. */
         fun quiescent() {
+            if (driverPending) return // the reopen's driver is still to come: P3 holds after it
             for (s in OwnedStoreId.entries) {
                 if (!runnerOn[s.ordinal] || !oracleOwes(s)) continue
                 val timer = s == OwnedStoreId.Watched && timers.any { it == loaded to gen[s.ordinal] }
