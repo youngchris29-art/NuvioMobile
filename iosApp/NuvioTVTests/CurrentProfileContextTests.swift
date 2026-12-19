@@ -238,6 +238,41 @@ final class CurrentProfileContextTests: XCTestCase {
                      "no ref: nil")
     }
 
+    /// O1b review round 2 (2b5-1, 2b-3): an action keeps the ref of the frame its label came from. A
+    /// `FrameAction` built from A's frame still names A after the pairing has moved on to B's (the press
+    /// after a switch passes A's ref, which Kotlin refuses once B is loaded:
+    /// WatchedActionsCaptureTest.aSwitchBeforeTheDispatchRefusesTheActionAndChangesNeitherProfile).
+    func testAFrameActionKeepsTheRefAndLabelOfTheFrameItWasBuiltFrom() throws {
+        var pairing = CurrentProfilePairing()
+        _ = pairing.receive(state: Self.state(active: Self.a, rows: [Self.a, Self.b]))
+        let aFrame = try XCTUnwrap(pairing.receive(view: Self.view(of: Self.a, seq: 1)))
+        let shown = aFrame.action(true)
+        XCTAssertEqual(shown.label, true)
+        XCTAssertEqual(shown.ref, aFrame.view.ref, "A's own frame: the action names A")
+        XCTAssertNotNil(shown.ref)
+        _ = pairing.receive(state: Self.state(active: Self.b, rows: [Self.a, Self.b]))
+        let bFrame = try XCTUnwrap(pairing.receive(view: Self.view(of: Self.b, seq: 2)))
+        XCTAssertNotEqual(bFrame.view.ref, aFrame.view.ref, "the pairing moved on to B")
+        XCTAssertEqual(shown.ref, aFrame.view.ref, "the action took B's ref when the frame changed")
+        XCTAssertEqual(shown.label, true)
+        XCTAssertEqual(bFrame.action(false).ref, bFrame.view.ref)
+    }
+
+    /// O1b review round 2 (2b5-1): `action(_:)` takes its ref from its own frame's `actionRef`, so a frame
+    /// whose view ran ahead of its header (B's rows under A's header) gives an action with no ref, and no
+    /// frame gives none either.
+    func testAFrameActionTakesItsRefFromItsOwnFrame() throws {
+        let aState = Self.state(active: Self.a, rows: [Self.a, Self.b])
+        let ahead = CurrentProfileFrame(state: aState, view: Self.view(of: Self.b, seq: 2))
+        XCTAssertNotNil(ahead.ref, "the view names B")
+        XCTAssertNil(ahead.action(true).ref, "B's ref under A's header went into an action")
+        let own = CurrentProfileFrame(state: aState, view: Self.view(of: Self.a, seq: 1))
+        XCTAssertEqual(own.action(Set(["1:1"])).ref, own.actionRef)
+        XCTAssertEqual(own.action(Set(["1:1"])).label, Set(["1:1"]))
+        let none: CurrentProfileFrame? = nil
+        XCTAssertNil(none.action(false).ref, "no frame: no ref")
+    }
+
     func testMatchingFrameReadsItsRowsThroughProgressForVideo() throws {
         var pairing = CurrentProfilePairing()
         _ = pairing.receive(state: Self.state(active: Self.a, rows: [Self.a]))
@@ -493,44 +528,122 @@ final class WatchedReadLintTests: XCTestCase {
         return String(out)
     }
 
-    /// The labels of the call's top-level arguments, the call's "(" at `open` (balanced (), [] and {}).
-    static func topLevelLabels(in chars: [Character], open: Int) -> [String] {
+    /// Code review round 2 (2b5-4): `source` (already stripped) with the whitespace and newlines around a
+    /// member access's "." removed, so `WatchedRepository.shared\n    .markWatched(` reads as one call.
+    /// Every rule below runs on this form.
+    static func normalisingMemberAccess(_ stripped: String) -> String {
+        let ns = stripped as NSString
+        return memberDot.stringByReplacingMatches(in: stripped, range: NSRange(location: 0, length: ns.length), withTemplate: ".")
+    }
+    /// A whitespace run is matched only from its first character (`(?<=\S)`): stripping blanks comments to
+    /// long runs of spaces, and a bare `\s*\.` retried at every position of a run made the lint quadratic
+    /// (1 s to 270 s).
+    private static let memberDot = try! NSRegularExpression(pattern: #"(?<=\S)\s+\.\s*(?=[A-Za-z_])|\.\s+(?=[A-Za-z_])"#)
+
+    /// The call's top-level arguments as (label, value), the call's "(" at `open` (balanced (), [] and {});
+    /// an unlabelled argument is left out.
+    static func topLevelArguments(in chars: [Character], open: Int) -> [(label: String, value: String)] {
         var depth = 0, i = open + 1, argStart = i
-        var labels: [String] = []
-        func label(_ from: Int, _ to: Int) {
+        var arguments: [(label: String, value: String)] = []
+        func argument(_ from: Int, _ to: Int) {
             let arg = String(chars[from..<to]).trimmingCharacters(in: .whitespacesAndNewlines)
             if let colon = arg.firstIndex(of: ":") {
                 let name = arg[..<colon].trimmingCharacters(in: .whitespaces)
-                if !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) { labels.append(name) }
+                let value = arg[arg.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) { arguments.append((name, value)) }
             }
         }
         while i < chars.count {
             switch chars[i] {
             case "(", "[", "{": depth += 1
             case ")", "]", "}":
-                if depth == 0 { label(argStart, i); return labels }
+                if depth == 0 { argument(argStart, i); return arguments }
                 depth -= 1
             case "," where depth == 0:
-                label(argStart, i); argStart = i + 1
+                argument(argStart, i); argStart = i + 1
             default: break
             }
             i += 1
         }
-        return labels
+        return arguments
     }
 
-    /// The action calls in `source` missing a top-level `ref:` (or, for [expectationCalls], `expectWatched:`).
-    static func actionOffenses(in source: String) -> [String] {
-        let stripped = strippingCommentsAndStrings(source)
-        let chars = Array(stripped)
-        let ns = stripped as NSString
+    /// The labels of the call's top-level arguments (`topLevelArguments`).
+    static func topLevelLabels(in chars: [Character], open: Int) -> [String] {
+        topLevelArguments(in: chars, open: open).map(\.label)
+    }
+
+    /// Code review round 2 (2b5-1): an action's `ref:` is a name or one member of one (`watched.ref`, a
+    /// `FrameAction`'s), never a chain read when the action runs (`ProfileFrameModel.shared.frame?.ref`).
+    private static let refValue = try! NSRegularExpression(pattern: #"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$"#)
+    /// Code review round 2 (2b-3, area 4): the state a pressed label showed is passed as a bare local name
+    /// taken with the label, never a member read or a call at the press (`model.isWatched`). The limit: a
+    /// bare name can still be a computed property in scope; this catches the shapes that read live state.
+    private static let labelStateArgument = try! NSRegularExpression(pattern: #"\b(labelIsWatched|expectWatched)\s*:\s*([^,)]*)"#)
+    private static let bareName = try! NSRegularExpression(pattern: #"^[A-Za-z_][A-Za-z0-9_]*$"#)
+
+    private static func matches(_ regex: NSRegularExpression, _ value: String) -> Bool {
+        regex.firstMatch(in: value, range: NSRange(location: 0, length: (value as NSString).length)) != nil
+    }
+
+    /// Code review round 2 (2b5-1): `.actionRef` outside `CurrentProfileContext.swift` (a ref read on its own,
+    /// apart from the label it should go with). Only `CurrentProfileFrame.action(_:)` reads it.
+    static func actionRefOffenses(in source: String) -> [String] {
+        normalisingMemberAccess(strippingCommentsAndStrings(source)).contains(".actionRef")
+            ? [".actionRef read outside CurrentProfileFrame.action(_:)"] : []
+    }
+
+    /// Code review round 2 (2b5-1, site 4): a row or screen model's recorded action context
+    /// (`continueWatchingMark`, `watchedAction`, `episodeAction`) is read only where a body builds: as
+    /// the whole right side of a `let` (`let watched = model.watchedAction`), or as the whole
+    /// `episodeAction:` argument of a view's init. A read anywhere else, inside a press closure above all,
+    /// pairs the press with whatever the model recorded since the body was built. Key paths
+    /// (`\.watchedAction`) and calls of a same-named function (`TitleHoldMenuPolicy.watchedAction(…)`)
+    /// are not reads. The limit: a `let` inside a closure passes too; the rule catches the read passed
+    /// straight into the action.
+    private static let recordedRead = try! NSRegularExpression(
+        pattern: #"(\\)?([A-Za-z_][A-Za-z0-9_]*)?\.(continueWatchingMark|watchedAction|episodeAction)\b(?!\s*\()"#)
+    private static let recordedBinding = try! NSRegularExpression(
+        pattern: #"(\blet\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*[A-Za-z_][A-Za-z0-9_]*\.(continueWatchingMark|watchedAction|episodeAction)[ \t]*(\n|;|$))|(\bepisodeAction\s*:\s*[A-Za-z_][A-Za-z0-9_]*\.episodeAction\s*[,)\n])"#)
+
+    static func recordedActionOffenses(in source: String) -> [String] {
+        let normalised = normalisingMemberAccess(strippingCommentsAndStrings(source))
+        let ns = normalised as NSString
+        let all = NSRange(location: 0, length: ns.length)
+        let allowed = recordedBinding.matches(in: normalised, range: all).map(\.range)
         var offenses: [String] = []
-        for match in refCalls.matches(in: stripped, range: NSRange(location: 0, length: ns.length)) {
+        for match in recordedRead.matches(in: normalised, range: all) {
+            if match.range(at: 1).location != NSNotFound { continue } // a key path
+            let read = match.range
+            if allowed.contains(where: { NSLocationInRange(read.location, $0) }) { continue }
+            offenses.append("\(ns.substring(with: read)) read outside a body binding")
+        }
+        return offenses
+    }
+
+    /// The action calls in `source` missing a top-level `ref:` (or, for [expectationCalls], `expectWatched:`)
+    /// or passing a `ref:` that is not a name or one member of one; and any `labelIsWatched:` or
+    /// `expectWatched:` argument that is not a bare name.
+    static func actionOffenses(in source: String) -> [String] {
+        let normalised = normalisingMemberAccess(strippingCommentsAndStrings(source))
+        let chars = Array(normalised)
+        let ns = normalised as NSString
+        var offenses: [String] = []
+        for match in refCalls.matches(in: normalised, range: NSRange(location: 0, length: ns.length)) {
             let name = ns.substring(with: match.range(at: 1))
             let open = String(ns.substring(to: match.range.location + match.range.length - 1)).count
-            let labels = topLevelLabels(in: chars, open: open)
+            let arguments = topLevelArguments(in: chars, open: open)
+            let labels = arguments.map(\.label)
             if !labels.contains("ref") { offenses.append("\(name)(…) without ref:") }
             if expectationCalls.contains(name), !labels.contains("expectWatched") { offenses.append("\(name)(…) without expectWatched:") }
+            for argument in arguments where argument.label == "ref" && !matches(refValue, argument.value) {
+                offenses.append("\(name)(…) ref: \(argument.value) is not a name or one member of one")
+            }
+        }
+        for match in labelStateArgument.matches(in: normalised, range: NSRange(location: 0, length: ns.length)) {
+            let label = ns.substring(with: match.range(at: 1))
+            let value = ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !matches(bareName, value) { offenses.append("\(label): \(value) is not a bare name") }
         }
         return offenses
     }
@@ -547,8 +660,8 @@ final class WatchedReadLintTests: XCTestCase {
                        "a ref: in a comment or a string counted")
         XCTAssertEqual(Self.actionOffenses(in: "WatchingActions.shared.toggleEpisodeWatched (meta: m, episode: e, isCurrentlyWatched: w)"),
                        ["WatchingActions.shared.toggleEpisodeWatched(…) without ref:"], "whitespace before ( hid the call")
-        XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.markWatched(item: x, ref: frame.actionRef)"), [], "a valid call failed")
-        XCTAssertEqual(Self.actionOffenses(in: "WatchingActions.shared.toggleEpisodesWatched(\n    meta: m,\n    episodes: list.map { $0 },\n    ref: frame?.actionRef\n)"),
+        XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.markWatched(item: x, ref: watched.ref)"), [], "a valid call failed")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchingActions.shared.toggleEpisodesWatched(\n    meta: m,\n    episodes: list.map { $0 },\n    ref: episodeAction.ref\n)"),
                        [], "a multi-line call with a top-level ref: failed")
         XCTAssertEqual(Self.actionOffenses(in: "// WatchedRepository.shared.markWatched(item: x)\nlet s = \"WatchingActions.shared.toggleEpisodeWatched(meta: m)\""),
                        [], "a call in a comment or a string counted as a call")
@@ -557,6 +670,55 @@ final class WatchedReadLintTests: XCTestCase {
         XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.toggleWatched(item: x, ref: r)"),
                        ["WatchedRepository.shared.toggleWatched(…) without expectWatched:"], "E1: a toggle without its label's state passed")
         XCTAssertEqual(Self.actionOffenses(in: "WatchingActions.shared.togglePosterWatchedAsync(preview: p, ref: r, expectWatched: w)"), [], "E1: a valid toggle failed")
+    }
+
+    /// Code review round 2 (2b5-4, area 4): a call whose member access is split across lines is still
+    /// the call, so every rule sees it.
+    func testTheActionMatcherReadsACallSplitAcrossLines() {
+        XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared\n    .toggleWatched(item: x, ref: r)"),
+                       ["WatchedRepository.shared.toggleWatched(…) without expectWatched:"], "a multi-line toggle without expectWatched: passed")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository\n    .shared\n    .toggleWatched(item: x, ref: r, expectWatched: w)"),
+                       [], "a valid multi-line toggle failed")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchingActions . shared\n.markProgressEntryWatched(entry: e, nowEpochMs: n)"),
+                       ["WatchingActions.shared.markProgressEntryWatched(…) without ref:"], "spaces around the dots hid the call")
+    }
+
+    /// Code review round 2 (2b-3, area 4): a pressed label's state is a bare local name, never a member read at the press.
+    func testTheLabelStateIsABareName() {
+        XCTAssertEqual(Self.actionOffenses(in: "model.toggleWatched(labelIsWatched: model.isWatched)"),
+                       ["labelIsWatched: model.isWatched is not a bare name"], "the old Detail read at the press passed")
+        XCTAssertEqual(Self.actionOffenses(in: "model.toggleWatched(labelIsWatched: shownWatched)"), [], "a bare name failed")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchingActions.shared.togglePosterWatchedAsync(preview: p, ref: r, expectWatched: Self.liveWatched(p))"),
+                       ["expectWatched: Self.liveWatched(p is not a bare name"], "a live read as the label's state passed")
+    }
+
+    /// Code review round 2 (2b5-1): the ref an action passes is the one taken with its label. `.actionRef`
+    /// is read only by `CurrentProfileFrame.action(_:)`, and a ref is a name or one member of one.
+    func testTheRefIsTakenWithTheLabel() {
+        XCTAssertEqual(Self.actionRefOffenses(in: "WatchedRepository.shared.markWatched(item: x, ref: ProfileFrameModel.shared.frame?.actionRef)"),
+                       [".actionRef read outside CurrentProfileFrame.action(_:)"], "a ref read at the press passed")
+        XCTAssertEqual(Self.actionRefOffenses(in: "let r = frame\n    .actionRef"), [".actionRef read outside CurrentProfileFrame.action(_:)"],
+                       "a split member access hid the read")
+        XCTAssertEqual(Self.actionRefOffenses(in: "// the frame's actionRef\nlet s = \".actionRef\""), [], "a comment or a string counted")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.markWatched(item: x, ref: ProfileFrameModel.shared.frame?.ref)"),
+                       ["WatchedRepository.shared.markWatched(…) ref: ProfileFrameModel.shared.frame?.ref is not a name or one member of one"],
+                       "a ref chain read at the press passed")
+    }
+
+    /// Code review round 2 (2b5-1, site 4): a recorded action context is bound where the body builds,
+    /// never read inside the press.
+    func testARecordedActionContextIsReadOnlyWhereTheBodyBuilds() {
+        XCTAssertEqual(Self.recordedActionOffenses(in: "onMarkWatched: { [model] in ContinueWatchingMark.perform($0, model.continueWatchingMark) },"),
+                       ["model.continueWatchingMark read outside a body binding"], "site 4's press-time read passed")
+        XCTAssertEqual(Self.recordedActionOffenses(in: "Button { model.toggleWatched(model\n    .watchedAction) } label: { x }"),
+                       ["model.watchedAction read outside a body binding"], "a read inside the press passed")
+        XCTAssertEqual(Self.recordedActionOffenses(in: "let built = record.continueWatchingMark\nreturn { perform($0, built) }"), [], "a body binding failed")
+        XCTAssertEqual(Self.recordedActionOffenses(in: "let watched = model.watchedAction\nButton { model.toggleWatched(watched) }"), [], "Detail's binding failed")
+        XCTAssertEqual(Self.recordedActionOffenses(in: "EpisodesSection(\n    episodeAction: model.episodeAction,\n    other: 1)"), [], "the init argument failed")
+        XCTAssertEqual(Self.recordedActionOffenses(in: "assign(\\.watchedAction, v)\nswitch TitleHoldMenuPolicy.watchedAction(isWatched: w) {}"),
+                       [], "a key path or a same-named call counted as a read")
+        XCTAssertEqual(Self.recordedActionOffenses(in: "let w = model.watchedAction.label"),
+                       ["model.watchedAction read outside a body binding"], "a member of the context taken apart from it passed")
     }
 
     func testNoScreenReadsOrWritesWatchedOutsideTheFrame() throws {
@@ -579,6 +741,8 @@ final class WatchedReadLintTests: XCTestCase {
                 if count != 1 { offenders.append("\(name): \(pattern) allowlisted once, found \(count)") }
             }
             offenders += Self.actionOffenses(in: source).map { "\(name): \($0)" }
+            offenders += Self.actionRefOffenses(in: source).map { "\(name): \($0)" }
+            offenders += Self.recordedActionOffenses(in: source).map { "\(name): \($0)" }
         }
         XCTAssertGreaterThan(scanned, 50, "the lint found the sources")
         XCTAssertEqual(offenders, [], "watched read or action outside the profile frame")

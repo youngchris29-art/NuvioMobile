@@ -10,8 +10,14 @@ import SharedCore
 /// providers' watchlists merged and de-duplicated, most recently added first. With no Trakt or
 /// Simkl account both lists are empty and the rows are not drawn. No setting, no stored state.
 @MainActor
-final class LibraryProviderRowsModel: ObservableObject {
+final class LibraryProviderRowsModel: ObservableObject, ContinueWatchingMarkRecord {
     @Published private(set) var resumeWatching: [WatchProgressEntry] = []
+    /// O1b review round 2 (2b5-1): the mark context of the frame `resumeWatching` was last decided
+    /// against (`publishResume`), read once per body build by `ContinueWatchingMark.press(from:)`. Not
+    /// published: the view re-emits on every playback save; a moved ref republishes the row instead.
+    private(set) var continueWatchingMark: FrameAction<WatchView?> = .noFrame(nil)
+    /// The mark's ref when `resumeWatching` last published.
+    private var publishedMarkRef: ProfileRef?
     /// The Watchlist row in the shape `CatalogRowView` takes; nil while the merged list is empty.
     @Published private(set) var watchlistSection: HomeCatalogSection?
     /// Parent ids of series with Episode Shuffle on (the Continue Watching cards' badge, as Home).
@@ -82,7 +88,11 @@ final class LibraryProviderRowsModel: ObservableObject {
         let rows = lastRows?.resumeWatching ?? []
         let shown = frame?.shows(builtFor: lastRows?.resumeRef) ?? false
         let next = shown ? rows : []
-        if next != resumeWatching { resumeWatching = next }
+        continueWatchingMark = ContinueWatchingMark.context(of: frame)
+        if ContinueWatchingMark.mustPublish(entriesChanged: next != resumeWatching, mark: continueWatchingMark, publishedRef: publishedMarkRef) {
+            resumeWatching = next
+            publishedMarkRef = continueWatchingMark.ref
+        }
         refreshShuffleParentIds()
     }
 
@@ -130,7 +140,7 @@ struct LibraryProviderRowsView: View {
                 onGoToDetails: onGoToDetails,
                 onPlayManually: { onResume(ResumeTarget(entry: $0, forceManual: true)) },
                 onStartOver: { onResume(ResumeTarget(entry: $0, startFromBeginning: true)) },
-                onMarkWatched: { [cardActions] in cardActions.markWatched($0) },
+                onMarkWatched: ContinueWatchingMark.press(from: model) { [cardActions] in cardActions.markWatched($0, $1) },
                 shuffleParentIds: model.shuffleParentIds,
                 posterPattern: model.posterPattern,
                 title: "Resume Watching"

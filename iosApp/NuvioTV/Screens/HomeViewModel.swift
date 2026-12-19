@@ -162,7 +162,7 @@ enum AddonBootstrapRoute: Equatable {
 }
 
 @MainActor
-final class HomeViewModel: ObservableObject, SessionOwned {
+final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkRecord {
     @Published private(set) var heroItems: [MetaPreview] = []
     @Published private(set) var sections: [HomeCatalogSection] = []
     @Published private(set) var rows: [HomeRow] = [] {
@@ -190,6 +190,13 @@ final class HomeViewModel: ObservableObject, SessionOwned {
         return index
     }
     @Published private(set) var continueWatching: [WatchProgressEntry] = []
+    /// O1b review round 2 (2b5-1): the mark context of the frame the row's in-progress entries were
+    /// built from, recorded in that same call (`refreshContinueWatching(from:)`) and read once per body
+    /// build by `ContinueWatchingMark.press(from:)` (Classic and Stage Strip). Not published: the view
+    /// re-emits on every playback save; a moved ref republishes the row instead.
+    private(set) var continueWatchingMark: FrameAction<WatchView?> = .noFrame(nil)
+    /// The mark's ref when `continueWatching` last published.
+    private var publishedMarkRef: ProfileRef?
     /// Parent ids of Continue Watching series whose show has Episode Shuffle on (drives the card's
     /// shuffle badge). Recomputed with the row and whenever the shuffle profile changes.
     @Published private(set) var shuffleParentIds: Set<String> = []
@@ -1137,6 +1144,7 @@ final class HomeViewModel: ObservableObject, SessionOwned {
         inProgressContinueWatching = frame.continueWatchingRow(
             limit: ContinueWatchingRowKt.ContinueWatchingRowScanLimit
         )
+        continueWatchingMark = ContinueWatchingMark.context(of: frame)
         publishContinueWatching()
         scheduleNextUpRefresh()
     }
@@ -1156,7 +1164,10 @@ final class HomeViewModel: ObservableObject, SessionOwned {
             inProgress: inProgressContinueWatching,
             nextUp: HeldNextUp.entries(nextUpHeld, for: frameIdentity)
         )
-        if next != continueWatching { continueWatching = next }
+        if ContinueWatchingMark.mustPublish(entriesChanged: next != continueWatching, mark: continueWatchingMark, publishedRef: publishedMarkRef) {
+            continueWatching = next
+            publishedMarkRef = continueWatchingMark.ref
+        }
         refreshShuffleParentIds()
     }
 

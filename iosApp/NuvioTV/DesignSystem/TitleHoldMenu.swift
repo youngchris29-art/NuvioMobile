@@ -346,7 +346,10 @@ private struct TitleHoldMenuItems: View {
         // Not read on the Library grid, which shows no library toggle: `isSaved` runs the library's
         // `ensureLoaded`, which kicks a provider refresh on every hold.
         let isSaved = includesLibraryAction ? Self.liveSaved(preview) : false
-        let isWatched = Self.liveWatched(preview, isSeries: isSeries)
+        // O1b review round 2 (2b5-1): the watched label and the ref its action writes for come from one
+        // frame, read once here; the press never reads a later frame's ref.
+        let frame = ProfileFrameModel.shared.frame
+        let watched = frame.action(Self.liveWatched(preview, isSeries: isSeries, in: frame))
         // BUG-125 probe: tvOS evaluates this body when it is about to PRESENT the menu, so this line
         // proves the hold was recognised as a long press; its absence on a hold means the press
         // never became one (Orivio's split). Log-only, keys nothing but the title id.
@@ -363,11 +366,11 @@ private struct TitleHoldMenuItems: View {
         }
 
         Button {
-            performWatchedAction(labelIsWatched: isWatched, isSeries: isSeries)
+            performWatchedAction(watched, isSeries: isSeries)
             didAct()
         } label: {
-            Label(TitleHoldMenuPolicy.watchedLabel(isWatched: isWatched, isSeries: isSeries),
-                  systemImage: TitleHoldMenuPolicy.watchedIcon(isWatched: isWatched))
+            Label(TitleHoldMenuPolicy.watchedLabel(isWatched: watched.label, isSeries: isSeries),
+                  systemImage: TitleHoldMenuPolicy.watchedIcon(isWatched: watched.label))
         }
     }
 
@@ -377,11 +380,11 @@ private struct TitleHoldMenuItems: View {
         LibraryRepository.shared.isSaved(id: preview.id, type: preview.type)
     }
 
-    private static func liveWatched(_ preview: MetaPreview, isSeries: Bool) -> Bool {
+    private static func liveWatched(_ preview: MetaPreview, isSeries: Bool, in frame: CurrentProfileFrame?) -> Bool {
         TitleHoldMenuPolicy.effectiveWatched(
-            titleMarked: ProfileFrameModel.shared.frame?.isWatched(id: preview.id, type: preview.type, season: nil, episode: nil) ?? false,
+            titleMarked: frame?.isWatched(id: preview.id, type: preview.type, season: nil, episode: nil) ?? false,
             fullyWatchedSeries: isSeries
-                ? ProfileFrameModel.shared.frame?.isFullyWatchedSeries(id: preview.id, type: preview.type) ?? false
+                ? frame?.isFullyWatchedSeries(id: preview.id, type: preview.type) ?? false
                 : false,
             isSeries: isSeries
         )
@@ -405,26 +408,27 @@ private struct TitleHoldMenuItems: View {
     }
 
     /// "Mark as Watched" / "Mark as Unwatched".
-    private func performWatchedAction(labelIsWatched: Bool, isSeries: Bool) {
+    private func performWatchedAction(_ watched: FrameAction<Bool>, isSeries: Bool) {
+        let labelIsWatched = watched.label
         if isSeries {
             // Mark-all / unmark-all across the released episodes. The shared side only has the
             // toggle (it fetches the series' meta first, so it is fire-and-forget), and it decides
             // mark vs unmark from the live state when it starts: guard it like the library toggle.
-            let liveIsWatched = Self.liveWatched(preview, isSeries: true)
+            let liveIsWatched = Self.liveWatched(preview, isSeries: true, in: ProfileFrameModel.shared.frame)
             guard TitleHoldMenuPolicy.labelStillMatchesLiveState(labelState: labelIsWatched, liveState: liveIsWatched) else {
                 print("[HoldMenu] watched action skipped for \(preview.type):\(preview.id): label offered \(TitleHoldMenuPolicy.watchedAction(isWatched: labelIsWatched)), watched is now \(liveIsWatched)")
                 return
             }
             // E1: the label's state goes with it; the shared side drops the toggle if the state changed before it acts.
-            WatchingActions.shared.togglePosterWatchedAsync(preview: preview, ref: ProfileFrameModel.shared.frame?.actionRef, expectWatched: labelIsWatched)
+            WatchingActions.shared.togglePosterWatchedAsync(preview: preview, ref: watched.ref, expectWatched: labelIsWatched)
             return
         }
         // Movies have explicit entry points, so no live read is needed. The repo stamps
         // `markedAtEpochMs` itself, so 0 (same as Detail's toggleWatched).
         let item = preview.toWatchedItem(markedAtEpochMs: 0)
         switch TitleHoldMenuPolicy.watchedAction(isWatched: labelIsWatched) {
-        case .mark: WatchedRepository.shared.markWatched(item: item, ref: ProfileFrameModel.shared.frame?.actionRef)
-        case .unmark: WatchedRepository.shared.unmarkWatched(item: item, ref: ProfileFrameModel.shared.frame?.actionRef)
+        case .mark: WatchedRepository.shared.markWatched(item: item, ref: watched.ref)
+        case .unmark: WatchedRepository.shared.unmarkWatched(item: item, ref: watched.ref)
         }
     }
 }

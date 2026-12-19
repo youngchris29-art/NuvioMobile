@@ -288,7 +288,7 @@ struct StageStripHome: View {
             onGoToDetails: { actions.push(TitleRoute(preview: HomeRowPreviews.entry($0))) },
             onPlayManually: { actions.resume(ResumeTarget(entry: $0, forceManual: true)) },
             onStartOver: { actions.resume(ResumeTarget(entry: $0, startFromBeginning: true)) },
-            onMarkWatched: { ContinueWatchingMark.perform($0) },
+            onMarkWatched: ContinueWatchingMark.press(from: model) { ContinueWatchingMark.perform($0, $1) },
             shuffleParentIds: model.shuffleParentIds,
             posterPattern: model.continueWatchingPosterPattern,
             onItemFocusChange: { entry in

@@ -79,6 +79,36 @@ struct CurrentProfileFrame {
     /// O1b D5: the ref an action passes, nil unless the view's rows are this frame's own profile's (no
     /// ref, or one the list ran ahead of). Passed as is: a nil is refused and logged in Kotlin, in one place.
     var actionRef: ProfileRef? { shows(builtFor: view.ref) ? view.ref : nil }
+
+    /// O1b review round 2 (2b5-1, 2b-3): [label] paired with this frame's `actionRef`, so the state a
+    /// button shows and the profile its action writes for come from this one frame, never from a
+    /// later one read when the button is pressed.
+    func action<Label: Equatable>(_ label: Label) -> FrameAction<Label> { FrameAction(label: label, ref: actionRef) }
+}
+
+/// O1b review round 2 (2b5-1, 2b-3): what an action button showed and the ref its action passes, taken
+/// together from ONE frame when the label was built. Built only by `CurrentProfileFrame.action(_:)` (or
+/// with no ref, by `noFrame(_:)`), so a ref read later, from a frame that replaced the label's, cannot be
+/// paired with the label. Kotlin refuses an action whose ref is no longer the loaded profile's
+/// (WatchedActionsCaptureTest), so a press after a switch changes neither profile.
+struct FrameAction<Label: Equatable>: Equatable {
+    let label: Label
+    let ref: ProfileRef?
+
+    fileprivate init(label: Label, ref: ProfileRef?) {
+        self.label = label
+        self.ref = ref
+    }
+
+    /// No frame yet: the label stands alone and the action passes no ref, which Kotlin refuses and logs.
+    static func noFrame(_ label: Label) -> FrameAction<Label> { FrameAction(label: label, ref: nil) }
+}
+
+extension Optional where Wrapped == CurrentProfileFrame {
+    /// `action(_:)` of the frame, or `noFrame(_:)` before the first frame.
+    func action<Label: Equatable>(_ label: Label) -> FrameAction<Label> {
+        map { $0.action(label) } ?? .noFrame(label)
+    }
 }
 
 /// The pairing decision as a pure value: remembers the last state and view it was given and yields a

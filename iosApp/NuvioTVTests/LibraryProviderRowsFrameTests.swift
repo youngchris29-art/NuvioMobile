@@ -20,9 +20,11 @@ final class LibraryProviderRowsFrameTests: XCTestCase {
 
     private static let a = profile(slot: 1, id: "A")
     private static let b = profile(slot: 2, id: "B")
+    /// O1b 2b5-1: the row that replaces A in slot 1 (a same-slot row replacement).
+    private static let a2 = profile(slot: 1, id: "A2")
 
-    private static func state(active: NuvioProfile) -> ProfileState {
-        ProfileState(profiles: [a, b], activeProfile: active, isLoaded: true, hasEverSelectedProfile: true,
+    private static func state(active: NuvioProfile, profiles: [NuvioProfile] = [a, b]) -> ProfileState {
+        ProfileState(profiles: profiles, activeProfile: active, isLoaded: true, hasEverSelectedProfile: true,
                      rememberLastProfileEnabled: false, listToken: token, activeRowRevision: 0)
     }
 
@@ -60,8 +62,8 @@ final class LibraryProviderRowsFrameTests: XCTestCase {
     private func model() -> LibraryProviderRowsModel { LibraryProviderRowsModel(frameSource: frames) }
 
     /// Feeds the frame model a state and a view for `profile` and returns the paired frame.
-    private func frame(_ profile: NuvioProfile, seq: Int64) throws -> CurrentProfileFrame {
-        frames.receive(state: Self.state(active: profile))
+    private func frame(_ profile: NuvioProfile, seq: Int64, profiles: [NuvioProfile] = [a, b]) throws -> CurrentProfileFrame {
+        frames.receive(state: Self.state(active: profile, profiles: profiles))
         let progress = WatchProgressUiState(source: .nuvioSync, entries: [], hiddenContentIds: [], hasLoadedRemoteProgress: true)
         frames.receive(view: WatchView(ref: Self.ref(of: profile), seq: seq, progress: progress, baseMode: false))
         return try XCTUnwrap(frames.frame)
@@ -73,6 +75,38 @@ final class LibraryProviderRowsFrameTests: XCTestCase {
     }
 
     private func ids(_ m: LibraryProviderRowsModel) -> [String] { m.resumeWatching.map { $0.parentMetaId } }
+
+    /// O1b review round 2 (2b5-1, site 4): a Continue Watching card's Mark Watched passes the ref of the
+    /// frame the card was rendered from. The card's press is built under A; the same-slot row
+    /// replacement moves the model's record to A2 (loaded, so Kotlin would accept its ref); the press
+    /// then passes A's ref (refused by Kotlin as no longer loaded), never A2's. Kotlin's side of the
+    /// refusal: WatchedActionsCaptureTest.
+    func testAMarkPressedAfterTheRecordMovedPassesTheRenderedFramesRef() throws {
+        let m = model()
+        m.applyForTest(rows(for: Self.a, ids: ["x"]))
+        m.publishResume(try frame(Self.a, seq: 1))
+        XCTAssertEqual(ids(m), ["x"])
+        var passed: [FrameAction<WatchView?>] = []
+        let press = ContinueWatchingMark.press(from: m) { passed.append($1) } // the card's body build under A
+        m.applyForTest(rows(for: Self.a2, ids: ["x"]))
+        m.publishResume(try frame(Self.a2, seq: 2, profiles: [Self.a2, Self.b]))
+        XCTAssertEqual(m.continueWatchingMark.ref, Self.ref(of: Self.a2), "the record did not move to A2")
+        press(Self.entry("x"))
+        XCTAssertEqual(passed.count, 1)
+        XCTAssertNotEqual(passed.first?.ref, Self.ref(of: Self.a2), "the press passed the newer frame's ref")
+        XCTAssertEqual(passed.first?.ref, Self.ref(of: Self.a))
+    }
+
+    /// 2b5-1, site 4: a row republishes when its entries change or its record's ref moved, so a body
+    /// built after a record reads the entries and the mark of one frame.
+    func testARowRepublishesWhenTheMarksRefMoves() throws {
+        let aMark = ContinueWatchingMark.context(of: try frame(Self.a, seq: 1))
+        let a2Mark = ContinueWatchingMark.context(of: try frame(Self.a2, seq: 2, profiles: [Self.a2, Self.b]))
+        XCTAssertFalse(ContinueWatchingMark.mustPublish(entriesChanged: false, mark: aMark, publishedRef: aMark.ref))
+        XCTAssertTrue(ContinueWatchingMark.mustPublish(entriesChanged: true, mark: aMark, publishedRef: aMark.ref))
+        XCTAssertTrue(ContinueWatchingMark.mustPublish(entriesChanged: false, mark: a2Mark, publishedRef: aMark.ref),
+                      "equal entries under a moved ref kept the cards rendered from A")
+    }
 
     /// Case 1.
     func testRowsTaggedForTheShownProfileAppear() throws {

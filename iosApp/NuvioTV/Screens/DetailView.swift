@@ -2280,7 +2280,7 @@ struct DetailView: View {
                         meta: meta,
                         episodeRatings: model.episodeRatings,
                         episodeRatingsVisibility: model.episodeRatingsVisibility,
-                        watchedEpisodeKeys: model.watchedEpisodeKeys,
+                        episodeAction: model.episodeAction,
                         onPostPlayTitle: { postPlayRoute = TitleRoute(preview: $0) },
                         appleStyle: detailLayoutChoice == .appleStyle,
                         // Follow-up 1A: Menu in the Apple-style episodes section → hero Play; the
@@ -2898,19 +2898,21 @@ struct DetailView: View {
                 #endif
             }
 
+            // O1b review round 2 (2b-3): the label and the press take the same value, read once per build.
+            let watched = model.watchedAction
             compactActionButtonStyle(
                 Button {
-                    model.toggleWatched(labelIsWatched: model.isWatched)
+                    model.toggleWatched(watched)
                 } label: {
                     actionButtonPadding(
                         actionLabel(
-                            model.isWatched ? "Watched" : "Mark Watched",
-                            systemImage: model.isWatched ? DetailActionSymbol.watchedOn : DetailActionSymbol.watchedOff
+                            watched.label ? "Watched" : "Mark Watched",
+                            systemImage: watched.label ? DetailActionSymbol.watchedOn : DetailActionSymbol.watchedOff
                         )
                         .font(Theme.Font.meta)
                         // W3-17 (BUG-205): the active colour lives on the glyph, not on a button
                         // tint, so focus leaving the button restores at the same speed as its neighbours.
-                        .detailActiveGlyph(active: model.isWatched),
+                        .detailActiveGlyph(active: watched.label),
                         horizontal: Theme.Spacing.md
                     )
                 }

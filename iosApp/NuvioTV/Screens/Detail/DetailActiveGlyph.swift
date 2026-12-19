@@ -41,9 +41,9 @@ import SwiftUI
 ///
 /// Use on the LABEL of the button (inside its label closure), never on the `Button`:
 ///
-///     Button { model.toggleWatched(labelIsWatched: model.isWatched) } label: {
+///     Button { model.toggleWatched(watched) } label: {
 ///         actionButtonPadding(
-///             actionLabel(...).font(Theme.Font.meta).detailActiveGlyph(active: model.isWatched),
+///             actionLabel(...).font(Theme.Font.meta).detailActiveGlyph(active: watched.label),
 ///             horizontal: Theme.Spacing.md)
 ///     }
 ///

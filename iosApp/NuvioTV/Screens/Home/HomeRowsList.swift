@@ -51,27 +51,59 @@ final class HomeRowActions {
         ContinueWatchingNextUp.shared.removeFromContinueWatching(entry: entry)
     }
 
-    /// Continue Watching › Mark Episode Watched / Mark as Watched.
-    func markWatched(_ entry: WatchProgressEntry) {
-        ContinueWatchingMark.perform(entry)
+    /// Continue Watching › Mark Episode Watched / Mark as Watched, with the [mark] recorded beside the
+    /// row's entries (`ContinueWatchingMark.context(of:)`).
+    func markWatched(_ entry: WatchProgressEntry, _ mark: FrameAction<WatchView?>) {
+        ContinueWatchingMark.perform(entry, mark)
     }
+}
+
+/// A row model that records the mark context of the frame its Continue Watching entries were built from.
+@MainActor protocol ContinueWatchingMarkRecord: AnyObject {
+    var continueWatchingMark: FrameAction<WatchView?> { get }
 }
 
 /// The one Continue Watching "mark watched" implementation, shared by the Classic row
 /// (`HomeRowActions`), the Stage Strip row and the Library resume row.
 enum ContinueWatchingMark {
-    @MainActor static func perform(_ entry: WatchProgressEntry) {
+    /// O1b review round 2 (2b5-1): what a mark from a row built from [frame] needs, from that one frame:
+    /// the displayed profile's view (nil when the frame does not show its own rows) and its action ref.
+    /// Each row model records it in the call that builds the row's entries, and a press reads that record.
+    static func context(of frame: CurrentProfileFrame?) -> FrameAction<WatchView?> {
+        frame.action(frame.flatMap { $0.view.shows(displayed: $0.displayed) ? $0.view : nil })
+    }
+
+    /// O1b review round 2 (2b5-1, site 4): a card's Mark Watched for a row body built now. The mark is
+    /// read here, once, when the body builds, and the closure keeps that value: a press after the
+    /// record moved to another frame passes the ref of the frame the card was rendered from (Kotlin
+    /// refuses it once that profile is no longer loaded), never the newer one. The record is per row
+    /// model, so a closure that reads it when the press happens would pair this card's entry with
+    /// another profile's ref.
+    @MainActor static func press(
+        from record: ContinueWatchingMarkRecord,
+        _ perform: @escaping @MainActor (WatchProgressEntry, FrameAction<WatchView?>) -> Void
+    ) -> (WatchProgressEntry) -> Void {
+        let built = record.continueWatchingMark
+        return { perform($0, built) }
+    }
+
+    /// Whether a row model must publish its entries again: they changed, or the recorded mark's ref
+    /// moved since the entries last published. A moved ref re-renders the cards, so every body built
+    /// after a record reads the entries and the mark of one frame.
+    static func mustPublish(entriesChanged: Bool, mark: FrameAction<WatchView?>, publishedRef: ProfileRef?) -> Bool {
+        entriesChanged || mark.ref != publishedRef
+    }
+
+    @MainActor static func perform(_ entry: WatchProgressEntry, _ mark: FrameAction<WatchView?>) {
         // FEAT-85 P2-4: under Trakt the mark seeds Up Next at once; the show's progress is refetched 5 s later.
         // Round 3 #1: the mark is bound to the displayed profile's view, or dropped.
-        let frame = ProfileFrameModel.shared.frame
-        let view = frame.flatMap { $0.view.shows(displayed: $0.displayed) ? $0.view : nil }
-        ContinueWatchingNextUp.shared.noteMarkedWatched(entry: entry, view: view)
+        ContinueWatchingNextUp.shared.noteMarkedWatched(entry: entry, view: mark.label)
         // Shared: marks watched (stamped now), clears the progress row unless the card is Up Next,
         // and reconciles series watched state for an episode, as a finished playback does.
         WatchingActions.shared.markProgressEntryWatched(
             entry: entry,
             nowEpochMs: Int64(Date().timeIntervalSince1970 * 1000),
-            ref: frame?.actionRef
+            ref: mark.ref
         )
     }
 }
@@ -145,7 +177,7 @@ struct HomeRowsList: View {
                 onGoToDetails: { [actions] in actions.goToDetails($0) },
                 onPlayManually: { [actions] in actions.resume(ResumeTarget(entry: $0, forceManual: true)) },
                 onStartOver: { [actions] in actions.resume(ResumeTarget(entry: $0, startFromBeginning: true)) },
-                onMarkWatched: { [actions] in actions.markWatched($0) },
+                onMarkWatched: ContinueWatchingMark.press(from: model) { [actions] in actions.markWatched($0, $1) },
                 shuffleParentIds: model.shuffleParentIds,
                 posterPattern: model.continueWatchingPosterPattern,
                 // UX-7 (see HomeView.reportRowFocus for the gating rationale).

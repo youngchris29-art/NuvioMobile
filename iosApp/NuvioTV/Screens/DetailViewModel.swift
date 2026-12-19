@@ -25,7 +25,10 @@ final class DetailViewModel: ObservableObject {
     @Published private(set) var meta: MetaDetails?
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var errorMessage: String?
-    @Published private(set) var isWatched: Bool = false
+    /// O1b review round 2 (2b-3): the title's watched state and the ref its toggle writes for, from one
+    /// frame (`refreshFlags`), so the button's press passes the ref of the frame its label showed.
+    @Published private(set) var watchedAction: FrameAction<Bool> = .noFrame(false)
+    var isWatched: Bool { watchedAction.label }
     @Published private(set) var isSaved: Bool = false
     /// Resolved, directly-playable trailer video URL for the hero (nil until/unless one resolves).
     @Published private(set) var trailerVideoURL: String?
@@ -44,8 +47,10 @@ final class DetailViewModel: ObservableObject {
     /// Settings applies the next time Detail is on screen without a relaunch.
     @Published private(set) var episodeRatingsVisibility: EpisodeRatingsVisibility = .showAll
     /// Episodes to badge as watched, keyed "season:episode" — explicit Watched marks OR
-    /// effectively-completed watch progress (mirrors mobile's player episode rows).
-    @Published private(set) var watchedEpisodeKeys: Set<String> = []
+    /// effectively-completed watch progress (mirrors mobile's player episode rows). O1b review round 2
+    /// (2b5-1): with the ref the episode and season hold menus write for, from the same frame.
+    @Published private(set) var episodeAction: FrameAction<Set<String>> = .noFrame([])
+    var watchedEpisodeKeys: Set<String> { episodeAction.label }
     /// Series-level primary play action (Resume SxEy / Play SxEy, honoring behaviorHints
     /// defaultVideoId) from the shared resolver; nil for movies or while meta loads.
     @Published private(set) var seriesAction: SeriesPrimaryAction?
@@ -567,9 +572,11 @@ final class DetailViewModel: ObservableObject {
     /// Toggle the title-level watched marker. Uses the shared `MetaPreview.toWatchedItem` builder
     /// (a Kotlin extension → Swift instance method; matches mobile's Detail screen). The repo stamps
     /// `markedAtEpochMs` itself, so we pass 0. E1: `labelIsWatched` is the state the pressed button
-    /// showed; the shared side drops the toggle if the state changed before it acts.
-    func toggleWatched(labelIsWatched: Bool) {
-        WatchedRepository.shared.toggleWatched(item: preview.toWatchedItem(markedAtEpochMs: 0), ref: ProfileFrameModel.shared.frame?.actionRef, expectWatched: labelIsWatched)
+    /// showed; the shared side drops the toggle if the state changed before it acts. O1b review round 2
+    /// (2b-3): the ref is the one taken with that label, never a re-read at the press.
+    func toggleWatched(_ watched: FrameAction<Bool>) {
+        let labelIsWatched = watched.label
+        WatchedRepository.shared.toggleWatched(item: preview.toWatchedItem(markedAtEpochMs: 0), ref: watched.ref, expectWatched: labelIsWatched)
     }
 
     /// Toggle library membership. Prefers the enriched `meta`, falling back to the preview card;
@@ -597,13 +604,15 @@ final class DetailViewModel: ObservableObject {
     /// 1,000+ on a long series) for emissions that cannot change it: library, add-ons,
     /// continue-watching prefs, shuffle settings. Only the detail, watched and progress flows can.
     private func refreshFlags(episodes: Bool = true) {
-        assign(\.isWatched, ProfileFrameModel.shared.frame?.isWatched(id: id, type: type, season: nil, episode: nil) ?? false)
+        // O1b review round 2 (2b-3, 2b5-1): one frame for the watched labels and their refs.
+        let frame = ProfileFrameModel.shared.frame
+        assign(\.watchedAction, frame.action(frame?.isWatched(id: id, type: type, season: nil, episode: nil) ?? false))
         // Issue #17: also match the IMDb/TMDB id, so a title Trakt saved under its `tt` id still
         // reads "In Library" on a page opened by an add-on id (and the reverse).
         let libraryIds = LibraryModelsKt.libraryItemForDetail(meta: meta, preview: preview, savedAtEpochMs: 0)
         assign(\.isSaved, LibraryRepository.shared.isSavedMatchingIds(
             id: id, type: type, imdbId: libraryIds.imdbId, tmdbId: libraryIds.tmdbId))
-        if episodes { assign(\.watchedEpisodeKeys, computeWatchedEpisodeKeys()) }
+        if episodes { assign(\.episodeAction, frame.action(computeWatchedEpisodeKeys(in: frame))) }
         refreshShuffle()
         assign(\.seriesAction, computeSeriesAction())
         assign(\.isPlayEnabled, computeIsPlayEnabled())
@@ -854,7 +863,7 @@ final class DetailViewModel: ObservableObject {
     /// explicitly marked watched or whose watch progress is effectively complete. Pure in-memory
     /// lookups against the shared repositories. An episode with only one number counts too (review
     /// r1 P3-8): the shared toggle marks it with the other number nil, which is what is read here.
-    private func computeWatchedEpisodeKeys() -> Set<String> {
+    private func computeWatchedEpisodeKeys(in frame: CurrentProfileFrame?) -> Set<String> {
         guard let meta, EpisodesSection.isSeriesLike(meta) else { return [] }
         var keys: Set<String> = []
         for episode in meta.videos {
@@ -862,7 +871,7 @@ final class DetailViewModel: ObservableObject {
             guard let key = TitleHoldMenuPolicy.episodeKey(season: s, episode: e) else { continue }
             let season = s.map { KotlinInt(int: Int32($0)) }
             let number = e.map { KotlinInt(int: Int32($0)) }
-            let marked = ProfileFrameModel.shared.frame?.isWatched(id: id, type: type, season: season, episode: number) ?? false
+            let marked = frame?.isWatched(id: id, type: type, season: season, episode: number) ?? false
             // The shared `buildPlaybackVideoId` rule: "id:s:e" with both numbers, else the video's
             // own id (else the title's).
             let videoId: String
@@ -871,7 +880,7 @@ final class DetailViewModel: ObservableObject {
             } else {
                 videoId = episode.id.isEmpty ? id : episode.id
             }
-            let completed = CurrentProfileContext.progressForVideo(
+            let completed = frame?.progressForVideo(
                 videoId: videoId,
                 parentMetaId: id,
                 seasonNumber: season,
