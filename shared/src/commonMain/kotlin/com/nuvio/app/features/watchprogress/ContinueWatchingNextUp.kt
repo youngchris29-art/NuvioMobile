@@ -1019,9 +1019,12 @@ object ContinueWatchingNextUp {
         )
     }
 
-    /** See [NextUpEngine.noteMarkedWatched]. [view]: the frame the mark was made from (round 3 #1). */
-    fun noteMarkedWatched(entry: WatchProgressEntry, view: WatchView?) {
-        if (IdentityGate.barrierMode && view?.ref == null) {
+    /**
+     * See [NextUpEngine.noteMarkedWatched]. [call]: the ref and load seq of the frame the mark was made
+     * from (round 3 #1; O1b round 3, 3b1-2: only what the seed reads, so Swift's recorded mark holds exactly it).
+     */
+    fun noteMarkedWatched(entry: WatchProgressEntry, call: NextUpBinding?) {
+        if (IdentityGate.barrierMode && call == null) {
             Logger.withTag("WatchState").i { "[WatchState] Up Next mark dropped: no displayed profile's view" }
             return
         }
@@ -1036,7 +1039,7 @@ object ContinueWatchingNextUp {
                 WatchProgressRepository.activeSourceState.value == source &&
                     ProfileRepository.activeProfileId == profileId
             },
-            call = view?.ref?.let { NextUpBinding(it, view.seq) },
+            call = call,
         )
     }
 

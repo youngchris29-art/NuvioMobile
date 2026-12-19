@@ -14,10 +14,10 @@ final class LibraryProviderRowsModel: ObservableObject, ContinueWatchingMarkReco
     @Published private(set) var resumeWatching: [WatchProgressEntry] = []
     /// O1b review round 2 (2b5-1): the mark context of the frame `resumeWatching` was last decided
     /// against (`publishResume`), read once per body build by `ContinueWatchingMark.press(from:)`. Not
-    /// published: the view re-emits on every playback save; a moved ref republishes the row instead.
-    private(set) var continueWatchingMark: FrameAction<WatchView?> = .noFrame(nil)
-    /// The mark's ref when `resumeWatching` last published.
-    private var publishedMarkRef: ProfileRef?
+    /// published: the view re-emits on every playback save; a changed mark republishes the row instead.
+    private(set) var continueWatchingMark: FrameAction<NextUpBinding?> = .noFrame(nil)
+    /// The mark `resumeWatching` last published with (round 3, 3b1-2).
+    private var publishedMark: FrameAction<NextUpBinding?>?
     /// The Watchlist row in the shape `CatalogRowView` takes; nil while the merged list is empty.
     @Published private(set) var watchlistSection: HomeCatalogSection?
     /// Parent ids of series with Episode Shuffle on (the Continue Watching cards' badge, as Home).
@@ -89,9 +89,9 @@ final class LibraryProviderRowsModel: ObservableObject, ContinueWatchingMarkReco
         let shown = frame?.shows(builtFor: lastRows?.resumeRef) ?? false
         let next = shown ? rows : []
         continueWatchingMark = ContinueWatchingMark.context(of: frame)
-        if ContinueWatchingMark.mustPublish(entriesChanged: next != resumeWatching, mark: continueWatchingMark, publishedRef: publishedMarkRef) {
+        if ContinueWatchingMark.mustPublish(entriesChanged: next != resumeWatching, mark: continueWatchingMark, published: publishedMark) {
             resumeWatching = next
-            publishedMarkRef = continueWatchingMark.ref
+            publishedMark = continueWatchingMark
         }
         refreshShuffleParentIds()
     }
