@@ -103,8 +103,8 @@ enum ContinueWatchingMark {
         _ = WatchingActions.shared.markProgressEntryWatched(entry: entry, nowEpochMs: Int64(Date().timeIntervalSince1970 * 1000), ref: mark.ref)
     }
 
-    /// O1b W8 (P22): Continue Watching › Remove for the frame the card was rendered from (Kotlin refuses it once that
-    /// load is gone). The record is the row's action context, so Remove reads it through [press] as Mark Watched does.
+    /// O1b W8 (P22): Continue Watching › Remove for the profile of the frame the card was rendered from (Kotlin binds it
+    /// to the load that profile has at the press). The record is the row's action context, so Remove reads it through [press] as Mark Watched does.
     @MainActor static func remove(_ entry: WatchProgressEntry, _ mark: FrameAction<Never?>) {
         ContinueWatchingNextUp.shared.removeFromContinueWatching(entry: entry, ref: mark.ref)
     }

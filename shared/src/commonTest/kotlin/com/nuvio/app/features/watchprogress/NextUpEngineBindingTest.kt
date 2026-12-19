@@ -317,4 +317,34 @@ class NextUpEngineBindingTest {
         assertEquals(listOf(nextUpDismissKey("tt1", 1, 4)), dismissed, "a Remove on load 2 did not dismiss after load 2's resolve")
         advanceTimeBy(ContinueWatchingNextUpTraktRefetchDelayMs + 1)
     }
+
+    /**
+     * R-keys (4.26, Codex R2): resolves of one ref run one after another and are all admitted, so load 1's late call can
+     * reach the write block after load 2's. Its cards return as before, but it never replaces load 2's key map or seq;
+     * a newer load's resolve does (the control).
+     */
+    @Test
+    fun anOlderResolveAfterANewerOneDoesNotReplaceTheKeyMap() = runTest {
+        val fakes = Fakes().apply { metaById["tt1"] = series("tt1"); metaById["tt2"] = series("tt2") }
+        val engine = engine(fakes, this)
+        val load2 = listOf(progress("tt1", 4, completed = true))
+        val load1 = listOf(progress("tt2", 2, completed = true))
+        val card2 = engine.resolve({ traktInputs(load2) }, 20, a(2)).single()
+        assertEquals("tt1:1:5", card2.videoId)
+        assertEquals(listOf("tt2:1:3"), engine.resolve({ traktInputs(load1) }, 20, a(1)).map { it.videoId }, "load 1's late resolve returned its cards")
+        val dismissed = mutableListOf<String>()
+        val remove = { card: WatchProgressEntry, seq: Long ->
+            engine.removeFromContinueWatching(card, { traktInputs(load2) }, { dismissed += it }, { error("an Up Next card's Remove cleared progress") }, seq)
+        }
+        remove(card2, 2)
+        assertEquals(listOf(nextUpDismissKey("tt1", 1, 4)), dismissed, "load 1's late resolve replaced load 2's key map")
+        // The control: load 3's resolve replaces the map; load 2's card is then refused and load 3's dismisses.
+        val card3 = engine.resolve({ traktInputs(load1) }, 20, a(3)).single()
+        dismissed.clear()
+        remove(card2, 2)
+        assertTrue(dismissed.isEmpty(), "a Remove on load 2 used keys after load 3's resolve")
+        remove(card3, 3)
+        assertEquals(listOf(nextUpDismissKey("tt2", 1, 2)), dismissed, "a newer load's resolve did not replace the key map")
+        advanceTimeBy(ContinueWatchingNextUpTraktRefetchDelayMs + 1)
+    }
 }

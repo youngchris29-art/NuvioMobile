@@ -680,8 +680,10 @@ internal class NextUpEngine(
             if (generation != startGeneration) return emptyList()
             resolvedByKey = outcomes.filter { it.conclusive }
                 .associate { it.key to CachedOutcome(it.entry, it.recheckAtEpochMs) }
-            dismissKeysSeq = callSeq
-            dismissKeysByVideoId = resolved.associate { (entry, seed) ->
+            // R-keys (4.26): an older load's late resolve never writes the key map or its seq (a newer load's Remove keeps its keys).
+            val keysNewer = callSeq == null || dismissKeysSeq.let { it == null || callSeq >= it }
+            if (keysNewer) dismissKeysSeq = callSeq
+            if (keysNewer) dismissKeysByVideoId = resolved.associate { (entry, seed) ->
                 entry.videoId to nextUpDismissKey(seed.contentId, seed.seasonNumber, seed.episodeNumber)
             }
             // Probe line for the console stream / rig: one per change in what Up Next shows.
