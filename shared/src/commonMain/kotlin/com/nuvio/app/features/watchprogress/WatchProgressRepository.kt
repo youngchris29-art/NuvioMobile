@@ -24,6 +24,8 @@ import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.SectionResult
 import com.nuvio.app.features.watchstate.SlotRead
 import com.nuvio.app.features.watchstate.StagedLoad
+import com.nuvio.app.features.watchstate.TicketApply
+import com.nuvio.app.features.watchstate.rules.ProgressPullExit
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.rules.FileFound
 import com.nuvio.app.features.watchstate.rules.FileStamp
@@ -666,7 +668,11 @@ object WatchProgressRepository {
         override fun clearLocked() = clearOwnedMemoryLocked()
     }
 
-    private class BarrierPull(val ticket: LoadTicket, val slot: Int)
+    /** A pull's ticket and, for its exit (L2, 4.23), each data apply's outcome and whether a marking apply was reached. */
+    private class BarrierPull(val ticket: LoadTicket, val slot: Int) {
+        val applies = mutableListOf<TicketApply<*>>()
+        var markRan = false
+    }
     private val barrierPullsLock = SynchronizedObject()
     private val barrierPulls = mutableMapOf<Long, BarrierPull>()
     private var barrierPullCounter = 0L
@@ -1000,8 +1006,10 @@ object WatchProgressRepository {
         }
         return try {
             provider.refresh(force = force, sourceChanged = sourceChanged)
+            // L2 (4.23, 2b-1): the result is read before the marking apply, so a failed fetch is never marked.
+            val fetchOk = provider.snapshot().let { it.hasLoadedRemoteProgress && it.errorMessage == null }
             if (IdentityGate.barrierMode) {
-                applyPull(profileId, operationGeneration, "providerRefresh", marks = true) {
+                applyPull(profileId, operationGeneration, "providerRefresh", marks = fetchOk) {
                     if (activeSource.providerId == provider.providerId) publish()
                 }
             } else if (
@@ -1010,8 +1018,7 @@ object WatchProgressRepository {
             ) {
                 publish()
             }
-            val state = provider.snapshot()
-            state.hasLoadedRemoteProgress && state.errorMessage == null
+            fetchOk
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
@@ -2391,9 +2398,12 @@ object WatchProgressRepository {
     ): T? {
         if (!IdentityGate.barrierMode) return if (isActiveOperation(profileId, operationGeneration)) block() else null
         val pull = synchronized(barrierPullsLock) { barrierPulls[operationGeneration] } ?: return null
-        return WatchStateOwner.pullApply(pull.ticket, cursor, storedCursor = { deltaCursorEventId }, site) {
+        val applied = WatchStateOwner.applyTicket(pull.ticket, cursor, storedCursor = { deltaCursorEventId }, site) {
             block().also { if (marks) WatchStateOwner.markPulledLocked(pull.ticket) }
         }
+        // L2 (4.23): the data applies (each marking apply and each delta page) are recorded for the exit.
+        if (marks || cursor != null) synchronized(barrierPullsLock) { pull.applies += applied; pull.markRan = pull.markRan || marks }
+        return (applied as? TicketApply.Applied<T>)?.value
     }
 
     /** As [applyPull] in barrier mode; base mode runs [block] unconditionally (today's unchecked step). */
@@ -2446,7 +2456,7 @@ object WatchProgressRepository {
             log.d { "Skipping watch progress refresh for inactive profile $profileId" }
             return false
         }
-        // 4.22 K (C1): a pull that took its ticket and returned false or threw (not a cancellation) is the owner's `Failed`.
+        // 4.22 K (C1), L2 (4.23): a pull whose exit is `Failed`, or that threw (not a cancellation), records the owner's `Failed`.
         var failed = true
         try {
             val result = activeProgressProvider()?.let { provider ->
@@ -2462,8 +2472,11 @@ object WatchProgressRepository {
                 operationGeneration = operationGeneration,
                 force = force,
             )
-            failed = !result
-            return result
+            // The record is absent only when the load moved (its install clears every record): a stale load, not refreshed, no failure.
+            val exit = synchronized(barrierPullsLock) { barrierPulls[operationGeneration]?.let { ProgressPullExit.decide(result, it.applies, it.markRan) } }
+                ?: ProgressPullExit.NotApplied
+            failed = exit == ProgressPullExit.Failed
+            return exit == ProgressPullExit.Applied
         } catch (c: CancellationException) {
             failed = false
             throw c

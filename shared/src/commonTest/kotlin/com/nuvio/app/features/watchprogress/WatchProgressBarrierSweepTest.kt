@@ -773,8 +773,9 @@ class WatchProgressBarrierSweepTest {
         assertTrue(watcher.noWriteFinished(), "no persist came from the dropped pull")
     }
 
+    /** O1b L2 (4.23, 2b-1): a fetch with no credentials never loads, so it is published but not marked, and its failure is recorded. */
     @Test
-    fun `a provider refresh applies under the pull ticket when the provider is available`() = runTest {
+    fun `a provider refresh with no credentials is published under the pull ticket but not marked`() = runTest {
         WatchProgressRepository.providerAuthenticatedForTest = { true }
         // The real Trakt provider with no authorised headers: refresh publishes its empty state, no network.
         TraktProgressRepository.headersProvider = { null }
@@ -787,9 +788,10 @@ class WatchProgressBarrierSweepTest {
         )
 
         assertEquals(WatchProgressSource.TRAKT, WatchStateOwner.view.value.progress.source)
-        assertFalse(WatchStateOwner.isPullOwed(), "providerRefresh's apply ran markPulledLocked")
         assertViewIsFixtureRef()
-        assertNotNull(refreshed)
+        assertFalse(refreshed, "a fetch that never loaded is not a refresh")
+        assertTrue(WatchStateOwner.isPullOwed(), "the unhealthy fetch is not marked")
+        assertFalse(WatchStateOwner.pullCovered(OwnedStoreId.Progress), "the failure is recorded: not covered while Open")
     }
 
     @Test
@@ -870,16 +872,22 @@ class WatchProgressBarrierSweepTest {
         force = true,
     )
 
+    /**
+     * O1b L2 (4.23, 2b-1), with real rows: a history request fails, the rows still land through the publish, nothing is
+     * marked. The healthy case with the real Trakt provider has no test: its watched snapshot uses the platform HTTP engine,
+     * which has no test seam (the healthy marking path is ProgressPullExitIntegrationTest (1) and (8), MDBList).
+     */
     @Test
-    fun `a tracker refresh that returns rows lands them in the view under the load and marks the pull`() = runTest {
+    fun `a tracker refresh whose history fetch fails publishes its rows but is not marked`() = runTest {
         installTraktFakes()
 
-        refreshTrakt()
+        val refreshed = refreshTrakt()
 
         val view = awaitView { v -> v.progress.entries.any { it.videoId == "tt1234567" } }
         assertEquals(ref, view.ref)
-        assertEquals(WatchProgressSource.TRAKT, view.progress.source)
-        assertFalse(WatchStateOwner.isPullOwed(), "providerRefresh's apply marked the pull")
+        assertFalse(refreshed)
+        assertTrue(WatchStateOwner.isPullOwed(), "the unhealthy fetch is not marked")
+        assertFalse(WatchStateOwner.pullCovered(OwnedStoreId.Progress), "the failure is recorded: not covered while Open")
     }
 
     @Test

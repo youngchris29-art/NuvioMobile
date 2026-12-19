@@ -155,7 +155,8 @@ class ProviderCachedFirstTest {
         assertEquals(emptySet(), parentIds(), "the apply bound to load 1's ticket was refused: none of profile 1's rows reach profile 2's view")
 
         wrapper.refreshGate.complete(Unit)
-        awaitReal { refresh.await() }
+        // O1b L2 (4.23), WPR integration test (7): the dropped apply is not a refresh, and not a failure.
+        assertEquals(false, awaitReal { refresh.await() }, "a refresh whose apply was dropped reports false")
         assertEquals(emptySet(), parentIds(), "the providerRefresh apply is refused too")
     }
 }
