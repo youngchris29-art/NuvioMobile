@@ -3,25 +3,30 @@ package com.nuvio.app.features.watchstate
 import com.nuvio.app.core.identity.CommitKind
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.resetIdentityForTest
+import com.nuvio.app.core.sync.ProfilePullFreshness
+import com.nuvio.app.core.sync.ProfileSyncOperations
+import com.nuvio.app.core.sync.ProfileSyncStep
+import com.nuvio.app.core.sync.SyncManager
+import com.nuvio.app.core.sync.runOrderedProfileSync
+import com.nuvio.app.features.tracking.WatchProgressSource
+import com.nuvio.app.features.watched.WatchedRepository
+import com.nuvio.app.features.watchprogress.WatchProgressSourceTransitionResult
+import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 
 /**
- * O1b D1 (rev 4.3, "SyncManager"): SyncManager's coverage check after both of its profile pulls
- * (`SyncManager.kt` ~473 and ~485),
- * `(progressRefreshed || pullCovered(Progress)) && (watchedRefreshed || pullCovered(Watched))`,
- * for all four flag combinations, in base mode and in each barrier-mode owner state.
+ * O1b G1: SyncManager's coverage check after both of its profile pulls,
+ * `SyncManager.watchSourceRefreshComplete` (`refreshActiveWatchSource` and `pullWatchActivity` both
+ * call it): `(progressRefreshed || pullCovered(Progress)) && (watchedRefreshed || pullCovered(Watched))`,
+ * for all four flag combinations, in base mode and in each barrier-mode owner state. The function is
+ * SyncManager's own, so an operand changed there fails this table (mutation `M11`).
  *
- * O1b W4 (D4) changes the watched rows deliberately: `pullCovered(Watched)` is now real, the progress
- * rule for the watched store (the phase is not `Open`, nothing is loaded, or the load still owes the
- * watched pull, its observer debt included). Where the watched store is covered, a missed watched
- * refresh passes, which the tip never allowed; where it is not, the check still equals the tip's
- * `succeeded || progressPullCovered(...)`.
- *
- * The check is inline in SyncManager's private operations, so [smCheck] restates its expression;
- * [tipCheck] restates the tip's (`e2b67b6fae`, WSO:385-395) over the same owner state.
+ * 4.22 (C1, finding 7): a recorded failure of the loaded seq is never covered, in any phase, until a
+ * pull issued after it applies; the C1 rows run the step through `runOrderedProfileSync`, so the sync
+ * fails and is not recorded fresh.
  */
 class SyncManagerPullCoveredTest {
     private val h = OwnerHarness()
@@ -32,25 +37,37 @@ class SyncManagerPullCoveredTest {
     /** The four flag rows: (progressRefreshed, watchedRefreshed). */
     private val rows = listOf(true to true, true to false, false to true, false to false)
 
-    private fun smCheck(progressRefreshed: Boolean, watchedRefreshed: Boolean): Boolean =
-        (progressRefreshed || WatchStateOwner.pullCovered(OwnedStoreId.Progress)) &&
-            (watchedRefreshed || WatchStateOwner.pullCovered(OwnedStoreId.Watched))
-
-    /** The tip: `succeeded || progressPullCovered(p, w)`, where the tip's cover needed `w && !p` and the progress cover. */
-    private fun tipCheck(progressRefreshed: Boolean, watchedRefreshed: Boolean, progressCovered: Boolean): Boolean {
-        val succeeded = progressRefreshed && watchedRefreshed
-        val tipCovered = IdentityGate.barrierMode && watchedRefreshed && !progressRefreshed && progressCovered
-        return succeeded || tipCovered
-    }
+    private fun result(progressRefreshed: Boolean, watchedRefreshed: Boolean) =
+        WatchProgressSourceTransitionResult(WatchProgressSource.NUVIO_SYNC, WatchProgressSource.NUVIO_SYNC, progressRefreshed, watchedRefreshed)
 
     private fun assertTable(state: String, progressCovered: Boolean, watchedCovered: Boolean, expected: List<Boolean>) {
         assertEquals(progressCovered, WatchStateOwner.pullCovered(OwnedStoreId.Progress), "[$state] pullCovered(Progress)")
         assertEquals(watchedCovered, WatchStateOwner.pullCovered(OwnedStoreId.Watched), "[$state] pullCovered(Watched)")
         rows.forEachIndexed { i, (p, w) ->
-            val now = smCheck(p, w)
-            if (!watchedCovered) assertEquals(tipCheck(p, w, progressCovered), now, "[$state] progress=$p watched=$w: equals the tip")
-            assertEquals(expected[i], now, "[$state] progress=$p watched=$w")
+            assertEquals(expected[i], SyncManager.watchSourceRefreshComplete(result(p, w)), "[$state] progress=$p watched=$w")
         }
+    }
+
+    /** SyncManager's step as `refreshActiveWatchSource` runs it, through the ordered sync, for a refresh that missed [missed]. */
+    private fun syncWithAMissedRefresh(missed: OwnedStoreId) = runBlocking {
+        val refresh = result(progressRefreshed = missed != OwnedStoreId.Progress, watchedRefreshed = missed != OwnedStoreId.Watched)
+        val none: suspend (Int) -> Unit = {}
+        runOrderedProfileSync(
+            profileId = 1,
+            pluginsEnabled = false,
+            operations = ProfileSyncOperations(
+                pullAddons = none, pullPlugins = none, pullProfileSettings = none, syncProviderCredentials = none, pullLibrary = none,
+                refreshActiveWatchSource = { check(SyncManager.watchSourceRefreshComplete(refresh)) { "Active watch source refresh was incomplete" } },
+                pullCollections = none, pullHomeCatalogSettings = none,
+            ),
+        )
+    }
+
+    /** C1: [store]'s first pull of the load failed; its missed refresh fails SyncManager's step, and the sync is not recorded fresh. */
+    private fun assertAFailedFirstPullFailsTheStep(store: OwnedStoreId) {
+        val sync = syncWithAMissedRefresh(store)
+        assertEquals(setOf(ProfileSyncStep.ActiveWatchSource), sync.failedSteps, "[$store failed] the watch-source step")
+        assertEquals(ProfilePullFreshness(), ProfilePullFreshness().recordIfSuccessful(1, 1_000L, sync), "[$store failed] the sync was recorded fresh")
     }
 
     /** Both stores pulled for the load (each apply section marks its own store). */
@@ -112,5 +129,48 @@ class SyncManagerPullCoveredTest {
     fun barrierModeWithNothingLoadedAMissedProgressRefreshIsCovered() {
         h.start()
         assertTable("unloaded", progressCovered = true, watchedCovered = true, expected = listOf(true, true, true, true))
+    }
+
+    /** C1, watched: on a first load the watched pull fails with a cause that is not `Transient` (no retry). */
+    @Test
+    fun barrierModeAFailedFirstWatchedPullIsNotCoveredAndFailsTheStep() {
+        h.start()
+        val ref = h.load()
+        WatchedRepository.pullFailed(ticket(ref, OwnedStoreId.Watched), null)
+        assertTable("watched failed", progressCovered = true, watchedCovered = false, expected = listOf(true, false, true, false))
+        assertAFailedFirstPullFailsTheStep(OwnedStoreId.Watched)
+    }
+
+    /** C1, progress: on a first load the progress pull took its ticket and failed. */
+    @Test
+    fun barrierModeAFailedFirstProgressPullIsNotCoveredAndFailsTheStep() {
+        h.start()
+        val ref = h.load()
+        WatchStateOwner.progressPullFailed(ticket(ref, OwnedStoreId.Progress))
+        assertTable("progress failed", progressCovered = false, watchedCovered = true, expected = listOf(true, true, false, false))
+        assertAFailedFirstPullFailsTheStep(OwnedStoreId.Progress)
+    }
+
+    /** Finding 7: both stores' failures stay not covered once the phase closes. */
+    @Test
+    fun barrierModeOutsideOpenARecordedFailureIsStillNotCovered() {
+        h.start()
+        val ref = h.load()
+        WatchStateOwner.watchedPullFailed(ticket(ref, OwnedStoreId.Watched), null)
+        WatchStateOwner.progressPullFailed(ticket(ref, OwnedStoreId.Progress))
+        h.setRuntime(h.applying())
+        assertTable("failed, then applying", progressCovered = false, watchedCovered = false, expected = listOf(true, false, false, false))
+    }
+
+    /** A failure is cleared by a later-issued pull that applies: outside `Open` the missed refreshes are covered again. */
+    @Test
+    fun barrierModeALaterAppliedPullClearsTheFailure() {
+        h.start()
+        val ref = h.load()
+        WatchStateOwner.watchedPullFailed(ticket(ref, OwnedStoreId.Watched), null)
+        WatchStateOwner.progressPullFailed(ticket(ref, OwnedStoreId.Progress))
+        markBothPulled(ref)
+        h.setRuntime(h.applying())
+        assertTable("failed, pulled again, then applying", progressCovered = true, watchedCovered = true, expected = listOf(true, true, true, true))
     }
 }

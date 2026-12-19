@@ -24,6 +24,7 @@ import com.nuvio.app.features.tracking.effectiveLibrarySourceMode
 import com.nuvio.app.features.tracking.effectiveWatchProgressSource
 import com.nuvio.app.features.trakt.TraktPlatformClock
 import com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator
+import com.nuvio.app.features.watchprogress.WatchProgressSourceTransitionResult
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -442,6 +443,14 @@ internal fun adoptCoalescedLaunchPull(profileId: Int, inFlight: Job?) {
 
 object SyncManager {
     private val log = Logger.withTag("SyncManager")
+
+    /**
+     * O1b G1: both profile pulls' check (refreshActiveWatchSource, pullWatchActivity). Each store was
+     * refreshed, or the owner covers the missed refresh (barrier mode; a recorded failure is never covered, C1).
+     */
+    internal fun watchSourceRefreshComplete(result: WatchProgressSourceTransitionResult): Boolean =
+        (result.progressRefreshed || WatchStateOwner.pullCovered(OwnedStoreId.Progress)) &&
+            (result.watchedHistoryRefreshed || WatchStateOwner.pullCovered(OwnedStoreId.Watched))
     private val syncRequestGate = ProfileSyncRequestGate()
     private val accountScopeLock = SynchronizedObject()
     private var accountScopeJob: Job = SupervisorJob()
@@ -471,10 +480,7 @@ object SyncManager {
         pullLibrary = { profileId -> LibraryRepository.pullFromServer(profileId) },
         refreshActiveWatchSource = { profileId ->
             val result = WatchProgressSourceCoordinator.refreshActiveSource(profileId = profileId, force = true)
-            check(
-                (result.progressRefreshed || WatchStateOwner.pullCovered(OwnedStoreId.Progress)) &&
-                    (result.watchedHistoryRefreshed || WatchStateOwner.pullCovered(OwnedStoreId.Watched)),
-            ) {
+            check(watchSourceRefreshComplete(result)) {
                 "Active watch source refresh was incomplete: " +
                     "progress=${result.progressRefreshed} watched=${result.watchedHistoryRefreshed}"
             }
@@ -486,10 +492,7 @@ object SyncManager {
         pullLibrary = { profileId -> LibraryRepository.pullFromServer(profileId) },
         pullWatchActivity = { profileId ->
             val result = WatchProgressSourceCoordinator.refreshActiveSource(profileId = profileId, force = false)
-            check(
-                (result.progressRefreshed || WatchStateOwner.pullCovered(OwnedStoreId.Progress)) &&
-                    (result.watchedHistoryRefreshed || WatchStateOwner.pullCovered(OwnedStoreId.Watched)),
-            ) {
+            check(watchSourceRefreshComplete(result)) {
                 "Active watch source refresh was incomplete: " +
                     "progress=${result.progressRefreshed} watched=${result.watchedHistoryRefreshed}"
             }
