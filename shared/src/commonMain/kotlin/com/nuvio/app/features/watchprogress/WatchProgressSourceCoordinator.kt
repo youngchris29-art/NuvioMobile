@@ -134,7 +134,7 @@ class WatchProgressSourceTransitionRunner(
             Triple(previous, changed, watchedChanged)
         }
 
-        if (!refreshIfUnchanged && !sourceChanged && previousContext == context) {
+        if (!refreshIfUnchanged && !sourceChanged && !watchedSourceChanged && previousContext == context) {
             return@withLock WatchProgressSourceTransitionResult(
                 requestedSource = context.requestedSource,
                 effectiveSource = context.effectiveSource,
