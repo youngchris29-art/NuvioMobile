@@ -71,7 +71,7 @@ internal object OwnerFixture {
         rows: List<NuvioProfile> = listOf(row(slot)),
         stamp: StoredOwnerStamp? = ProfileRef.of(account, rows.first { it.profileIndex == slot })?.toStoredStamp(),
         owedPull: suspend (Long) -> Unit = {},
-        watchedPull: (suspend (Long) -> PullJobEnd?)? = null,
+        watchedPull: (suspend (Long, Long?, Boolean) -> PullJobEnd?)? = null,
     ): ProfileRef {
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
         // The caller's own seams (set in its set-up before this call) stay; [exit] restores the defaults.
@@ -205,14 +205,12 @@ internal fun resetOwnerJobsForTest(timeoutMs: Long = OWNER_JOB_JOIN_TIMEOUT_MS, 
 /**
  * Test hygiene G6 (2026-12-18): the seams tests replace, back to the production defaults. Each lambda
  * here is the default its declaration carries (WatchedRepository.kt, WatchingActions.kt), written
- * again because the declarations keep no copy; change both together. Two seams are NOT restored, as
- * their defaults call private members no test can reach without a production change:
- * `WatchedRepository.onWatchedPullFailed` (the private `retryFailedPull`) and
- * `WatchingActions.launchAction` (the private `actionScope`). Those stay each class's own restore.
+ * again because the declarations keep no copy; change both together. One seam is NOT restored, as
+ * its default calls a private member no test can reach without a production change:
+ * `WatchingActions.launchAction` (the private `actionScope`). That stays each class's own restore.
  */
 internal fun restoreWatchSeamsForTest() {
     WatchedRepository.retryWait = { wait: Duration -> delay(wait) }
-    WatchedRepository.retryPull = { seq -> WatchedRepository.refreshWatchedFor(seq, forceSnapshot = true, expected = WatchProgressSource.TRAKT) }
     WatchedRepository.watchedAdapters = { TrackingProviderRegistry.connectedWatchedProviders() }
     WatchedRepository.watchedProviderFor = { TrackingProviderRegistry.watchedProvider(it) }
     WatchingActions.fetchMeta = { type, id -> MetaDetailsRepository.fetch(type = type, id = id) }

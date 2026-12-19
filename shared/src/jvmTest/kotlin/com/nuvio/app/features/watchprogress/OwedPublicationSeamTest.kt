@@ -197,6 +197,15 @@ class OwedPublicationSeamTest {
         assertTrue(IdentityRuntime.snapshot().allReleased)
     }
 
+    /** Polls [condition] from this thread until it holds (the timeout is only a safety net). */
+    private fun awaitView(what: String, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + PersistWatcher.AWAIT_MS
+        while (!condition()) {
+            check(System.currentTimeMillis() < deadline) { "timed out: $what" }
+            Thread.sleep(2)
+        }
+    }
+
     private fun drainLogs() {
         while (logLines.tryReceive().isSuccess) Unit
     }
@@ -470,6 +479,13 @@ class OwedPublicationSeamTest {
     @Test
     fun aRefusalWhileTheSlotIsHeldIsStillOwedAfterTheInstallAndDrainsWhenTheApplyReturnsToOpen() {
         enter(WatchProgressSource.TRAKT)
+        // The providerChanged collector handles Trakt's emissions in order, and the first section to see
+        // the replaced row below holds the slot. One known emission, awaited by its own published row,
+        // puts every earlier emission (the activation's, an earlier test's reset) behind us first.
+        val sync = "tt-held-sync-$nonce"
+        TraktProgressRepository.seedRemoteForTest(listOf(series(sync)))
+        awaitView("the known emission's providerChanged section published") { sync in viewShows() }
+        drainLogs()
         // The slot's row is replaced: the next section marks the load replaced and holds the slot (A4).
         val replacement = OwnerFixture.row(1, id = "srv-replacement-$nonce")
         OwnerFixture.profiles = OwnerFixture.profiles.copy(profiles = listOf(replacement), activeProfile = replacement)

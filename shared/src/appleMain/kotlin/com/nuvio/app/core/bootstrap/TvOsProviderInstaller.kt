@@ -272,7 +272,7 @@ private fun installIdentityBarrier() {
     WatchStateOwner.applyStartTargets = com.nuvio.app.features.watchstate.progressApplyStartTargets
     WatchStateOwner.install(
         com.nuvio.app.features.watchstate.OwnedStores(WatchProgressRepository.ownedProgressStore, WatchedRepository.ownedWatchedStore),
-        watchedPull = { seq -> WatchedRepository.refreshWatchedFor(seq, forceSnapshot = true) },
+        watchedPull = { seq, generation, snapshot -> WatchedRepository.refreshWatchedFor(seq, forceSnapshot = snapshot, generation = generation) },
     ) { seq ->
         val slot = WatchStateOwner.view.value.takeIf { it.seq == seq }?.ref?.slot ?: return@install
         WatchProgressSourceCoordinator.refreshActiveSource(profileId = slot, force = true)

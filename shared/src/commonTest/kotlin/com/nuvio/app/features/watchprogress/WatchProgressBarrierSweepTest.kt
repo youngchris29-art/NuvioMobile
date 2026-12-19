@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watchprogress
 
+import com.nuvio.app.features.watchstate.LoadTicket
 import com.nuvio.app.features.watchstate.OwnedStoreId
 import com.nuvio.app.testing.withLockDiagnosis
 import com.nuvio.app.testing.PersistedSignInKeys
@@ -292,12 +293,13 @@ class WatchProgressBarrierSweepTest {
 
     @Test
     fun `a mutation primitive called outside a section throws in strict mode`() {
-        val error = assertFailsWith<IllegalStateException> { WatchStateOwner.markPulledLocked() }
+        val stale = LoadTicket(seq = 0, ref = null, sourceGeneration = 0)
+        val error = assertFailsWith<IllegalStateException> { WatchStateOwner.markPulledLocked(stale) }
         assertTrue("unowned write site=markPulled" in error.message.orEmpty(), error.message)
         val bump = assertFailsWith<IllegalStateException> { WatchStateOwner.bumpSourceGenerationLocked("sweep", OwnedStoreId.Progress) }
         assertTrue("unowned write site=sweep" in bump.message.orEmpty(), bump.message)
         // The same primitive inside a section is owned.
-        val result = WatchStateOwner.sectionCurrent("sweepGuard") { WatchStateOwner.markPulledLocked() }
+        val result = WatchStateOwner.sectionCurrent("sweepGuard") { WatchStateOwner.markPulledLocked(stale) }
         assertTrue(result is SectionResult.Done, "$result")
     }
 

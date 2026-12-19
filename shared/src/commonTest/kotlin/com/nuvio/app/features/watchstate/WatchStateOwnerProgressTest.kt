@@ -164,7 +164,7 @@ class WatchStateOwnerProgressTest {
 
             // The pull lands (apply section marks it pulled): nothing is owed for this seq any more.
             val ticket = assertNotNull(WatchStateOwner.pullTicket("t14"))
-            WatchStateOwner.pullApply(ticket, null, { 0L }, "t14") { WatchStateOwner.markPulledLocked() }
+            WatchStateOwner.pullApply(ticket, null, { 0L }, "t14") { WatchStateOwner.markPulledLocked(ticket) }
             assertFalse(WatchStateOwner.isPullOwed())
             parked.complete(Unit)
             WatchStateOwner.runOwedPullIfNeeded()

@@ -198,6 +198,15 @@ private fun ownerDriverJob(): Job? =
     WatchStateOwner::class.java.getDeclaredField("driverJob").apply { isAccessible = true }.get(WatchStateOwner) as Job?
 
 /**
+ * 4.22 (O1b): suspends until WatchStateOwner's scope has no job left but the driver. A test's D7 retry
+ * wait that returns at once calls it, so the failing job has ended before its retry fires, as the
+ * real 60 s and 5 min waits guarantee (a retry that fires while a job of its key runs joins that job).
+ */
+internal suspend fun ownerJobsEnded(timeoutMs: Long = 5_000) = kotlinx.coroutines.withTimeout(timeoutMs) {
+    while (ownerScopeJob().children.any { !it.isCompleted && it !== ownerDriverJob() }) kotlinx.coroutines.delay(2)
+}
+
+/**
  * Round 2: the positive completion signal for "a job end scheduled nothing more". Joins every child of
  * the jobs [scopes] return (read again on each pass, so a job launched by a job that was being joined,
  * such as a pull a job end issues or a retry a failed retry schedules, is joined too) until none is left

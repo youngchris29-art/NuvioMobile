@@ -55,11 +55,19 @@ class SyncManagerPullCoveredTest {
 
     /** Both stores pulled for the load (each apply section marks its own store). */
     private fun markBothPulled(ref: ProfileRef) {
-        WatchStateOwner.section(Binding.Profile(ref), "pulled") { WatchStateOwner.markPulledLocked() }
-        val ticket = assertIs<SectionResult.Done<LoadTicket>>(
-            WatchStateOwner.section(Binding.Profile(ref), "watchedTicket", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, OwnedStoreId.Watched) },
-        ).value
+        markProgressPulled(ref)
+        val ticket = ticket(ref, OwnedStoreId.Watched)
         WatchStateOwner.section(Binding.Profile(ref), "watchedPulled") { WatchStateOwner.markPulledLocked(ticket) }
+    }
+
+    /** 4.22: a store's ticket of the load, as its pull takes it (a mark needs the pull's own ticket). */
+    private fun ticket(ref: ProfileRef, store: OwnedStoreId): LoadTicket = assertIs<SectionResult.Done<LoadTicket>>(
+        WatchStateOwner.section(Binding.Profile(ref), "ticket", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, store) },
+    ).value
+
+    private fun markProgressPulled(ref: ProfileRef): SectionResult<Unit> {
+        val ticket = ticket(ref, OwnedStoreId.Progress)
+        return WatchStateOwner.section(Binding.Profile(ref), "pulled") { WatchStateOwner.markPulledLocked(ticket) }
     }
 
     @Test
@@ -83,7 +91,7 @@ class SyncManagerPullCoveredTest {
     fun barrierModeWithThePullDoneOnlyASucceededRefreshPasses() {
         h.start()
         val ref = h.load()
-        assertIs<SectionResult.Done<Unit>>(WatchStateOwner.section(Binding.Profile(ref), "pulled") { WatchStateOwner.markPulledLocked() })
+        assertIs<SectionResult.Done<Unit>>(markProgressPulled(ref))
         assertEquals(false, WatchStateOwner.isPullOwed())
         // The watched store still owes its own pull: a missed watched refresh is covered.
         assertTable("progress pulled", progressCovered = false, watchedCovered = true, expected = listOf(true, true, false, false))

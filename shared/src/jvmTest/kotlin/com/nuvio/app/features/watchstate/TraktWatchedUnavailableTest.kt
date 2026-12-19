@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watchstate
 
+import com.nuvio.app.core.identity.CommitKind
 import com.nuvio.app.core.identity.CredentialContext
 import com.nuvio.app.features.library.LibrarySourceMode
 import com.nuvio.app.features.tracking.TrackingProviderId
@@ -33,6 +34,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.assertIs
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -102,6 +104,7 @@ class TraktWatchedUnavailableTest {
     }
 
     private var before: String? = null
+    private val ownerPulls = java.util.concurrent.atomic.AtomicInteger()
 
     @BeforeTest
     fun enter() {
@@ -116,7 +119,11 @@ class TraktWatchedUnavailableTest {
         WatchedRepository.retryWait = { waits += it; awaitCancellation() }
         signIn(1, refresh = "refresh-1", expired = true, slug = "slug-1")
         seedStoredTraktWatched(1)
-        OwnerFixture.enter(slot = 1)
+        // 4.22 (J): a retry is an owed request, so the class runs the production watched runner.
+        OwnerFixture.enter(slot = 1, watchedPull = { seq, generation, snapshot -> ownerPulls.incrementAndGet(); WatchedRepository.refreshWatchedFor(seq, forceSnapshot = snapshot, generation = generation) })
+        // The driver's first owed pull at the load's Open has started and ended, so none starts after a test's source change.
+        eventually("the load's first owed pull started") { ownerPulls.get() >= 1 }
+        awaitOwnerJobsQuiet("the load's owed pulls")
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
         assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
         drainTraktAuthLaunches()
@@ -183,11 +190,12 @@ class TraktWatchedUnavailableTest {
     @Test
     fun aFailedRefreshFailsThePullKeepsTheItemsByteEqualAndRetriesAtMostTwice() {
         fake.reply("/oauth/token", 500, "{}")
-        WatchedRepository.retryWait = { waits += it }
+        WatchedRepository.retryWait = { waits += it; ownerJobsEnded() }
         assertFalse(refreshTrakt(), "an unavailable token is a failed pull")
         eventually("the pull and its two retries each sent one refresh") { tokenPosts() == 3 }
         // Round 2 (2026-12-18), in place of a 500 ms sleep: the retries, and whatever their failures scheduled, have ended.
         awaitWatchedScopeQuiet("the retries")
+        awaitOwnerJobsQuiet("the retries' pulls")
         assertEquals(3, tokenPosts(), "no third retry")
         assertEquals(listOf(60.seconds, 5.minutes), waits.toList(), "60 s, then 5 min")
         assertKeptByteEqual()
@@ -201,7 +209,7 @@ class TraktWatchedUnavailableTest {
     fun aTransientFailureWhileARetryWaitsSchedulesNothingAndIsNotCounted() {
         fake.reply("/oauth/token", 500, "{}")
         val first = CompletableDeferred<Unit>()
-        WatchedRepository.retryWait = { waits += it; if (waits.size == 1) first.await() }
+        WatchedRepository.retryWait = { waits += it; if (waits.size == 1) first.await(); ownerJobsEnded() }
         assertFalse(refreshTrakt())
         eventually("the first retry waits") { waits.size == 1 }
         // Round 2, in place of a 300 ms sleep: whatever the second failure launched on WR's account scope has ended.
@@ -211,6 +219,7 @@ class TraktWatchedUnavailableTest {
         first.complete(Unit)
         eventually("the waiting retry ran, failed and scheduled the second") { waits.size == 2 && tokenPosts() == 4 }
         awaitWatchedScopeQuiet("the second retry") // round 2: in place of a 500 ms sleep
+        awaitOwnerJobsQuiet("the second retry's pull")
         assertEquals(listOf(60.seconds, 5.minutes), waits.toList(), "the second failure was not counted")
         assertEquals(4, tokenPosts(), "no third retry")
         assertKeptByteEqual()
@@ -221,19 +230,23 @@ class TraktWatchedUnavailableTest {
      * other failed pull reach the policy with no cause (WR's catch maps only `TraktPullUnavailable`);
      * `BlankToken`, `NoRefreshToken` and `NotOwned` carry theirs. None of those is retried. Driven at
      * the policy seam: `WatchedRefusedHeadersTest`'s refusals are refused before a pull is issued.
+     * 4.22: each failure is its own pull's, under a fresh ticket of the load.
      */
     @Test
     fun onlyATransientCauseSetsUpARetry() {
         val seq = checkNotNull(WatchStateOwner.loadedSeq())
+        fun ticket() = assertIs<SectionResult.Done<LoadTicket>>(
+            WatchStateOwner.section(Binding.Load(seq), "test.failedTicket", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, OwnedStoreId.Watched) },
+        ).value
         // Round 2, in place of a 200 ms sleep: whatever the four failures launched on WR's account scope has ended.
         joinWatchedLaunches("the four failures that are not retried") {
-            WatchedRepository.onWatchedPullFailed(seq, null)
-            WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.BlankToken)
-            WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.NoRefreshToken)
-            WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.NotOwned)
+            WatchedRepository.pullFailed(ticket(), null)
+            WatchedRepository.pullFailed(ticket(), TraktTokenUnavailableCause.BlankToken)
+            WatchedRepository.pullFailed(ticket(), TraktTokenUnavailableCause.NoRefreshToken)
+            WatchedRepository.pullFailed(ticket(), TraktTokenUnavailableCause.NotOwned)
         }
         assertTrue(waits.isEmpty(), "a refused lookup, BlankToken, NoRefreshToken and NotOwned are not retried: $waits")
-        WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.Transient)
+        WatchedRepository.pullFailed(ticket(), TraktTokenUnavailableCause.Transient)
         eventually("a Transient failure schedules one retry") { waits.size == 1 }
         assertEquals(listOf(60.seconds), waits.toList())
     }
@@ -242,7 +255,7 @@ class TraktWatchedUnavailableTest {
     @Test
     fun aNewLoadSeqStartsTheRetryCountAtZero() {
         fake.reply("/oauth/token", 500, "{}")
-        WatchedRepository.retryWait = { waits += it }
+        WatchedRepository.retryWait = { waits += it; ownerJobsEnded() }
         assertFalse(refreshTrakt())
         eventually("two retries in the first load") { waits.size == 2 && tokenPosts() == 3 }
         val first = WatchStateOwner.loadedSeq()
@@ -251,6 +264,7 @@ class TraktWatchedUnavailableTest {
         assertFalse(refreshTrakt())
         eventually("two more in the new load") { waits.size == 4 }
         awaitWatchedScopeQuiet("the new load's retries") // round 2: in place of a 500 ms sleep
+        awaitOwnerJobsQuiet("the new load's retry pulls")
         assertEquals(listOf(60.seconds, 5.minutes, 60.seconds, 5.minutes), waits.toList(), "the new seq started at zero, and is capped at two")
     }
 

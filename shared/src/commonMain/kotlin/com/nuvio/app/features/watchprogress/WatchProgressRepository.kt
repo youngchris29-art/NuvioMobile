@@ -1001,9 +1001,8 @@ object WatchProgressRepository {
         return try {
             provider.refresh(force = force, sourceChanged = sourceChanged)
             if (IdentityGate.barrierMode) {
-                applyPull(profileId, operationGeneration, "providerRefresh") {
+                applyPull(profileId, operationGeneration, "providerRefresh", marks = true) {
                     if (activeSource.providerId == provider.providerId) publish()
-                    WatchStateOwner.markPulledLocked()
                 }
             } else if (
                 isActiveOperation(profileId, operationGeneration) &&
@@ -1063,10 +1062,9 @@ object WatchProgressRepository {
         if (!signedIn) {
             // There is no upstream source for this account, so local state is authoritative.
             if (IdentityGate.barrierMode) {
-                applyPull(profileId, operationGeneration, "localSource") {
+                applyPull(profileId, operationGeneration, "localSource", marks = true) {
                     hasLoadedNuvioRemoteProgress = true
                     publish()
-                    WatchStateOwner.markPulledLocked()
                 }
                 return true
             }
@@ -1244,7 +1242,7 @@ object WatchProgressRepository {
             page += 1
         }
 
-        applyOwned(profileId, operationGeneration, "deltaFinish") {
+        applyOwned(profileId, operationGeneration, "deltaFinish", marks = true) {
             hasLoaded = true
             val remoteReadinessChanged = !hasLoadedNuvioRemoteProgress
             hasLoadedNuvioRemoteProgress = true
@@ -1257,7 +1255,6 @@ object WatchProgressRepository {
             if (changed) {
                 resolveRemoteMetadata()
             }
-            WatchStateOwner.markPulledLocked()
         } ?: return
         log.d {
             "Watch progress delta sync finished for profile $profileId: changed=$changed " +
@@ -1274,9 +1271,8 @@ object WatchProgressRepository {
     ) {
         val serverEntries = syncAdapter.pull(profileId = profileId)
         if (!isActiveOperation(profileId, operationGeneration)) return
-        applyPull(profileId, operationGeneration, "snapshot") {
+        applyPull(profileId, operationGeneration, "snapshot", marks = true) {
             applySnapshotPull(profileId, serverEntries, resetDeltaState, preserveLocalEntries)
-            WatchStateOwner.markPulledLocked()
         }
     }
 
@@ -2383,22 +2379,26 @@ object WatchProgressRepository {
     /**
      * A pull's apply (2.6 step 3). Barrier mode: one owner section bound to the ticket's load and
      * source generation ([cursor]: the delta page's start). Base mode: today's check, then [block].
+     * 4.22 K: with [marks], the same section marks the store pulled with the pull's own ticket.
      */
     private fun <T> applyPull(
         profileId: Int,
         operationGeneration: Long,
         site: String,
         cursor: Long? = null,
+        marks: Boolean = false,
         block: () -> T,
     ): T? {
         if (!IdentityGate.barrierMode) return if (isActiveOperation(profileId, operationGeneration)) block() else null
         val pull = synchronized(barrierPullsLock) { barrierPulls[operationGeneration] } ?: return null
-        return WatchStateOwner.pullApply(pull.ticket, cursor, storedCursor = { deltaCursorEventId }, site) { block() }
+        return WatchStateOwner.pullApply(pull.ticket, cursor, storedCursor = { deltaCursorEventId }, site) {
+            block().also { if (marks) WatchStateOwner.markPulledLocked(pull.ticket) }
+        }
     }
 
     /** As [applyPull] in barrier mode; base mode runs [block] unconditionally (today's unchecked step). */
-    private fun <T> applyOwned(profileId: Int, operationGeneration: Long, site: String, block: () -> T): T? =
-        if (IdentityGate.barrierMode) applyPull(profileId, operationGeneration, site, block = block) else block()
+    private fun <T> applyOwned(profileId: Int, operationGeneration: Long, site: String, marks: Boolean = false, block: () -> T): T? =
+        if (IdentityGate.barrierMode) applyPull(profileId, operationGeneration, site, marks = marks, block = block) else block()
 
     /** W-12: the activation, bound to the load [seq] the runner started with (T13). */
     internal fun activateSourceFor(seq: Long, source: WatchProgressSource): Boolean {
@@ -2446,22 +2446,29 @@ object WatchProgressRepository {
             log.d { "Skipping watch progress refresh for inactive profile $profileId" }
             return false
         }
+        // 4.22 K (C1): a pull that took its ticket and returned false or threw (not a cancellation) is the owner's `Failed`.
+        var failed = true
         try {
-            activeProgressProvider()?.let { provider ->
-                return refreshProviderSource(
+            val result = activeProgressProvider()?.let { provider ->
+                refreshProviderSource(
                     provider = provider,
                     profileId = profileId,
                     operationGeneration = operationGeneration,
                     sourceChanged = sourceChanged,
                     force = force,
                 )
-            }
-            return refreshNuvioSource(
+            } ?: refreshNuvioSource(
                 profileId = profileId,
                 operationGeneration = operationGeneration,
                 force = force,
             )
+            failed = !result
+            return result
+        } catch (c: CancellationException) {
+            failed = false
+            throw c
         } finally {
+            if (failed) synchronized(barrierPullsLock) { barrierPulls[operationGeneration] }?.let { WatchStateOwner.progressPullFailed(it.ticket) }
             releasePullTicket(operationGeneration)
         }
     }

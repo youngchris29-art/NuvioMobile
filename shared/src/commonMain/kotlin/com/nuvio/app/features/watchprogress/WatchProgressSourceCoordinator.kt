@@ -5,9 +5,7 @@ import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.core.identity.IdentityGate
-import com.nuvio.app.features.watchstate.OwnedStoreId
 import com.nuvio.app.features.watchstate.WatchStateOwner
-import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
 import com.nuvio.app.features.tracking.DEFAULT_WATCH_PROGRESS_SOURCE
@@ -253,29 +251,21 @@ object WatchProgressSourceCoordinator {
                 context.loadSeq?.let { seq -> WatchedRepository.activateSourceFor(seq, context.effectiveSource) } == true
             }
         },
-        refreshWatchedFor = { context, sourceChanged, force ->
+        refreshWatchedFor = { context, _, force ->
             if (!IdentityGate.barrierMode) {
                 WatchedRepository.refreshForSource(context.profileId, context.effectiveSource, force)
             } else {
-                refreshWatchedFor(context.loadSeq, context.effectiveSource, sourceChanged, force)
+                refreshWatchedFor(context.loadSeq, context.effectiveSource, force)
             }
         },
     )
 
     /**
-     * O1b D4 (rev 4.2, option B): a source change pulls under its own ticket, outside the owed-pull
-     * dedup. Otherwise a load that still owes its watched pull is the owner's own job for that store
-     * (started here if it is not running, then awaited), never a second pull; any other refresh
-     * pulls by ticket, for the context's source only.
+     * O1b 4.22 F: the transition's watched refresh is the owner's `Request(Caller)` for its load and
+     * source (WR.requestPull): it joins or starts the store's one job, never a second pull beside it.
      */
-    internal suspend fun refreshWatchedFor(loadSeq: Long?, source: WatchProgressSource, sourceChanged: Boolean, force: Boolean): Boolean {
-        val seq = loadSeq ?: return false
-        if (!sourceChanged && WatchStateOwner.isPullOwed(OwnedStoreId.Watched)) {
-            WatchStateOwner.runOwedPull(OwnedStoreId.Watched)?.join()
-            return !WatchStateOwner.isPullOwed(OwnedStoreId.Watched)
-        }
-        return WatchedRepository.refreshWatchedFor(seq, force, expected = source)?.outcome == OwedPullJobOutcome.Succeeded
-    }
+    internal suspend fun refreshWatchedFor(loadSeq: Long?, source: WatchProgressSource, force: Boolean): Boolean =
+        loadSeq?.let { WatchedRepository.requestPull(it, source, snapshot = force) } ?: false
 
     fun ensureStarted() {
         val expectedGeneration = synchronized(startLock) { lifecycleGeneration }

@@ -11,6 +11,7 @@ import com.nuvio.app.features.watchstate.LoadTicket
 import com.nuvio.app.features.watchstate.OwnedStoreId
 import com.nuvio.app.features.watchstate.PullJobEnd
 import com.nuvio.app.features.watchstate.TicketApply
+import com.nuvio.app.features.watchstate.rules.OwedPulls
 import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
 import com.nuvio.app.features.watchstate.SectionResult
 import com.nuvio.app.features.watchstate.rules.NextUpBinding
@@ -51,7 +52,6 @@ import com.nuvio.app.features.tracking.effectiveWatchProgressSource
 import com.nuvio.app.features.tracking.providerId
 import com.nuvio.app.features.watchprogress.ContinueWatchingNextUp
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
-import com.nuvio.app.features.trakt.TraktTokenClass
 import com.nuvio.app.features.trakt.TraktTokenUnavailableCause
 import com.nuvio.app.features.watching.sync.SupabaseWatchedSyncAdapter
 import com.nuvio.app.features.watching.sync.TraktPullUnavailable
@@ -323,7 +323,6 @@ object WatchedRepository {
             }
         }
         previousAccountJob.cancel()
-        synchronized(retryLock) { retries = Triple(-1L, 0, false) }
         stopExtraKeysObserver()
         // O1b D3: in barrier mode the memory is the owner's to clear (its clear step, run by the
         // progress store's wipe before this one); only the old account's scope is cancelled here, so a
@@ -633,10 +632,11 @@ object WatchedRepository {
      * O1b D4: the watched store's pull bound to load [seq]: a ticket section (`Start`), every fetch
      * outside the locks under that one ticket, then ONE apply section under `PullApplyDecision`, so a
      * stale seq or a changed source drops the whole apply. With [expected], no ticket is issued
-     * unless the store's source is still that one. Returns the job's end for `OwedPullAfterJob`,
-     * null when no ticket was issued.
+     * unless the store's source is still that one. With [generation] (an owed job's launch generation,
+     * I16), no ticket is issued unless the store's source generation is still that one. Returns the
+     * job's end, null when no ticket was issued.
      */
-    internal suspend fun refreshWatchedFor(seq: Long, forceSnapshot: Boolean, expected: WatchProgressSource? = null): PullJobEnd? {
+    internal suspend fun refreshWatchedFor(seq: Long, forceSnapshot: Boolean, expected: WatchProgressSource? = null, generation: Long? = null): PullJobEnd? {
         // 4.15: a stale seq is refused before the provider and settings loads, as a refused ticket is (no end, no retry counted).
         if (WatchStateOwner.loadedSeq() != seq) return null
         ensureTrackingProvidersRegistered()
@@ -644,6 +644,7 @@ object WatchedRepository {
         TrackingSettingsRepository.ensureLoaded()
         val pull = (WatchStateOwner.section(Binding.Load(seq), "watched.pullTicket", kind = CommitKind.Start) { txn ->
             if (expected != null && activeSource != expected) return@section null
+            if (generation != null && WatchStateOwner.sourceGenerationLocked(OwnedStoreId.Watched) != generation) return@section null
             WatchedPull(WatchStateOwner.ticketLocked(txn, OwnedStoreId.Watched), activeSource, deltaCursorEventId, deltaInitialized)
         } as? SectionResult.Done)?.value ?: return null
         var unavailable: TraktTokenUnavailableCause? = null
@@ -660,46 +661,40 @@ object WatchedRepository {
         val outcome = when (applied) {
             is TicketApply.Applied -> OwedPullJobOutcome.Succeeded
             is TicketApply.Dropped -> OwedPullJobOutcome.Obsolete(applied.reason)
-            null -> OwedPullJobOutcome.Failed.also { onWatchedPullFailed(seq, unavailable) }
+            null -> OwedPullJobOutcome.Failed.also { pullFailed(pull.ticket, unavailable) }
         }
         return PullJobEnd(pull.ticket.stamp, outcome)
     }
 
-    /** D7 seam: a failed watched pull of a load seq, with its Trakt token cause; nothing is scheduled at job end. */
-    internal var onWatchedPullFailed: (Long, TraktTokenUnavailableCause?) -> Unit = { seq, cause -> retryFailedPull(seq, cause) }
-
     /** D7: the wait before a retry (tests replace it). */
     internal var retryWait: suspend (Duration) -> Unit = { delay(it) }
 
-    /** D7: a retry's pull of a load seq (tests replace it); its end goes to `OwedPullAfterJob` (4.14). */
-    internal var retryPull: suspend (Long) -> PullJobEnd? = { seq -> refreshWatchedFor(seq, forceSnapshot = true, expected = WatchProgressSource.TRAKT) }
-    private val retryLock = SynchronizedObject()
-
-    /** D7: (load seq, retries scheduled for it, one waiting). Reset by the wipe. */
-    private var retries = Triple(-1L, 0, false)
-
     /**
-     * D7: at most two retries per load seq for a `Transient` failure, 60 s then 5 min, each from the
-     * failure before it, one waiting at a time. Each runs through a ticket of [seq], so a switch makes
-     * it moot and none runs outside `Open`; the wipe's scope cancel stops a waiting one. A retry is a
-     * ticket like any other: its successful or obsolete end reaches `OwedPullAfterJob` (4.14), which
-     * covers observer debt raised while it ran; a failed one ends through the counter above.
+     * 4.22: a failed watched pull is the owner's `Failed` (D7's cap, waits and one-waiting rule are the
+     * machine's). A scheduled retry waits on the account scope, so the wipe's scope cancel stops it, then
+     * applies `RetryFired`, which pulls what the store owes as an owed request (F3).
      */
-    private fun retryFailedPull(seq: Long, cause: TraktTokenUnavailableCause?) {
-        log.i { "[WatchState] watched pull failed seq=$seq cause=${cause ?: "other"}" }
-        val wait = synchronized(retryLock) {
-            val (_, used, waiting) = retries.takeIf { it.first == seq } ?: Triple(seq, 0, false)
-            val next = cause?.takeIf { !waiting }?.let { TraktTokenClass.retryDelay(it, used) } ?: return
-            retries = Triple(seq, used + 1, true)
-            next
-        }
-        log.i { "[WatchState] watched pull retry seq=$seq in=$wait" }
+    internal fun pullFailed(ticket: LoadTicket, cause: TraktTokenUnavailableCause?) {
+        log.i { "[WatchState] watched pull failed seq=${ticket.seq} cause=${cause ?: "other"}" }
+        val wait = WatchStateOwner.watchedPullFailed(ticket, cause) ?: return
+        log.i { "[WatchState] watched pull retry seq=${ticket.seq} in=$wait" }
         accountScopeSnapshot().launch {
             retryWait(wait)
-            synchronized(retryLock) { if (retries.first == seq) retries = retries.copy(third = false) }
-            if (WatchStateOwner.loadedSeq() != seq || !WatchStateOwner.isPullOwed(OwnedStoreId.Watched)) return@launch
-            WatchStateOwner.afterPullJob(OwnedStoreId.Watched, retryPull(seq))
+            WatchStateOwner.retryFired(ticket.seq)
         }
+    }
+
+    /**
+     * 4.22 F, the caller contract: WPSC's refresh of load [seq] for [source]. In one commit hold the
+     * owner admits it (open, a runner, [seq] loaded, the store's source still [source]) and joins or
+     * starts the one job of its key; the handle is awaited after the unlock. True only when a pull of
+     * its binding applied that was issued after every demand it is owed for.
+     */
+    internal suspend fun requestPull(seq: Long, source: WatchProgressSource, snapshot: Boolean): Boolean {
+        val (handle, binding) = IdentityLocks.withCommit {
+            WatchStateOwner.requestWatchedLocked(seq, sourceMatches = activeSource == source, snapshot)
+        } ?: return false
+        return OwedPulls.callerResult(binding, handle.await())
     }
 
     /** D4: the fetches of [pull], in the tip's order, then one apply; null is a failed pull. */
