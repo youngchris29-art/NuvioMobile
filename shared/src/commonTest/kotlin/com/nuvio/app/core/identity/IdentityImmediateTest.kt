@@ -61,7 +61,7 @@ class IdentityImmediateTest {
         assertNull(IdentityGate.currentToken())
         IdentityImmediate.chainEnded()
         val after = IdentityGate.state.value
-        assertEquals(IdentityState(IdentityScope(AccountKey.None, 1), IdentityEpoch(2), IdentityPhase.Open, null), after)
+        assertEquals(IdentityState(IdentityScope(AccountKey.None, 1), IdentityEpoch(2), IdentityPhase.Open, null, releases = 1), after)
         assertEquals(Verdict.Reject(RejectReason.AccountChanged), IdentityGate.check(token, CommitKind.LocalWrite))
         // The wipe and the account hook each ran inside one profile transition (both ends bumped).
         assertEquals(transitions + 4, ActiveProfileProvider.transition.value.version)

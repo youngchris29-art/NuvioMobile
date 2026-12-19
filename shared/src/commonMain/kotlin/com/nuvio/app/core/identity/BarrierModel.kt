@@ -45,6 +45,8 @@ internal data class BarrierState(
     val hookAccount: AccountKey? = null,
     /** Spec r8, R-REC: the running hook is the recovery after a failed publish (WA3). */
     val hookRecovery: Boolean = false,
+    /** Revision 55 (the release rule): +1 on every step that frees the barrier; published, never identity. */
+    val releases: Long = 0,
 ) {
     /** Spec r8: the account a load or credential context inside the window runs under ([WorkAccountRule]). */
     val workAccount: AccountKey get() = WorkAccountRule.decide(latestAccount, window, hookAccount)
@@ -69,7 +71,7 @@ internal data class BarrierState(
     fun toPublic(): IdentityState =
         IdentityState(
             scope = scope, epoch = epoch, phase = phase, kind = kind,
-            transitionId = drained?.transitionId ?: 0, recovery = recovery,
+            transitionId = drained?.transitionId ?: 0, recovery = recovery, releases = releases,
         )
 
     companion object {
@@ -211,7 +213,9 @@ internal object BarrierModel {
             return BarrierStep(state, listOf(BarrierEffect.Log("slot removal for another session ignored")), null)
         }
         val (reduced, baseEffects) = transition(state, event)
-        val (after, effects) = pendingRemovalAfter(state, reduced, baseEffects, authSerial)
+        val (removalChecked, effects) = pendingRemovalAfter(state, reduced, baseEffects, authSerial)
+        // Revision 55, the release rule: a step that frees the barrier (rule E's test) is a new public value.
+        val after = if (freedNow(state, removalChecked)) removalChecked.copy(releases = state.releases + 1) else removalChecked
         val before = state.toPublic()
         val next = after.toPublic()
         return if (next != before) {
@@ -233,12 +237,14 @@ internal object BarrierModel {
         authSerial: Long?,
     ): Pair<BarrierState, List<BarrierEffect>> {
         val pending = after.pendingRemoval ?: return after to effects
-        val freedNow = !before.phase.isFree() && after.phase.isFree()
-        if (!freedNow) return after to effects
+        if (!freedNow(before, after)) return after to effects
         val matches = pending.account == after.latestAccount && (authSerial == null || authSerial == pending.serial)
         if (!matches) return after.copy(pendingRemoval = null) to effects + BarrierEffect.Log("pending slot removal dropped: identity changed")
         return if (after.phase is IdentityPhase.Open) after to effects + BarrierEffect.ScheduleSlotRemoval(pending) else after to effects
     }
+
+    /** A step frees the barrier when its phase before is Draining, Closed or Applying and after is Open or Recovery. */
+    private fun freedNow(before: BarrierState, after: BarrierState) = !before.phase.isFree() && after.phase.isFree()
 
     private fun IdentityPhase.isFree(): Boolean = when (this) {
         IdentityPhase.Open, is IdentityPhase.Recovery -> true

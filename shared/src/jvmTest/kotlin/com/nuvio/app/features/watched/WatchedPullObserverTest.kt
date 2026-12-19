@@ -154,7 +154,6 @@ class WatchedPullObserverTest {
     private var runner: suspend (Long, Long?, Boolean) -> PullJobEnd? = { _, _, _ -> null }
     private val runnerCalls = AtomicInteger()
     private val realCalls = AtomicInteger()
-    private var open: BarrierState? = null
 
     private val indexKey = "watched_quarantine_index"
 
@@ -234,15 +233,6 @@ class WatchedPullObserverTest {
 
     private fun owed() = WatchStateOwner.isPullOwed(OwnedStoreId.Watched)
 
-    private fun applying() {
-        val current = IdentityRuntime.snapshot()
-        open = current
-        IdentityRuntime.setForTest(
-            current.copy(drained = DrainedOp(TransitionKind.ProfileSelect, DrainedStage.Applying, windowsAtBegin = 0, transitionId = 9)),
-        )
-    }
-
-    private fun reopen() = IdentityRuntime.setForTest(checkNotNull(open))
 
     private fun eventually(what: String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
         val until = System.currentTimeMillis() + timeoutMs
@@ -304,9 +294,9 @@ class WatchedPullObserverTest {
         val oldSource = watchedTicket()
         bumpWatchedSource()
         markPulled(watchedTicket())
-        applying()
+        OwnerFixture.applying()
         assertNull(WatchStateOwner.observerApply(oldSource, "test.observer") { ran++ })
-        reopen()
+        OwnerFixture.reopen()
         assertFalse(owed(), "an old-source refusal owes nothing")
         assertNull(WatchStateOwner.observerApply(oldSource, "test.observer") { ran++ }, "an old-source emission outliving its cancel drops")
 
@@ -315,9 +305,9 @@ class WatchedPullObserverTest {
         OwnerFixture.loadInApply(1, transitionId = 2)
         assertTrue(seq() > first)
         markPulled(watchedTicket())
-        applying()
+        OwnerFixture.applying()
         assertNull(WatchStateOwner.observerApply(oldLoad, "test.observer") { ran++ })
-        reopen()
+        OwnerFixture.reopen()
         assertFalse(owed(), "a stale emission owes nothing")
         assertNull(WatchStateOwner.observerApply(oldLoad, "test.observer") { ran++ })
         assertEquals(0, ran, "no dropped emission applied")
@@ -332,13 +322,13 @@ class WatchedPullObserverTest {
         markPulled(watchedTicket())
         assertFalse(owed())
         val before = watchedTicket()
-        applying()
+        OwnerFixture.applying()
         var ran = 0
         assertNull(WatchStateOwner.observerApply(before, "test.observer") { ran++ })
         assertEquals(0, ran)
         assertTrue(owed(), "the refusal of a current emission owes a pull")
         assertTrue(WatchStateOwner.pullCovered(OwnedStoreId.Watched))
-        reopen()
+        OwnerFixture.reopen()
         assertTrue(owed(), "still owed at the return to Open")
         assertTrue(WatchStateOwner.pullCovered(OwnedStoreId.Watched), "a missed watched refresh is covered while owed")
         markPulled(before)
@@ -354,19 +344,19 @@ class WatchedPullObserverTest {
         markPulled(watchedTicket())
         val emission = watchedTicket()
         // The apply of the next load is under way: the emission of the current load is refused by the phase.
-        applying()
+        OwnerFixture.applying()
         assertNull(WatchStateOwner.observerApply(emission, "test.observer") { error("applied") })
         assertTrue(owed())
-        reopen()
+        OwnerFixture.reopen()
         OwnerFixture.loadInApply(1, transitionId = 2)
         assertTrue(seq() > first)
         assertTrue(owed(), "the newer load owes its own pull")
         markPulled(watchedTicket())
         assertFalse(owed(), "the old load's debt is moot after the install")
         // After the install the old load's emission is stale: no debt, even in a refused phase.
-        applying()
+        OwnerFixture.applying()
         assertNull(WatchStateOwner.observerApply(emission, "test.observer") { error("applied") })
-        reopen()
+        OwnerFixture.reopen()
         assertFalse(owed())
     }
 
@@ -388,9 +378,9 @@ class WatchedPullObserverTest {
         enter()
         WatchStateOwner.runOwedPullIfNeeded()
         eventually("the first owed pull issued its ticket") { tickets.size == 1 }
-        applying()
+        OwnerFixture.applying()
         assertNull(WatchStateOwner.observerApply(tickets[0], "test.observer") { error("applied") })
-        reopen()
+        OwnerFixture.reopen()
         // The return to Open finds the same seq's job running: it joins it (4.22 `rewake`), no second
         // job. The final counts cannot show a second one (it would clear the debt, and the first job's
         // late end would then pull nothing), so the watched slot's job is read as soon as the request returns.
@@ -422,9 +412,9 @@ class WatchedPullObserverTest {
             WatchStateOwner.runOwedPullIfNeeded()
             eventually("pull ${round + 1} issued") { tickets.size == round + 1 }
             // Debt the failed ticket cannot cover: a refusal after its ticket.
-            applying()
+            OwnerFixture.applying()
             WatchStateOwner.observerApply(tickets[round], "test.observer") { error("applied") }
-            reopen()
+            OwnerFixture.reopen()
             // The driver's run at this return to Open finds the job still running (deduped); only then does it end.
             Thread.sleep(200)
             release[round].complete(Unit)
@@ -462,9 +452,9 @@ class WatchedPullObserverTest {
         enter()
         eventually("the owed pull failed and the retry's job issued a ticket") { tickets.size == 2 }
         // Debt raised after the retry job's ticket: a phase refusal of an observer emission.
-        applying()
+        OwnerFixture.applying()
         assertNull(WatchStateOwner.observerApply(tickets[1], "test.observer") { error("applied") })
-        reopen()
+        OwnerFixture.reopen()
         // The driver's request at the return to Open joins the running retry job (read at once, as above).
         val retryJob = assertNotNull(watchedJobToken(), "the retry's job is in the slot")
         WatchStateOwner.runOwedPullIfNeeded()
@@ -744,7 +734,7 @@ class WatchedPullObserverTest {
         simkl.items = listOf(item("old"))
         simkl.keys.value = setOf("alias-1")
         runBlocking { withTimeout(5_000) { simkl.pullEntered.await() } }
-        applying() // the switch begins: the phase leaves Open, the old load stays Loaded until the install
+        val closed = OwnerFixture.applying() // the switch begins: the phase leaves Open, the old load stays Loaded until the install
         inFlight.complete(Unit)
         Thread.sleep(300)
         assertFalse("alias-1" in viewKeys(), "the in-flight pull's apply was not refused")
@@ -752,7 +742,7 @@ class WatchedPullObserverTest {
         simkl.keys.value = setOf("alias-2")
         Thread.sleep(300)
         assertEquals(1, simkl.pulls.get(), "an emission after the switch began pulled for the outgoing profile")
-        OwnerFixture.loadInApply(1, transitionId = 2, open = checkNotNull(open))
+        OwnerFixture.loadInApply(1, transitionId = 2, open = closed)
         assertTrue(seq() > s)
         assertFalse("alias-1" in viewKeys() || "alias-2" in viewKeys(), "the outgoing load's emissions applied")
     }
@@ -761,12 +751,12 @@ class WatchedPullObserverTest {
     @Test
     fun aClosedWindowWithTheSameSeqMakesTheEmissionWaitAndPullAfterOpen() {
         val s = observingSimkl()
-        applying()
+        OwnerFixture.applying()
         simkl.items = listOf(item("later"))
         simkl.keys.value = setOf("alias-w")
         Thread.sleep(300)
         assertEquals(0, simkl.pulls.get(), "pulled while the phase was closed")
-        reopen()
+        OwnerFixture.reopen()
         eventually("the emission pulled and applied after Open") { simkl.pulls.get() == 1 && "alias-w" in viewKeys() }
         assertEquals(s, seq())
         assertEquals(1, simkl.keys.subscriptionCount.value, "the observer is still running")
@@ -988,9 +978,9 @@ class WatchedPullObserverTest {
     fun deltaTheObserverDebtIsClearedOnlyAfterTheLastPage() {
         val s = enterOnNuvioDelta()
         val emission = watchedTicket()
-        applying()
+        OwnerFixture.applying()
         assertNull(WatchStateOwner.observerApply(emission, "test.observer") { error("applied") })
-        reopen()
+        OwnerFixture.reopen()
         assertTrue(owed(), "the refusal owes a pull")
         val page2Entered = CompletableDeferred<Unit>()
         val page2 = gate()

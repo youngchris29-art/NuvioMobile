@@ -32,13 +32,15 @@ enum IdentityFixture {
                       phase: IdentityPhase = IdentityPhaseOpen.shared,
                       kind: TransitionKind? = nil,
                       transitionId: Int64 = 0,
-                      recovery: RecoveryReason? = nil) -> IdentityState {
+                      recovery: RecoveryReason? = nil,
+                      releases: Int64 = 0) -> IdentityState {
         IdentityState(scope: IdentityScope(account: account, slot: slot),
                       epoch: IdentityEpoch(value: epoch),
                       phase: phase,
                       kind: kind,
                       transitionId: transitionId,
-                      recovery: recovery)
+                      recovery: recovery,
+                      releases: releases)
     }
 
     static func draining(_ kind: TransitionKind, epoch: Int64 = 1, slot: Int32 = 1, transitionId: Int64 = 7,

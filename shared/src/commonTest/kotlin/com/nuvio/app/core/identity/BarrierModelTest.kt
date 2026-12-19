@@ -24,6 +24,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -147,7 +148,7 @@ class BarrierModelTest {
         assertEquals(IdentityPhase.Open, last.state.phase)
         assertEquals(IdentityEpoch(5), last.state.epoch)
         assertEquals(IdentityScope(accountA, 3), last.state.scope)
-        assertEquals(IdentityState(IdentityScope(accountA, 3), IdentityEpoch(5), IdentityPhase.Open, null), last.published)
+        assertEquals(IdentityState(IdentityScope(accountA, 3), IdentityEpoch(5), IdentityPhase.Open, null, releases = 1), last.published)
     }
 
     @Test
@@ -269,7 +270,7 @@ class BarrierModelTest {
     fun selectInOrder() {
         val steps = run(open(), Begin(ProfileSelect), DrainEnded(DrainEnd.Settled), ApplyGate(), ApplyFinished(2))
         assertTrue(steps[2].has(Proceed))
-        assertEquals(IdentityState(IdentityScope(accountA, 2), IdentityEpoch(5), IdentityPhase.Open, null), steps[3].published)
+        assertEquals(IdentityState(IdentityScope(accountA, 2), IdentityEpoch(5), IdentityPhase.Open, null, releases = 1), steps[3].published)
     }
 
     @Test
@@ -279,7 +280,9 @@ class BarrierModelTest {
         assertFalse(steps.any { it.has(RunApply) })
         assertFalse(steps[1].hasType<CancelJobs>())
         assertTrue(steps[1].has(EndFailed))
-        assertEquals(IdentityState(s.scope, s.epoch, IdentityPhase.Open, null), steps[1].published)
+        // Revision 55 (the release rule): the identity is unchanged, and the return is still a new public value.
+        assertEquals(IdentityState(s.scope, s.epoch, IdentityPhase.Open, null, releases = s.releases + 1), steps[1].published)
+        assertNotEquals(s.toPublic(), steps[1].published, "a B3a return equal to the pre-Begin value (a StateFlow conflates it)")
     }
 
     /** Revision 8: B1→B10→DrainEnded(TeardownUnconfirmed) hits B4 (the op is Preempted), Closed until B12, one bump. */
@@ -351,7 +354,7 @@ class BarrierModelTest {
         )
         assertIs<IdentityPhase.Closed>(steps[3].state.phase) // drained still holds
         assertTrue(steps[4].has(RunApply))
-        assertEquals(IdentityState(IdentityScope(AccountKey.None, 1), IdentityEpoch(5), IdentityPhase.Open, null), steps[5].published)
+        assertEquals(IdentityState(IdentityScope(AccountKey.None, 1), IdentityEpoch(5), IdentityPhase.Open, null, releases = 1), steps[5].published)
     }
 
     @Test
@@ -372,7 +375,7 @@ class BarrierModelTest {
         assertEquals(DrainedStage.Draining, steps[0].state.drained?.stage) // B20a
         assertIs<IdentityPhase.Closed>(steps[0].state.phase) // not Draining while recovery holds
         assertTrue(steps[2].has(Proceed))
-        assertEquals(IdentityState(IdentityScope(accountA, 3), IdentityEpoch(5), IdentityPhase.Open, null), steps[3].published) // B7 clears it, one bump
+        assertEquals(IdentityState(IdentityScope(accountA, 3), IdentityEpoch(5), IdentityPhase.Open, null, releases = 2), steps[3].published) // B7 clears it, one bump; B8p and B7 each free
     }
 
     /** Re-read finding: a profile body that completed without applying leaves FailedApply set. */
@@ -517,7 +520,7 @@ class BarrierModelTest {
             WindowOpened(AccountWipe), BarrierEvent.WipeSucceeded, WindowAccount(AccountKey.None), WindowClosed(1), ApplyFinished(1),
         )
         assertIs<IdentityPhase.Applying>(steps[5].state.phase) // window closed, drained op still applying
-        assertEquals(IdentityState(IdentityScope(AccountKey.None, 1), IdentityEpoch(5), IdentityPhase.Open, null), steps[6].published)
+        assertEquals(IdentityState(IdentityScope(AccountKey.None, 1), IdentityEpoch(5), IdentityPhase.Open, null, releases = 2), steps[6].published)
     }
 
     @Test
@@ -753,6 +756,12 @@ class BarrierModelTest {
         val b3aNoWindow = event is DrainEnded && event.how == DrainEnd.TeardownUnconfirmed &&
             before.drained?.kind?.isProfileKind == true && before.drained.stage == DrainedStage.Draining && before.window == null
         assertEquals(if (settled && !b3aNoWindow) 1L else 0L, delta, "epoch delta on $event from $before")
+        // Revision 55 (the release rule): releases + 1 exactly on a step that frees the barrier (phase from
+        // Draining, Closed or Applying to Open or Recovery), unchanged otherwise; a freeing step always publishes.
+        fun IdentityPhase.free() = this is IdentityPhase.Open || this is IdentityPhase.Recovery
+        val freesNow = !before.phase.free() && after.phase.free()
+        assertEquals(if (freesNow) before.releases + 1 else before.releases, after.releases, "releases on $event from $before")
+        if (freesNow) assertNotNull(step.published, "a freeing step published nothing on $event")
         // Phase: Open iff no hold; Recovery iff only the recovery hold.
         assertEquals(after.phase is IdentityPhase.Open, after.drained == null && after.window == null && after.recovery == null)
         assertEquals(after.phase is IdentityPhase.Recovery, after.drained == null && after.window == null && after.recovery != null)

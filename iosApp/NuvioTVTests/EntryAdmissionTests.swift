@@ -114,6 +114,20 @@ final class EntryAdmissionTests: XCTestCase {
         }
     }
 
+    /// Identity spec revision 55 (the release rule): a B3a return between the select's final state and the tap
+    /// keeps the epoch and scope but is a new public value (`releases`), so E1 refuses it as identityMoved;
+    /// it only ever refuses more, never admits more, and the user taps again.
+    func testAB3aReturnBetweenTheSelectAndTheTapRefusesAsIdentityMoved() {
+        let admitted = input(.beforeSync, .openAndCurrent, .sameAccount, .sameId, .slotSameId, .sameId, .signedIn)
+        guard case .admit = EntryAdmission.decide(admitted) else { return XCTFail("the unmoved input was not admitted") }
+        let returned = IdentityFixture.state(account: account(.signedIn), slot: Self.slot, epoch: Self.epoch,
+                                             releases: admitted.final.releases + 1)
+        let moved = EntryAdmission.Input(stage: admitted.stage, final: admitted.final, current: returned, tapSlot: admitted.tapSlot,
+                                         tapAccount: admitted.tapAccount, tappedProfileId: admitted.tappedProfileId,
+                                         profiles: admitted.profiles)
+        XCTAssertEqual(EntryAdmission.decide(moved), .refuse(.identityMoved, .none), "an Open value equal but for releases was admitted")
+    }
+
     /// M6 (E7): a request without its tapped row is refused on every account, with its own reason.
     func testANilTappedRowIsRefusedOnEveryAccount() {
         for kind in Kind.allCases {

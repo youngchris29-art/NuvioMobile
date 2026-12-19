@@ -122,6 +122,33 @@ internal object OwnerFixture {
         }
     }
 
+    /** The Open value [applying] closed, for [reopen] (O1b review round 2, 2c-2). */
+    private var applyingFrom: BarrierState? = null
+
+    /**
+     * A profile apply window over the current value (phase Applying, the load in place). Returns the Open
+     * value it closed. Set through `setForTest`, so no `reduceStep` hook runs.
+     */
+    fun applying(transitionId: Long = 9): BarrierState {
+        val current = IdentityRuntime.snapshot()
+        applyingFrom = current
+        IdentityRuntime.setForTest(
+            current.copy(drained = DrainedOp(TransitionKind.ProfileSelect, DrainedStage.Applying, windowsAtBegin = 0, transitionId = transitionId)),
+        )
+        return current
+    }
+
+    /**
+     * The return to the Open value [applying] closed, as the real barrier publishes a B3a return after
+     * identity spec revision 55 (the release rule): the same epoch and scope, `releases + 1`, so the gate's
+     * StateFlow emits it and the driver sees the return (2c-2, 2c-9).
+     * It bumps `releases` and raises no departure debt (it skips `reduceStep`), so it never stands for a departure.
+     */
+    fun reopen() {
+        val open = checkNotNull(applyingFrom) { "reopen without applying" }
+        IdentityRuntime.setForTest(open.copy(releases = open.releases + 1))
+    }
+
     /** The slot's file as the load step reads it. */
     fun writeFile(slot: Int, entries: List<WatchProgressEntry>, stamp: StoredOwnerStamp?) {
         val key = watchProgressPayloadKey(slot)

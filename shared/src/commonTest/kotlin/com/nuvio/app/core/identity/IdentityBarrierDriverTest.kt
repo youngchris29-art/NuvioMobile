@@ -10,6 +10,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
@@ -127,7 +128,7 @@ class IdentityBarrierDriverTest {
         assertIs<TransitionResult.Failed>(IdentityBarrier.selectProfile(2))
         assertIs<IdentityPhase.Recovery>(IdentityGate.state.value.phase)
         val done = assertIs<TransitionResult.Done>(IdentityBarrier.selectProfile(3)) // B20a, then B7 clears
-        assertEquals(IdentityState(IdentityScope(accountA, 3), IdentityEpoch(2), IdentityPhase.Open, null), done.final)
+        assertEquals(IdentityState(IdentityScope(accountA, 3), IdentityEpoch(2), IdentityPhase.Open, null, releases = 2), done.final)
         assertEquals(accountA, assertNotNull(IdentityGate.currentToken()).scope.account)
     }
 
@@ -137,12 +138,15 @@ class IdentityBarrierDriverTest {
         val revoker = RecordingRevoker(log)
         IdentityRevocation.revoker = revoker
         IdentityRevocation.required = true
+        val before = IdentityGate.state.value
         val start = TimeSource.Monotonic.markNow()
         val failed = assertIs<TransitionResult.Failed>(IdentityBarrier.selectProfile(2))
         val elapsed = start.elapsedNow().inWholeMilliseconds
         // Lower bound only: the property is "not before the deadline"; an upper bound is a machine-speed margin.
         assertTrue(elapsed >= 2_000, "failed after $elapsed ms, before the deadline")
-        assertEquals(IdentityState(IdentityScope(accountA, 1), IdentityEpoch(1), IdentityPhase.Open, null), failed.final)
+        // B3a keeps the identity (same epoch and scope); revision 55 makes the return a new public value.
+        assertEquals(IdentityState(IdentityScope(accountA, 1), IdentityEpoch(1), IdentityPhase.Open, null, releases = 1), failed.final)
+        assertNotEquals(before, failed.final, "the B3a return published a value equal to the one before the select")
         assertEquals(0, log.count("apply 2"))
 
         // A second select whose teardown is acknowledged succeeds.

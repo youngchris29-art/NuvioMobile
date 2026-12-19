@@ -71,7 +71,6 @@ class OwedPullsOwnerIntegrationTest {
     private val mostWaiting = AtomicInteger()
     private val releases = Channel<Unit>(Channel.UNLIMITED)
     private val savedWait = WatchedRepository.retryWait
-    private var open: BarrierState? = null
 
     private val runner: suspend (Long, Long?, Boolean) -> PullJobEnd? = { s, generation, snapshot ->
         calls.incrementAndGet()
@@ -169,23 +168,14 @@ class OwedPullsOwnerIntegrationTest {
 
     private fun result(caller: Pair<CompletableDeferred<PullJobEnd?>, CallerBinding>): Boolean = OwedPulls.callerResult(caller.second, end(caller.first))
 
-    private fun applying() {
-        val current = IdentityRuntime.snapshot()
-        open = current
-        IdentityRuntime.setForTest(
-            current.copy(drained = DrainedOp(TransitionKind.ProfileSelect, DrainedStage.Applying, windowsAtBegin = 0, transitionId = 9)),
-        )
-    }
-
-    private fun reopen() = IdentityRuntime.setForTest(checkNotNull(open))
 
     /**
-     * The next `Open`: the reopen, then the driver's Open step (`runOwedPullIfNeeded`) applied here. A
-     * close and reopen to the same Open value can be conflated by the gate's StateFlow, so the driver's
-     * collector may never see the reopen; a driver run that does see it only joins what this one launched.
+     * The next `Open`: the reopen, then the driver's Open step (`runOwedPullIfNeeded`) applied here, so the
+     * driver's run happens at this point of the test. The reopen is a new public value (`releases`, identity
+     * spec revision 55), so the driver's collector also sees it; that run only joins what this one launched.
      */
     private fun nextOpen() {
-        reopen()
+        OwnerFixture.reopen()
         WatchStateOwner.runOwedPullIfNeeded()
     }
 
@@ -209,10 +199,10 @@ class OwedPullsOwnerIntegrationTest {
         val caller = request(snapshot = true)
         eventually("the caller's pull took its ticket") { ticketed.get() == 2 }
         val emission = ticket(OwnedStoreId.Watched)
-        applying()
+        OwnerFixture.applying()
         assertNull(WatchStateOwner.observerApply(emission, "test.observer") { error("applied") })
         assertTrue(owed(), "the refusal owes a pull")
-        reopen()
+        nextOpen() // 2c-9: the driver's run comes before the job's end, as the name says
         afterTicket = null
         held.complete(Unit)
         assertTrue(result(caller), "the caller's own pull applied after its request")
@@ -259,7 +249,7 @@ class OwedPullsOwnerIntegrationTest {
         assertTrue(waits.isEmpty(), "NotOwned was retried: $waits")
         assertEquals(2, calls.get())
         failing = false
-        applying()
+        OwnerFixture.applying()
         // The reopen is to an identical Open value, which the real barrier never produces (settle bumps the epoch), so the Open step is applied by hand.
         nextOpen()
         eventually("the next Open pulled the new source") { calls.get() == 3 && !owed() }
@@ -433,7 +423,7 @@ class OwedPullsOwnerIntegrationTest {
         val held = CompletableDeferred<Unit>().also { gate = it }
         val caller = request(snapshot = true)
         eventually("the caller's pull is running") { calls.get() == 2 }
-        applying()
+        OwnerFixture.applying()
         gate = null
         held.complete(Unit)
         assertNull(end(caller.first), "a pull with no ticket has no end value")
@@ -481,13 +471,13 @@ class OwedPullsOwnerIntegrationTest {
         val newer = ticket(OwnedStoreId.Progress)
         mark(newer)
         WatchStateOwner.progressPullFailed(older)
-        applying()
+        OwnerFixture.applying()
         assertTrue(covered(OwnedStoreId.Progress), "a pull that marked, or an older failure after a newer mark, recorded a failure")
-        reopen()
+        OwnerFixture.reopen()
         WatchStateOwner.progressPullFailed(ticket(OwnedStoreId.Progress))
-        applying()
+        OwnerFixture.applying()
         assertFalse(covered(OwnedStoreId.Progress), "a failure no later pull covers was not recorded")
-        reopen()
+        OwnerFixture.reopen()
         awaitOwnerJobsQuiet("the reopens")
     }
 
@@ -530,7 +520,7 @@ class OwedPullsOwnerIntegrationTest {
         WatchStateOwner.progressPullFailed(ticket(OwnedStoreId.Progress))
         assertFalse(covered(OwnedStoreId.Watched))
         assertFalse(covered(OwnedStoreId.Progress))
-        applying()
+        OwnerFixture.applying()
         assertFalse(covered(OwnedStoreId.Watched), "a watched failure was covered once the phase closed")
         assertFalse(covered(OwnedStoreId.Progress), "a progress failure was covered once the phase closed")
         // The reopen is to an identical Open value, which the real barrier never produces (settle bumps the epoch), so the Open step is applied by hand.

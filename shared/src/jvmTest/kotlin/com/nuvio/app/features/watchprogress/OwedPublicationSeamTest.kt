@@ -452,8 +452,9 @@ class OwedPublicationSeamTest {
     }
 
     /**
-     * The conflated return to Open (spec 4.2, K1 invariant): OpenReturned relies on the barrier's settle
-     * bumping the epoch on every return to Open. The `IdentityGate.state` collector is held (Default
+     * The conflated return to Open (spec 4.2, K1 invariant): OpenReturned relies on every return to Open
+     * being a new public value (the settle's epoch bump, and on a B3a return `releases`, identity spec
+     * revision 55). This test takes the epoch-bumping return. The `IdentityGate.state` collector is held (Default
      * starved) across Open(e), Applying, Open(e+1); the debt is recorded while Applying. The collector
      * resumes on Open(e+1) only, never having seen Applying, and drains it because the epoch differs.
      */

@@ -125,6 +125,12 @@ data class IdentityState(
     val transitionId: Long = 0,
     /** Revision 10: the recovery hold, if any (Swift retries only for FailedPublish, 4.7 rule B). */
     val recovery: RecoveryReason? = null,
+    /**
+     * Identity spec revision 55 (the release rule, 3.4): counts every step that frees the barrier, so
+     * every return from a closed period is a new public value (a B3a return keeps the epoch). Not
+     * identity: no token, verdict, epoch rule or scope reads it.
+     */
+    val releases: Long = 0,
 ) {
     val transitioning: Boolean get() = phase !is IdentityPhase.Open
 }

@@ -46,7 +46,6 @@ class OwedPullsOwnerTest {
 
     @Volatile
     private var gate: CompletableDeferred<Unit>? = null
-    private var open: BarrierState? = null
 
     /** A: the next watched run throws this after its gate, before its ticket (a provider load throwing). */
     @Volatile
@@ -97,15 +96,6 @@ class OwedPullsOwnerTest {
         eventually("the load's first owed pull applied") { calls() == 1 && !owed() }
     }
 
-    private fun applying() {
-        val current = IdentityRuntime.snapshot()
-        open = current
-        IdentityRuntime.setForTest(
-            current.copy(drained = DrainedOp(TransitionKind.ProfileSelect, DrainedStage.Applying, windowsAtBegin = 0, transitionId = 9)),
-        )
-    }
-
-    private fun reopen() = IdentityRuntime.setForTest(checkNotNull(open))
 
     private fun eventually(what: String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
         val start = TimeSource.Monotonic.markNow()
@@ -130,7 +120,7 @@ class OwedPullsOwnerTest {
     fun aPhaseRefusalAndItsDebtShareOneCommitHoldSoTheReturnToOpenPullsOnce() {
         enter()
         val emission = watchedTicket()
-        applying()
+        OwnerFixture.applying()
         var holds = 0
         IdentityLocks.lockTraceForTest = { if (it == "commit" && IdentityLocks.applyDepth > 0) holds += 1 }
         try {
@@ -140,7 +130,7 @@ class OwedPullsOwnerTest {
         }
         assertEquals(1, holds, "the refused section and its Refused took more than one commit hold")
         assertTrue(owed(), "the refusal of a current emission owes a pull")
-        reopen()
+        OwnerFixture.reopen()
         eventually("the return to Open pulled the debt") { calls() == 2 && !owed() }
         assertEquals(2, calls(), "one pull followed the refusal")
     }
