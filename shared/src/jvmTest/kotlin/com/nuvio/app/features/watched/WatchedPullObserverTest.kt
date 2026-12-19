@@ -33,6 +33,7 @@ import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.awaitOwnerJobsQuiet
 import com.nuvio.app.features.watchstate.awaitWatchedScopeQuiet
 import com.nuvio.app.features.watchstate.ownerJobsEnded
+import com.nuvio.app.features.watchstate.watchedJobToken
 import com.nuvio.app.features.watchstate.joinWatchedLaunches
 import com.nuvio.app.features.watchstate.watchedObserverJob
 import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
@@ -391,8 +392,11 @@ class WatchedPullObserverTest {
         assertNull(WatchStateOwner.observerApply(tickets[0], "test.observer") { error("applied") })
         reopen()
         // The return to Open finds the same seq's job running: it joins it (4.22 `rewake`), no second
-        // job. The final counts below are the signal: a second job here would make them three.
+        // job. The final counts cannot show a second one (it would clear the debt, and the first job's
+        // late end would then pull nothing), so the watched slot's job is read as soon as the request returns.
+        val running = assertNotNull(watchedJobToken(), "the first owed pull's job is in the slot")
         WatchStateOwner.runOwedPullIfNeeded()
+        assertEquals(running, watchedJobToken(), "the return to Open launched a second job instead of joining the running one")
         assertEquals(1, tickets.size)
         first.complete(Unit)
         eventually("the job end issued one more pull") { tickets.size == 2 && !owed() }
@@ -461,8 +465,10 @@ class WatchedPullObserverTest {
         applying()
         assertNull(WatchStateOwner.observerApply(tickets[1], "test.observer") { error("applied") })
         reopen()
-        // The driver's request at the return to Open joins the running retry job.
+        // The driver's request at the return to Open joins the running retry job (read at once, as above).
+        val retryJob = assertNotNull(watchedJobToken(), "the retry's job is in the slot")
         WatchStateOwner.runOwedPullIfNeeded()
+        assertEquals(retryJob, watchedJobToken(), "the return to Open launched a second job instead of joining the retry's")
         assertEquals(2, tickets.size)
         assertTrue(owed())
         retryGate.complete(Unit)
@@ -808,7 +814,8 @@ class WatchedPullObserverTest {
         }
         assertEquals(listOf(0, 0, 0), listOf(trakt, simkl, mdbList).map { it.pulls.get() }, "a provider was fetched")
         assertEquals(callsBefore, nuvio.deltaCalls.get(), "Nuvio was fetched")
-        assertTrue(WatchStateOwner.pullCovered(OwnedStoreId.Watched), "the stale pull recorded a failure")
+        // Code review round 2 (2c-5): no "recorded no failure" check here. A stale seq takes no ticket, and
+        // the stale rule refuses any failure of a seq that is not loaded, so coverage cannot change.
     }
 
     /**

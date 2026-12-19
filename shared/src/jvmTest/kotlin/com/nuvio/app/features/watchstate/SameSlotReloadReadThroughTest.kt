@@ -30,6 +30,7 @@ import com.nuvio.app.features.watchprogress.sweepSnapshot
 import com.nuvio.app.features.watchprogress.toStoredStamp
 import com.nuvio.app.features.watchprogress.watchProgressPayloadKey
 import com.nuvio.app.features.watchprogress.watchedQuarantineStore
+import com.nuvio.app.features.watchstate.rules.OwedPullsState
 import com.nuvio.app.features.watchstate.rules.PersistDropReason
 import com.nuvio.app.features.watchstate.rules.PersistOutput
 import com.nuvio.app.features.watchstate.rules.PersistRequest
@@ -232,6 +233,30 @@ internal fun awaitOwnerJobsQuiet(what: String, timeoutMs: Long = 5_000) =
 /** Round 2: WatchedRepository's account scope has no job left but the observer (the sends and D7's retries have ended). */
 internal fun awaitWatchedScopeQuiet(what: String, timeoutMs: Long = 5_000) =
     awaitScopesQuiet(what, timeoutMs, scopes = { listOf(watchedAccountScopeJob()) }, except = { setOf(watchedObserverJob()) })
+
+/**
+ * Code review round 2 (2c-3): both scopes quiet in one pass. An owner job's failure launches its D7
+ * retry on WatchedRepository's account scope before the job ends, and the retry's pull runs on the
+ * owner's scope, so each scope is read again on every pass until one finds neither has a job left.
+ */
+internal fun awaitOwnerAndWatchedQuiet(what: String, timeoutMs: Long = 5_000) =
+    awaitScopesQuiet(
+        what, timeoutMs,
+        scopes = { listOf(ownerScopeJob(), watchedAccountScopeJob()) },
+        except = { setOf(ownerDriverJob(), watchedObserverJob()) },
+    )
+
+/**
+ * Code review round 2 (2c-1): the token of the watched store's running job in the owner's pull state,
+ * read reflectively under the commit lock (the field is private; no production seam). A launch in place
+ * of a join puts a new token in the slot in the same hold that decides it, so a token unchanged across a
+ * request means the request joined, whether or not either job has run yet. Watched only: the owner's
+ * scope also runs the progress store's pulls (`runOwedPullIfNeeded` requests both), which a count of
+ * its jobs cannot tell apart.
+ */
+internal fun watchedJobToken(): Long? = IdentityLocks.withCommit {
+    (WatchStateOwner::class.java.getDeclaredField("pulls").apply { isAccessible = true }.get(WatchStateOwner) as OwedPullsState).watched.job?.token
+}
 
 abstract class SameSlotReloadReadThroughTest {
     private class QuietAdapter : WatchedSyncAdapter {

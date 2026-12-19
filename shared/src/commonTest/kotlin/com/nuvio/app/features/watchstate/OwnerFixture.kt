@@ -203,6 +203,15 @@ internal fun resetOwnerJobsForTest(timeoutMs: Long = OWNER_JOB_JOIN_TIMEOUT_MS, 
 }
 
 /**
+ * Code review round 2 (2c-6): ends the owner and joins every job it cancelled, so a test's counters then
+ * show every pull that was launched, on both legs. A pull job starts `ATOMIC` (WatchStateOwner
+ * `launchPull`), so even one cancelled here before it was dispatched runs its runner up to the runner's
+ * first suspension: a runner that counts before it suspends has counted it. Call it last; the owner is
+ * reset, and the class's tear-down resets it again.
+ */
+internal fun endOwnerJoiningItsPulls() = resetOwnerJobsForTest()
+
+/**
  * Test hygiene G6 (2026-12-18): the seams tests replace, back to the production defaults. Each lambda
  * here is the default its declaration carries (WatchedRepository.kt, WatchingActions.kt), written
  * again because the declarations keep no copy; change both together. One seam is NOT restored, as

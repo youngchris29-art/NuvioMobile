@@ -254,7 +254,8 @@ class OwedPullsOwnerIntegrationTest {
         failCause = TraktTokenUnavailableCause.NotOwned
         WatchStateOwner.runOwedPullIfNeeded()
         eventually("the new source's pull failed") { calls.get() == 2 && failureRecorded() }
-        awaitOwnerJobsQuiet("the failed pull")
+        // Code review round 2 (2c-3): a retry is launched on WR's account scope, so both scopes are awaited in one pass.
+        awaitOwnerAndWatchedQuiet("the failed pull")
         assertTrue(waits.isEmpty(), "NotOwned was retried: $waits")
         assertEquals(2, calls.get())
         failing = false
@@ -306,7 +307,8 @@ class OwedPullsOwnerIntegrationTest {
         eventually("B's first retry failed and its second waits") { waits.size == 2 && calls.get() == 3 }
         releases.trySend(Unit)
         eventually("B's second retry pulled") { calls.get() == 4 }
-        awaitOwnerJobsQuiet("B's second retry")
+        // 2c-3: a third retry would be launched on WR's account scope as the owner job fails; both are awaited.
+        awaitOwnerAndWatchedQuiet("B's second retry")
         assertEquals(listOf(60.seconds, 5.minutes), waits.toList(), "A's failure changed B's retries")
         assertEquals(1, mostWaiting.get(), "two retries waited at once")
         assertEquals(0, waiting.get(), "a third retry waits")
@@ -371,13 +373,16 @@ class OwedPullsOwnerIntegrationTest {
     @Test
     fun withNoWatchedRunnerTheDriverAndACallerChangeNothing() {
         enter(watchedPull = null)
-        val owedBefore = owed()
+        // Code review round 2 (2c-4): this class's counting runner is not installed here, and the store is
+        // owed through its null mark whatever runs, so neither can show a job. A job launched with no
+        // runner throws before any ticket and records a failure (`Threw`), which uncovers the store, so
+        // coverage is read before the requests and again once every owner job has ended.
+        assertTrue(WatchStateOwner.pullCovered(OwnedStoreId.Watched), "a failure was recorded before the requests")
         WatchStateOwner.runOwedPullIfNeeded()
         assertNull(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(seq(), sourceMatches = true, snapshot = true) }, "a caller was admitted with no runner")
         assertFalse(runBlocking { withTimeout(10_000) { WatchedRepository.requestPull(seq(), WatchProgressSource.NUVIO_SYNC, snapshot = true) } })
         awaitOwnerJobsQuiet("the requests")
-        assertEquals(owedBefore, owed(), "a request with no runner changed what the store owes")
-        assertEquals(0, calls.get())
+        assertTrue(WatchStateOwner.pullCovered(OwnedStoreId.Watched), "a request with no runner ran a job that failed")
     }
 
     /** Waiters: two callers join one job; the first's wait is cancelled, and the second still gets the job's result. */

@@ -380,6 +380,13 @@ class OwedPublicationSeamTest {
     @Test
     fun aRefusalDecidedAfterTheReturnToOpenIsNotOwedAndPublishes() {
         enter(WatchProgressSource.TRAKT)
+        // Code review round 2 (2c-10): as in the Held test below, one known emission, awaited by its own
+        // published row, puts every earlier providerChanged emission behind us, so none is refused inside
+        // the Applying window and logs the lines this test's last checks reject.
+        val sync = "tt-order-b-sync-$nonce"
+        TraktProgressRepository.seedRemoteForTest(listOf(series(sync)))
+        awaitView("the known emission's providerChanged section published") { sync in viewShows() }
+        drainLogs()
         val show = "tt-order-b-$nonce"
         holdApplying()
         drainDefault(rounds = 3) // the driver has seen the Applying phase

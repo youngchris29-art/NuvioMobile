@@ -80,7 +80,14 @@ class OwedPullsModelTest {
         var applied = false
     }
 
-    private class Waiter(val token: Long, val binding: CallerBinding, val sense: Int, val demandAt: Long, val debtAtAdmission: Boolean, val joined: Boolean)
+    /**
+     * Code review round 2 (2c-8): [seq] and [generation] are the shadow model's own, read when it admitted
+     * the caller, so P5 checks the reducer's [binding] against them instead of trusting it.
+     */
+    private class Waiter(
+        val token: Long, val binding: CallerBinding, val sense: Int, val demandAt: Long, val debtAtAdmission: Boolean, val joined: Boolean,
+        val seq: Long, val generation: Long,
+    )
 
     private class Sim(val rnd: Random, val c: Counters) {
         var step = 0
@@ -245,14 +252,14 @@ class OwedPullsModelTest {
             if (owes) {
                 if (launch != null && !launch.snapshot) fail("[P13] a sense-1 caller launched a delta")
                 if (running != null && launch != null) fail("[P12] a sense-1 caller launched while a job of its key ran")
-                waiters += Waiter(join.token, join.binding, 1, checkNotNull(demandAt), debt, launch == null)
+                waiters += Waiter(join.token, join.binding, 1, checkNotNull(demandAt), debt, launch == null, seq, gen[w.ordinal])
             } else {
                 need[w.ordinal] = c0
                 if (launch != null) {
                     c.hit("sense-2 launched")
                     if (launch.snapshot != snapshot) fail("[P13] a sense-2 caller launched with ${launch.snapshot}, asked $snapshot")
                 }
-                waiters += Waiter(join.token, join.binding, 2, c0, debt, launch == null)
+                waiters += Waiter(join.token, join.binding, 2, c0, debt, launch == null, seq, gen[w.ordinal])
             }
             if (launch == null) {
                 val job = runners.firstOrNull { it.token == join.token }
@@ -477,8 +484,8 @@ class OwedPullsModelTest {
             for (w in done) {
                 val actual = OwedPulls.callerResult(w.binding, end)
                 val t = end?.ticket
-                val expected = end?.outcome == OwedPullJobOutcome.Succeeded && t != null && t.seq == w.binding.seq &&
-                    t.generation == w.binding.generation && t.issuedAt > w.demandAt
+                val expected = end?.outcome == OwedPullJobOutcome.Succeeded && t != null && t.seq == w.seq &&
+                    t.generation == w.generation && t.issuedAt > w.demandAt
                 if (actual != expected) fail("[P5] sense-${w.sense} caller told $actual, the oracle expects $expected (binding ${w.binding}, demand ${w.demandAt}, end $end)")
                 when {
                     w.sense == 1 && actual -> c.hit("sense-1 join told refreshed")

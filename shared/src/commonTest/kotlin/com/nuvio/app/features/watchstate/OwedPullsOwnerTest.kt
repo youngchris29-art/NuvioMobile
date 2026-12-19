@@ -186,6 +186,8 @@ class OwedPullsOwnerTest {
         assertFalse(runBlocking { withTimeout(10_000) { request.await() } }, "A's request was told B's pull refreshed it")
         eventually("B's pull applied") { !owed() }
         WatchStateOwner.runOwedPullIfNeeded()
+        // Code review round 2 (2c-6): a B job launched in error counts only once it runs, so every job is joined first.
+        endOwnerJoiningItsPulls()
         assertEquals(2, calls(), "one B fetch")
     }
 
@@ -265,5 +267,8 @@ class OwedPullsOwnerTest {
             WatchStateOwner.runOwedPullIfNeeded()
             progressCalls() >= 2
         }
+        // Code review round 2 (2c-7): the check above can run before the cancelled job's end is applied;
+        // a second launch needs the slot cleared, so the first job's end has been applied by now.
+        assertTrue(WatchStateOwner.pullCovered(OwnedStoreId.Progress), "the cancelled progress pull's end recorded a failure")
     }
 }
