@@ -1754,11 +1754,11 @@ object WatchProgressRepository {
         videoIds: Collection<String>,
         parentMetaId: String? = null,
     ) {
+        ensureLoaded()
         if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
             WatchStateOwner.sectionCurrent("clearProgress") { clearProgress(videoIds, parentMetaId) }
             return
         }
-        ensureLoaded()
         if (videoIds.isEmpty()) return
 
         activeProgressProvider()?.let { provider ->
@@ -1796,11 +1796,11 @@ object WatchProgressRepository {
         seasonNumber: Int? = null,
         episodeNumber: Int? = null,
     ) {
+        ensureLoaded()
         if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
             WatchStateOwner.sectionCurrent("removeProgress") { removeProgress(contentId, seasonNumber, episodeNumber) }
             return
         }
-        ensureLoaded()
         val normalizedContentId = contentId.trim()
         if (normalizedContentId.isBlank()) return
 
@@ -1865,11 +1865,11 @@ object WatchProgressRepository {
      * For the tvOS mpv player undoing the resume saves of a stream that turned live.
      */
     fun restoreLocalEntriesForVideo(videoId: String, entries: List<WatchProgressEntry>) {
+        ensureLoaded()
         if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
             WatchStateOwner.sectionCurrent("restoreLocalEntries") { restoreLocalEntriesForVideo(videoId, entries) }
             return
         }
-        ensureLoaded()
         val plan = planLocalProgressRestore(current = localEntriesSnapshot(), videoId = videoId, captured = entries)
         if (plan.upserts.isEmpty() && plan.removals.isEmpty()) return
         val provider = activeProgressProvider()
