@@ -923,7 +923,7 @@ data class LoadTicket(
     val store: OwnedStoreId = OwnedStoreId.Progress,
     val issuedAt: Long = 0,
 ) {
-    val stamp: PullTicketStamp get() = PullTicketStamp(seq, issuedAt)
+    val stamp: PullTicketStamp get() = PullTicketStamp(seq, issuedAt, sourceGeneration)
 
     internal fun facts(cursor: Long?) = PullTicketFacts(seq, sourceGeneration, cursor ?: 0L, providerLabel = null)
 }

@@ -26,7 +26,7 @@ class OwedPullAfterJobTest {
         OwedPullJobOutcome.Obsolete(PullDropReason.SourceChanged),
         OwedPullJobOutcome.Failed,
     )
-    private val ticket = PullTicketStamp(seq = 3, issuedAt = 5)
+    private val ticket = PullTicketStamp(seq = 3, issuedAt = 5, generation = 0)
     private val loadSeqs: List<Long?> = listOf(null, 3L, 4L)
     private val lastPulled = listOf(-1L, 3L, 4L)
     private val observerDebts: List<ObserverDebt?> = buildList {
@@ -120,7 +120,7 @@ class OwedPullAfterJobTest {
         var counter = 10L
         var scheduled = 0
         repeat(100) {
-            val t = PullTicketStamp(seq = 3, issuedAt = ++counter)
+            val t = PullTicketStamp(seq = 3, issuedAt = ++counter, generation = 0)
             val debt = OwedPullDebt(loadSeq = 3, lastPulledSeq = 2, observerDebt = ObserverDebt(3, at = ++counter))
             if (OwedPullAfterJob.decide(OwedPullJobOutcome.Failed, t, debt, IdentityPhase.Open) != OwedPullAfterJobAction.None) scheduled++
         }
@@ -131,7 +131,7 @@ class OwedPullAfterJobTest {
     fun anOlderPullEndingAfterARefusalSchedulesExactlyOneMorePull() {
         var counter = 0L
         // The return to Open: the driver issues ticket A for seq 3; the phase then refuses an emission.
-        val a = PullTicketStamp(3, ++counter)
+        val a = PullTicketStamp(3, ++counter, 0)
         var od = ObserverDebt.decide(
             ObserverDebtEvent.Emission(3, PullApplyOutcome.Apply(true), phaseRefused = true, counter = ++counter), null,
         )
@@ -142,7 +142,7 @@ class OwedPullAfterJobTest {
             OwedPullAfterJob.decide(OwedPullJobOutcome.Succeeded, a, OwedPullDebt(3, 3, od), IdentityPhase.Open),
         )
         // The fresh ticket B covers it; B's end schedules nothing more.
-        val b = PullTicketStamp(3, ++counter)
+        val b = PullTicketStamp(3, ++counter, 0)
         od = ObserverDebt.decide(ObserverDebtEvent.PullApplied(b), od)
         assertEquals(null, od)
         assertEquals(

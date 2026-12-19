@@ -28,7 +28,7 @@ class ObserverDebtTest {
         for (s in seqs) for (apply in applies) for (refused in listOf(false, true)) for (c in counters) {
             add(ObserverDebtEvent.Emission(s, apply, refused, c))
         }
-        for (s in seqs) for (at in counters) add(ObserverDebtEvent.PullApplied(PullTicketStamp(s, at)))
+        for (s in seqs) for (at in counters) add(ObserverDebtEvent.PullApplied(PullTicketStamp(s, at, 0)))
         for (s in seqs) add(ObserverDebtEvent.Installed(s))
     }
 
@@ -87,11 +87,11 @@ class ObserverDebtTest {
     @Test
     fun onlyATicketOfTheSameSeqIssuedAfterTheRefusalClears() {
         val debt = ObserverDebt(3, 5)
-        assertNull(ObserverDebt.decide(ObserverDebtEvent.PullApplied(PullTicketStamp(3, 6)), debt))
-        assertEquals(debt, ObserverDebt.decide(ObserverDebtEvent.PullApplied(PullTicketStamp(3, 5)), debt), "[O1b D4] equal counter is not after")
-        assertEquals(debt, ObserverDebt.decide(ObserverDebtEvent.PullApplied(PullTicketStamp(3, 4)), debt), "[O1b D4] earlier ticket")
-        assertEquals(debt, ObserverDebt.decide(ObserverDebtEvent.PullApplied(PullTicketStamp(4, 9)), debt), "[O1b D4] other seq")
-        assertEquals(debt, ObserverDebt.decide(ObserverDebtEvent.PullApplied(PullTicketStamp(2, 9)), debt), "[O1b D4] other seq")
+        assertNull(ObserverDebt.decide(ObserverDebtEvent.PullApplied(PullTicketStamp(3, 6, 0)), debt))
+        assertEquals(debt, ObserverDebt.decide(ObserverDebtEvent.PullApplied(PullTicketStamp(3, 5, 0)), debt), "[O1b D4] equal counter is not after")
+        assertEquals(debt, ObserverDebt.decide(ObserverDebtEvent.PullApplied(PullTicketStamp(3, 4, 0)), debt), "[O1b D4] earlier ticket")
+        assertEquals(debt, ObserverDebt.decide(ObserverDebtEvent.PullApplied(PullTicketStamp(4, 9, 0)), debt), "[O1b D4] other seq")
+        assertEquals(debt, ObserverDebt.decide(ObserverDebtEvent.PullApplied(PullTicketStamp(2, 9, 0)), debt), "[O1b D4] other seq")
     }
 
     // ---------------------------------------------------------------- named cases (B-T5)
@@ -99,7 +99,7 @@ class ObserverDebtTest {
     private var counter = 0L
     private fun next() = ++counter
     private fun refusal(seq: Long) = ObserverDebtEvent.Emission(seq, PullApplyOutcome.Apply(true), phaseRefused = true, counter = next())
-    private fun ticket(seq: Long) = PullTicketStamp(seq, next())
+    private fun ticket(seq: Long) = PullTicketStamp(seq, next(), 0)
 
     @Test
     fun refusalBeforeTheInstallIsMootUnderTheNewSeq() {

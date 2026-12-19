@@ -6,8 +6,7 @@ package com.nuvio.app.features.watchstate.rules
  * covers it, and a newer install makes it moot (that load owes its own pull).
  */
 
-/** What the debt rules read from a pull ticket: its load [seq] and [issuedAt], the owner's debt counter at issue. */
-data class PullTicketStamp(val seq: Long, val issuedAt: Long)
+// PullTicketStamp moved to OwedPulls.kt (4.22 E, D: it carries the ticket's source generation).
 
 sealed interface ObserverDebtEvent {
     /**
