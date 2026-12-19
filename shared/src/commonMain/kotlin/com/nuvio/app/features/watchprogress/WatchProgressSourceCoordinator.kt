@@ -131,6 +131,8 @@ class WatchProgressSourceTransitionRunner(
             }
             val watchedChanged = activateWatchedSourceFor?.invoke(context) ?: false.also { activateWatchedSource(context.effectiveSource) }
             activateProgressSourceFor?.invoke(context) ?: activateProgressSource(context.effectiveSource)
+            // O1b 4.24 P20 (3a3-3): an activation that changed a source forgets the last success; only a transition that refreshes both legs after it sets it again.
+            if (changed || watchedChanged) lastAppliedContext = null
             Triple(previous, changed, watchedChanged)
         }
 
