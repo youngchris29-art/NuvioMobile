@@ -285,6 +285,14 @@ internal object IdentityRuntime {
     @Volatile
     var applyStartHooks: List<() -> Unit> = emptyList()
 
+    /**
+     * O1b L2 (4.23): run under the commit lock in the reducing section that moves the phase out of `Open`
+     * (to Draining, Closed, Applying or Recovery), after the phase write and before the apply-start hook
+     * and the publication. The same rule as [applyStartHooks]: nonblocking field writes only.
+     */
+    @Volatile
+    var departureHooks: List<() -> Unit> = emptyList()
+
     /** The account of the last Open period; a settle to Open with another account fires afterAccountOpen (4.5, revision 8). */
     private var lastOpenAccount: AccountKey = model.scope.account
 
@@ -312,6 +320,7 @@ internal object IdentityRuntime {
         val before = model.phase
         model = step.state
         val after = model.phase
+        if (before is IdentityPhase.Open && after !is IdentityPhase.Open) departureHooks.forEach { it() }
         // Ownership spec 2.6: the apply-start hook, in the reducing section that moves the phase to
         // Applying or Closed. Hooks are field writes under later plain locks (2.11): nonblocking.
         if (after != before && (after is IdentityPhase.Applying || after is IdentityPhase.Closed)) {
@@ -364,6 +373,7 @@ internal object IdentityRuntime {
         authSerial = { serial }
         this.activeSlot = activeSlot ?: { slot }
         applyStartHooks = emptyList()
+        departureHooks = emptyList()
     }
 
     /** Tests only: replace the model (a concrete state for the gate tests). */

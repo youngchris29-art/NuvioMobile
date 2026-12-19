@@ -180,6 +180,7 @@ object WatchStateOwner {
             watchedPull?.let { put(OwnedStoreId.Watched, it) }
         }
         IdentityRuntime.applyStartHooks = IdentityRuntime.applyStartHooks + ::onApplyStartLocked
+        IdentityRuntime.departureHooks = IdentityRuntime.departureHooks + ::onDepartLocked
         IdentityLocks.withCommit { _view.value = WatchView.empty(load.seq, baseMode = false) }
         driverJob?.cancel()
         driverJob = scope.launch {
@@ -812,6 +813,11 @@ object WatchStateOwner {
         applyStartTargets.forEach { it() }
     }
 
+    /** O1b L2 (4.23): the phase left `Open`; a departure owes each store a pull of the loaded seq (no output, nothing with no load). */
+    private fun onDepartLocked() {
+        OwnedStoreId.entries.forEach { pullsLocked(it, PullsEvent.Departed(it)) }
+    }
+
     // ================================================================================== owed pulls
 
     /** 2.6 Pulls step 4: on each return to Open (the driver) and from WPSC, `Request(Owed)` for each store in one commit hold. */
@@ -901,6 +907,9 @@ object WatchStateOwner {
     // ======================================================================================== tests
 
     internal fun loadStateForTest(): LoadState = loadState()
+
+    /** Tests (commonTest): the pull jobs launched and not yet ended (a launch adds its handle in the same hold an end removes one). */
+    internal fun pullJobsInFlightForTest(): Int = IdentityLocks.withCommit { handles.size }
 
     /**
      * Tests: the owner back to nothing loaded. O1b flake isolation (reading 2026-12-18, D1): the

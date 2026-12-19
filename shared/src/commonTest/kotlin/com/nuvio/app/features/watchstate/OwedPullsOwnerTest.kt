@@ -1,9 +1,13 @@
 package com.nuvio.app.features.watchstate
 
+import com.nuvio.app.core.identity.BarrierEvent
 import com.nuvio.app.core.identity.BarrierState
 import com.nuvio.app.core.identity.CommitKind
 import com.nuvio.app.core.identity.DrainedOp
+import com.nuvio.app.core.identity.DrainEnd
 import com.nuvio.app.core.identity.DrainedStage
+import com.nuvio.app.core.identity.IdentityImmediate
+import com.nuvio.app.core.identity.IdentityPhase
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.TransitionKind
@@ -27,6 +31,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -260,5 +265,194 @@ class OwedPullsOwnerTest {
         // Code review round 2 (2c-7): the check above can run before the cancelled job's end is applied;
         // a second launch needs the slot cleared, so the first job's end has been applied by now.
         assertTrue(WatchStateOwner.pullCovered(OwnedStoreId.Progress), "the cancelled progress pull's end recorded a failure")
+    }
+
+    // ============================================================ L2 (4.23): a departure owes each store, through real reduceStep steps
+
+    private val progressTickets = mutableListOf<LoadTicket>()
+
+    /** Takes a progress ticket and marks it, as WatchProgressRepository's refresh does. */
+    private val markingProgressRunner: suspend (Long) -> Unit = { s ->
+        synchronized(lock) { progressCalls += 1 }
+        takeTicket(s, OwnedStoreId.Progress)?.let { t -> synchronized(lock) { progressTickets += t }; mark(s, t) }
+    }
+
+    private fun takeTicket(s: Long, store: OwnedStoreId): LoadTicket? =
+        (WatchStateOwner.section(Binding.Load(s), "test.ticket.$store", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, store) } as? SectionResult.Done)?.value
+
+    private fun mark(s: Long, t: LoadTicket) = WatchStateOwner.section(Binding.Load(s), "test.pulled") { WatchStateOwner.markPulledLocked(t) } is SectionResult.Done
+
+    private fun progressOwed() = WatchStateOwner.isPullOwed(OwnedStoreId.Progress)
+
+    /** Every pull job the owner launched has ended (no fixed wait). */
+    private fun awaitPullsQuiet(what: String) = eventually("$what: the owner's pull jobs ended") { WatchStateOwner.pullJobsInFlightForTest() == 0 }
+
+    /** Both stores loaded and pulled once, every first job ended. */
+    private fun enterBothPulled() {
+        OwnerFixture.enter(slot = 1, watchedPull = runner, owedPull = markingProgressRunner)
+        eventually("both stores' first pulls applied") { calls() == 1 && progressCalls() == 1 && !owed() && !progressOwed() }
+        awaitPullsQuiet("the first pulls")
+    }
+
+    private fun begin() = IdentityRuntime.reduce(BarrierEvent.Begin(TransitionKind.ProfileSelect))
+
+    /** B3a: the profile drain's teardown was not confirmed; the barrier returns to the same `Open`. */
+    private fun b3a() = IdentityRuntime.reduce(BarrierEvent.DrainEnded(DrainEnd.TeardownUnconfirmed))
+
+    /** A no-op profile apply: the drain settles, the gate admits the apply, and it applies nothing. */
+    private fun noOpApply() {
+        IdentityRuntime.reduce(BarrierEvent.DrainEnded(DrainEnd.Settled))
+        IdentityRuntime.reduce(BarrierEvent.ApplyGate())
+        IdentityRuntime.reduce(BarrierEvent.ApplyFinished(1, applied = false))
+    }
+
+    /**
+     * L2 (4.23), 2b4-1 with B3a: both stores pulled; a profile select begins (Draining, the departure); an
+     * activity sync's refresh is refused for both stores (`Start` under Draining) and the sync step reads
+     * both covered; B3a returns to the same load. Each store is pulled exactly once more and neither is owed.
+     */
+    @Test
+    fun aDrainThatReturnsToTheSameLoadPullsEachStoreOnce() = returnToTheSameLoad("B3a") { b3a() }
+
+    /** The same with a no-op profile apply (`ApplyFinished(applied = false)`) in place of B3a. */
+    @Test
+    fun aNoOpProfileApplyThatReturnsToTheSameLoadPullsEachStoreOnce() = returnToTheSameLoad("a no-op apply") { noOpApply() }
+
+    private fun returnToTheSameLoad(how: String, ret: () -> Unit) {
+        enterBothPulled()
+        val s = seq()
+        begin()
+        assertIs<IdentityPhase.Draining>(IdentityRuntime.snapshot().phase)
+        for (store in OwnedStoreId.entries) {
+            assertNull(takeTicket(s, store), "$store's sync refresh took a ticket under Draining")
+            assertTrue(WatchStateOwner.pullCovered(store), "$store: the sync step reads the refused refresh covered")
+            assertTrue(WatchStateOwner.isPullOwed(store), "$store is owed by the departure while closed (P15)")
+        }
+        ret()
+        assertIs<IdentityPhase.Open>(IdentityRuntime.snapshot().phase, how)
+        eventually("$how: each store pulled at the return") { calls() == 2 && progressCalls() == 2 && !owed() && !progressOwed() }
+        awaitPullsQuiet("$how: the return's pulls")
+        assertEquals(2, calls(), "$how: watched pulls")
+        assertEquals(2, progressCalls(), "$how: progress pulls")
+        assertEquals(s, seq(), "$how: the load is the same")
+    }
+
+    /**
+     * L2 (4.23), the inferred step: signed in with both stores pulled, a same-account serial change opens
+     * a window, the chain ends and the window closes with nothing published. Both stores are pulled exactly
+     * once and the load seq is unchanged.
+     */
+    @Test
+    fun aSameAccountSerialWindowOwesBothStores() {
+        enterBothPulled()
+        val s = seq()
+        IdentityImmediate.serialChanging()
+        assertFalse(IdentityRuntime.snapshot().phase is IdentityPhase.Open, "the serial window closed the phase")
+        assertTrue(owed() && progressOwed(), "both stores are owed by the window's departure")
+        IdentityImmediate.chainEnded()
+        assertIs<IdentityPhase.Open>(IdentityRuntime.snapshot().phase)
+        eventually("both stores pulled after the window") { calls() == 2 && progressCalls() == 2 && !owed() && !progressOwed() }
+        awaitPullsQuiet("the window's pulls")
+        assertEquals(2, calls())
+        assertEquals(2, progressCalls())
+        assertEquals(s, seq(), "the window kept the load")
+    }
+
+    /**
+     * L2 (4.23), production's shape of a refusal: a real Begin and drain, an observer emission refused while
+     * the apply runs (R3; a drain admits it, R7 refuses only `Start`), then an apply that applies nothing
+     * returns to the same load. The return pulls the watched store once, serving both the departure's debt
+     * and the refusal's. It is not a B3a case: B3a returns from Draining, where an observer write is admitted
+     * and only `Start` is refused, and a refused caller raises no debt; so no refusal debt can arise in a B3a period.
+     */
+    @Test
+    fun aRefusalWhileClosedAndItsDepartureArePulledOnceAtTheReturn() {
+        enterBothPulled()
+        val emission = watchedTicket()
+        begin()
+        IdentityRuntime.reduce(BarrierEvent.DrainEnded(DrainEnd.Settled))
+        assertIs<IdentityPhase.Applying>(IdentityRuntime.snapshot().phase) // a profile drain settles into its apply
+        assertNull(WatchStateOwner.observerApply(emission, "test.observer") { error("applied") })
+        IdentityRuntime.reduce(BarrierEvent.ApplyGate())
+        IdentityRuntime.reduce(BarrierEvent.ApplyFinished(1, applied = false))
+        assertIs<IdentityPhase.Open>(IdentityRuntime.snapshot().phase)
+        eventually("the return pulled the watched store") { calls() == 2 && !owed() }
+        awaitPullsQuiet("the return's pull")
+        assertEquals(2, calls(), "one pull serves both the departure's and the refusal's debt")
+    }
+
+    private enum class OldEnd { Failed, Cancelled, Threw }
+
+    /**
+     * L2 (4.23) design round finding 1, P16: a job holding its ticket across a drain and B3a is joined by the
+     * driver at the return. Its end (Failed with no cause, Cancelled, or Threw) never attempted the departure's
+     * debt, so the newer-demand rule pulls exactly once more, after the departure, and the store is then not owed.
+     */
+    @Test
+    fun anOlderJobJoinedAtTheReturnStillLeavesTheDeparturePulled() {
+        for (end in OldEnd.entries) olderWatchedJob(end)
+        olderProgressJob(failed = true)
+        olderProgressJob(failed = false)
+    }
+
+    private fun olderWatchedJob(oldEnd: OldEnd) {
+        val held = CompletableDeferred<Unit>()
+        val tickets = mutableListOf<LoadTicket>()
+        val watched: suspend (Long, Long?, Boolean) -> PullJobEnd? = { s, _, _ ->
+            val t = takeTicket(s, OwnedStoreId.Watched)
+            val first = t != null && synchronized(lock) { tickets += t; tickets.size == 1 }
+            if (first) held.await()
+            when {
+                t == null -> null
+                first && oldEnd == OldEnd.Failed -> PullJobEnd(t.stamp, OwedPullJobOutcome.Failed)
+                first && oldEnd == OldEnd.Cancelled -> throw CancellationException("test: the old job is cancelled")
+                first -> error("test: the old job threw")
+                else -> PullJobEnd(t.stamp, if (mark(s, t)) OwedPullJobOutcome.Succeeded else OwedPullJobOutcome.Obsolete(PullDropReason.StaleLoad))
+            }
+        }
+        try {
+            OwnerFixture.enter(slot = 1, watchedPull = watched, owedPull = markingProgressRunner)
+            eventually("$oldEnd: the old job took its ticket") { synchronized(lock) { tickets.size } == 1 }
+            begin()
+            b3a()
+            WatchStateOwner.runOwedPullIfNeeded() // the driver's request at the return joins the running job
+            assertEquals(1, synchronized(lock) { tickets.size }, "$oldEnd: the return launched beside the running job")
+            held.complete(Unit)
+            eventually("$oldEnd: one more pull after the departure") { synchronized(lock) { tickets.size } == 2 && !owed() }
+            awaitPullsQuiet("$oldEnd: the re-request")
+            assertEquals(2, synchronized(lock) { tickets.size }, "$oldEnd: exactly one more pull")
+        } finally {
+            held.complete(Unit)
+            OwnerFixture.exit(slot = 1)
+        }
+    }
+
+    /** The progress store's run: its old job fails ([failed], `progressPullFailed`) or throws after its ticket. */
+    private fun olderProgressJob(failed: Boolean) {
+        val held = CompletableDeferred<Unit>()
+        val tickets = mutableListOf<LoadTicket>()
+        val progress: suspend (Long) -> Unit = { s ->
+            val t = takeTicket(s, OwnedStoreId.Progress)
+            val first = t != null && synchronized(lock) { tickets += t; tickets.size == 1 }
+            if (first) {
+                held.await()
+                if (failed) WatchStateOwner.progressPullFailed(checkNotNull(t)) else error("test: the old progress job threw")
+            } else if (t != null) mark(s, t)
+        }
+        val what = if (failed) "progress Failed" else "progress Threw"
+        try {
+            OwnerFixture.enter(slot = 1, watchedPull = runner, owedPull = progress)
+            eventually("$what: the old job took its ticket") { synchronized(lock) { tickets.size } == 1 }
+            begin()
+            b3a()
+            WatchStateOwner.runOwedPullIfNeeded()
+            held.complete(Unit)
+            eventually("$what: one more pull after the departure") { synchronized(lock) { tickets.size } == 2 && !progressOwed() }
+            awaitPullsQuiet("$what: the re-request")
+            assertEquals(2, synchronized(lock) { tickets.size }, "$what: exactly one more pull")
+        } finally {
+            held.complete(Unit)
+            OwnerFixture.exit(slot = 1)
+        }
     }
 }

@@ -143,6 +143,10 @@ internal object OwnerFixture {
      * identity spec revision 55 (the release rule): the same epoch and scope, `releases + 1`, so the gate's
      * StateFlow emits it and the driver sees the return (2c-2, 2c-9).
      * It bumps `releases` and raises no departure debt (it skips `reduceStep`), so it never stands for a departure.
+     * The tests that close through [applying] (OwedPullsOwnerTest, WatchedPullObserverTest,
+     * OwedPullsOwnerIntegrationTest, and OwedPublicationSeamTest's own helper) are departure-free by
+     * construction: at such a return, production pulls each store once more than they count. The
+     * departure itself is covered by OwedPullsOwnerTest's tests through real `reduceStep` steps.
      */
     fun reopen() {
         val open = checkNotNull(applyingFrom) { "reopen without applying" }
