@@ -11,7 +11,8 @@ import kotlin.time.Duration
  * applied by the owner under the commit lock; its outputs (launches, settlements, retry timers) run
  * after the unlock (2.11). The watched store has a mark with its source generation, a demand (debt),
  * an unresolved failure, a job slot and a per-load retry; progress has a seq-only mark, a failure read
- * only by `covered`, and a job slot, as at the tip. The watched-only parts stay null for progress.
+ * only by `covered`, and a job slot, as at the tip. The watched-only parts stay null for progress. Under L2
+ * (4.23) both stores carry a debt: a departure from `Open` owes each store a pull of its load.
  * Every `issuedAt`, `at` and token draws from the one counter here, so `issuedAt > at` means "issued after".
  */
 
@@ -21,7 +22,7 @@ data class PullTicketStamp(val seq: Long, val issuedAt: Long, val generation: Lo
 /** The latest-issued applied pull; [generation] is null for progress. */
 data class PullMark(val seq: Long, val generation: Long?, val issuedAt: Long)
 
-/** A demand on load [seq] at counter [at] (watched: an observer refusal, or a caller that found nothing owed). */
+/** A demand on load [seq] at counter [at] (both: a departure from `Open`; watched: an observer refusal, or a caller that found nothing owed). */
 data class PullDebt(val seq: Long, val at: Long)
 
 /** An unresolved failure of load [seq], at the latest failed ticket's [at]. */
@@ -30,8 +31,8 @@ data class PullFailure(val seq: Long, val at: Long)
 /** The running job; [generation] null for progress. [rewake]: an owed request joined it (re-request once on `NoTicket`). */
 data class PullJob(val seq: Long, val generation: Long?, val token: Long, val snapshot: Boolean, val rewake: Boolean = false)
 
-/** D7's retries for one load: [used] of the cap, and whether a timer is [waiting]. */
-data class PullRetry(val seq: Long, val used: Int, val waiting: Boolean)
+/** D7's retries for one load and source [generation] (2a2-1: another generation's retry reads as absent): [used] of the cap, and whether a timer is [waiting]. */
+data class PullRetry(val seq: Long, val generation: Long, val used: Int, val waiting: Boolean)
 
 data class StorePulls(
     val mark: PullMark? = null,
@@ -67,7 +68,10 @@ sealed interface PullsEvent {
     data class Applied(val store: OwnedStoreId, val ticket: PullTicketStamp) : PullsEvent
     data class Refused(val store: OwnedStoreId, val seq: Long, val generation: Long) : PullsEvent
     data class Failed(val store: OwnedStoreId, val ticket: PullTicketStamp, val cause: TraktTokenUnavailableCause?) : PullsEvent
-    data class RetryFired(val store: OwnedStoreId, val seq: Long) : PullsEvent
+    data class RetryFired(val store: OwnedStoreId, val seq: Long, val generation: Long) : PullsEvent
+
+    /** L2 (4.23): the phase left `Open` (the departure hook, under the commit lock). It owes [store] a pull of the loaded seq. */
+    data class Departed(val store: OwnedStoreId) : PullsEvent
     data class RequestOwed(val store: OwnedStoreId) : PullsEvent
     data class RequestCaller(val store: OwnedStoreId, val seq: Long, val sourceMatches: Boolean, val snapshot: Boolean) : PullsEvent
 
@@ -83,7 +87,7 @@ sealed interface PullsOutput {
 
     /** Remove [token]'s handle under the lock; complete it after the unlock. */
     data class Settle(val token: Long) : PullsOutput
-    data class ScheduleRetry(val seq: Long, val delay: Duration) : PullsOutput
+    data class ScheduleRetry(val seq: Long, val generation: Long, val delay: Duration) : PullsOutput
 }
 
 data class PullsStep(val state: OwedPullsState, val outputs: List<PullsOutput>)
@@ -94,7 +98,7 @@ object OwedPulls {
         val q = v.loaded ?: return null
         val mark = s.mark
         if (mark == null || mark.seq != q) return q
-        if (store == OwnedStoreId.Progress) return null
+        if (store == OwnedStoreId.Progress) return q.takeIf { s.debt?.seq == q }
         if (mark.generation != v.generation || s.debt?.seq == q || s.failed?.seq == q) return q
         return null
     }
@@ -120,6 +124,14 @@ object OwedPulls {
         is PullsEvent.RequestOwed -> requestOwed(state, event.store, v, mutableListOf())
         is PullsEvent.RequestCaller -> watchedOnly(state, event.store, v) { caller(state, event, v) }
         is PullsEvent.JobEnded -> jobEnded(state, event, v)
+        is PullsEvent.Departed -> departed(state, event.store, v)
+    }
+
+    /** L2 (4.23): a debt of the loaded seq for [store], and no output; with nothing loaded it changes nothing (P15). */
+    private fun departed(state: OwedPullsState, store: OwnedStoreId, v: PullView): PullsStep {
+        val q = v.loaded ?: return PullsStep(state, emptyList())
+        val (next, at) = state.draw()
+        return PullsStep(next.with(store, next[store].copy(debt = PullDebt(q, at))), emptyList())
     }
 
     /** Rule C and the one state type: a watched-only event addressed to progress throws in strict mode and changes nothing. */
@@ -169,18 +181,21 @@ object OwedPulls {
         val t = e.ticket
         val recorded = record(state[e.store], e.store, t.seq, t.generation, t.issuedAt, v) ?: return PullsStep(state, emptyList())
         if (e.store != OwnedStoreId.Watched) return PullsStep(state.with(e.store, recorded), emptyList())
-        val retry = recorded.retry ?: PullRetry(t.seq, 0, false)
+        val retry = recorded.retry?.takeIf { it.seq == t.seq && it.generation == t.generation } ?: PullRetry(t.seq, t.generation, 0, false)
         val delay = e.cause?.takeIf { !retry.waiting }?.let { TraktTokenClass.retryDelay(it, retry.used) }
             ?: return PullsStep(state.with(e.store, recorded), emptyList())
-        val next = recorded.copy(retry = PullRetry(t.seq, retry.used + 1, true))
-        return PullsStep(state.with(e.store, next), listOf(PullsOutput.ScheduleRetry(t.seq, delay)))
+        val next = recorded.copy(retry = PullRetry(t.seq, t.generation, retry.used + 1, true))
+        return PullsStep(state.with(e.store, next), listOf(PullsOutput.ScheduleRetry(t.seq, t.generation, delay)))
     }
 
-    /** The retry's timer ended: it pulls what the store owes, as an owed request (F3: it joins a running job of its key). */
+    /**
+     * The retry's timer ended: it pulls what the store owes, as an owed request (F3: it joins a running job of its key).
+     * A timer of an older load or source generation clears only its own retry's wait and pulls nothing (2a2-1, P7).
+     */
     private fun retryFired(state: OwedPullsState, e: PullsEvent.RetryFired, v: PullView): PullsStep {
         val s = state.watched
-        val next = state.with(OwnedStoreId.Watched, s.copy(retry = s.retry?.let { if (it.seq == e.seq) it.copy(waiting = false) else it }))
-        if (e.seq != v.loaded) return PullsStep(next, emptyList())
+        val next = state.with(OwnedStoreId.Watched, s.copy(retry = s.retry?.let { if (it.seq == e.seq && it.generation == e.generation) it.copy(waiting = false) else it }))
+        if (e.seq != v.loaded || e.generation != v.generation) return PullsStep(next, emptyList())
         return requestOwed(next, OwnedStoreId.Watched, v, mutableListOf())
     }
 
@@ -251,11 +266,15 @@ object OwedPulls {
         // ticket, Threw at its token) is refused by the stale rule's later-mark term alone, the end re-requests.
         val failedAt = if (e.end == PullEnd.Failed) e.ticket?.issuedAt else e.token.takeIf { e.end == PullEnd.Threw }
         if (failedAt != null && s.mark?.seq == e.seq && s.mark.issuedAt >= failedAt && !stale(s, e.store, e.seq, e.generation, Long.MAX_VALUE, v)) return requestOwed(after, e.store, v, out)
-        return when (e.end) {
-            PullEnd.Succeeded, PullEnd.Obsolete -> requestOwed(after, e.store, v, out)
-            PullEnd.NoTicket -> if (job.rewake) requestOwed(after, e.store, v, out) else PullsStep(after, out)
-            PullEnd.Threw -> PullsStep(after.with(e.store, record(cleared, e.store, e.seq, e.generation, e.token, v) ?: cleared), out)
-            PullEnd.Failed, PullEnd.Cancelled -> PullsStep(after, out)
+        val ended = when (e.end) {
+            PullEnd.Succeeded, PullEnd.Obsolete -> return requestOwed(after, e.store, v, out)
+            PullEnd.NoTicket -> if (job.rewake) return requestOwed(after, e.store, v, out) else after
+            PullEnd.Threw -> after.with(e.store, record(cleared, e.store, e.seq, e.generation, e.token, v) ?: cleared)
+            PullEnd.Failed, PullEnd.Cancelled -> after
         }
+        // L2 (4.23), the newer-demand rule (P16): a debt of this seq newer than the ended attempt (its ticket, else its
+        // token, a lower bound) was never served by it, so the end re-requests; the new job's attempt is after the debt.
+        val newer = s.debt?.let { it.seq == e.seq && it.at > (e.ticket?.issuedAt ?: e.token) } == true
+        return if (newer) requestOwed(ended, e.store, v, out) else PullsStep(ended, out)
     }
 }

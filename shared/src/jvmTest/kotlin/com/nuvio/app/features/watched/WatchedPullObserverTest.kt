@@ -395,6 +395,11 @@ class WatchedPullObserverTest {
         assertEquals(2, runnerCalls.get())
     }
 
+    /**
+     * Round 3 #2 with P16 (L2, 4.23): a failed pull re-requests at its end only for a demand its own attempt
+     * could not have served (a debt newer than its ticket), once; a failure of an attempt issued after every
+     * demand schedules nothing.
+     */
     @Test
     fun repeatedFailedPullsScheduleNothingAtJobEnd() {
         val tickets = CopyOnWriteArrayList<LoadTicket>()
@@ -408,19 +413,32 @@ class WatchedPullObserverTest {
             PullJobEnd(ticket.stamp, OwedPullJobOutcome.Failed)
         }
         enter()
+        // (i) A refusal after the running job's ticket: that attempt could not serve it, so its failure re-requests once.
+        WatchStateOwner.runOwedPullIfNeeded()
+        eventually("pull 1 issued") { tickets.size == 1 }
+        OwnerFixture.applying()
+        assertNull(WatchStateOwner.observerApply(tickets[0], "test.observer") { error("applied") })
+        OwnerFixture.reopen()
+        Thread.sleep(200) // the driver's run at the return joins the running job
+        assertEquals(1, tickets.size, "the return to Open joined the running job")
+        release[0].complete(Unit)
+        eventually("the failure re-requested for the newer debt") { tickets.size == 2 }
+        release[1].complete(Unit) // the re-request's ticket is after the refusal; its failure schedules nothing
+        awaitOwnerJobsQuiet("the re-request's failure")
+        assertEquals(2, tickets.size, "a failure of an attempt issued after the debt re-requested")
+        assertTrue(owed(), "the load still owes its pull (D7's bounded retry is W6's)")
+        // (ii) Repeated: each debt raised before its pull's ticket, so each failure schedules nothing at its end.
         repeat(2) { round ->
-            WatchStateOwner.runOwedPullIfNeeded()
-            eventually("pull ${round + 1} issued") { tickets.size == round + 1 }
-            // Debt the failed ticket cannot cover: a refusal after its ticket.
+            val n = tickets.size
             OwnerFixture.applying()
-            WatchStateOwner.observerApply(tickets[round], "test.observer") { error("applied") }
+            assertNull(WatchStateOwner.observerApply(tickets.last(), "test.observer") { error("applied") })
             OwnerFixture.reopen()
-            // The driver's run at this return to Open finds the job still running (deduped); only then does it end.
-            Thread.sleep(200)
-            release[round].complete(Unit)
-            awaitOwnerJobsQuiet("failed pull ${round + 1}") // round 2: in place of a 300 ms sleep
-            assertEquals(round + 1, tickets.size, "a failed pull schedules nothing at its end")
-            assertTrue(owed(), "the load still owes its pull (D7's bounded retry is W6's)")
+            WatchStateOwner.runOwedPullIfNeeded()
+            eventually("round ${round + 1}: the return pulled") { tickets.size == n + 1 }
+            release[n].complete(Unit)
+            awaitOwnerJobsQuiet("round ${round + 1}: the failed pull")
+            assertEquals(n + 1, tickets.size, "round ${round + 1}: a failure issued after its debt scheduled more")
+            assertTrue(owed(), "round ${round + 1}: the load still owes its pull")
         }
     }
 

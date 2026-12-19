@@ -839,9 +839,9 @@ object WatchStateOwner {
         IdentityLocks.withCommit { pullsLocked(ticket.store, PullsEvent.Failed(ticket.store, ticket.stamp, null)) }
     }
 
-    /** 4.22: the D7 retry's wait for load [seq] ended; it pulls what the watched store owes (F3: as a `Request(Owed)`). */
-    fun retryFired(seq: Long) {
-        IdentityLocks.withCommit { pullsLocked(OwnedStoreId.Watched, PullsEvent.RetryFired(OwnedStoreId.Watched, seq)) }
+    /** 4.22: the D7 retry's wait for load [seq] and source [generation] ended; it pulls what the watched store owes (F3: as a `Request(Owed)`). */
+    fun retryFired(seq: Long, generation: Long) {
+        IdentityLocks.withCommit { pullsLocked(OwnedStoreId.Watched, PullsEvent.RetryFired(OwnedStoreId.Watched, seq, generation)) }
     }
 
     private fun pullViewLocked(store: OwnedStoreId) = PullView(

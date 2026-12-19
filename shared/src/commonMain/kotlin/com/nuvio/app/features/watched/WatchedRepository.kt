@@ -680,7 +680,7 @@ object WatchedRepository {
         log.i { "[WatchState] watched pull retry seq=${ticket.seq} in=$wait" }
         accountScopeSnapshot().launch {
             retryWait(wait)
-            WatchStateOwner.retryFired(ticket.seq)
+            WatchStateOwner.retryFired(ticket.seq, ticket.stamp.generation)
         }
     }
 

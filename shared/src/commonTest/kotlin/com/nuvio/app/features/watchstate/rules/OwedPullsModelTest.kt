@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watchstate.rules
 
+import com.nuvio.app.features.trakt.TraktTokenClass
 import com.nuvio.app.features.trakt.TraktTokenUnavailableCause
 import com.nuvio.app.features.watchstate.OwnedStoreId
 import com.nuvio.app.features.watchstate.PullJobEnd
@@ -24,6 +25,11 @@ import kotlin.test.fail
  * only tests reach. They are applied or failed only while a job of their key is running. An apply or
  * failure with no such job is not generated: the machine does not answer events production cannot
  * produce (decision CV, best-effort, declined; a no-job apply can leave a later debt with nothing pending).
+ * They are drawn and applied only while the phase is `Open`, as a ticket is (`Start` is refused in every other phase).
+ *
+ * L2 (4.23): every move of the phase from `Open` applies `Departed` to both stores, with or without a load in
+ * place, and the oracle owes each store a pull issued after it (P4, P15). A matched end leaves no debt newer
+ * than its own attempt with no job running (P16). Retries belong to their load and source generation (P7).
  */
 class OwedPullsModelTest {
     @Test
@@ -64,6 +70,8 @@ class OwedPullsModelTest {
                 "load reached the retry cap", "phase flap while a job ran", "waiter cancelled",
                 "progress pull marked then returned false", "request refused: no runner",
                 "NoTicket: launch generation left before the ticket",
+                "departure with a load", "departure with nothing loaded", "newer-demand re-request",
+                "retry of an older load or source fired",
             )
         }
     }
@@ -98,20 +106,21 @@ class OwedPullsModelTest {
         val gen = longArrayOf(0, 0)
         val runnerOn = booleanArrayOf(true, true)
         val runners = mutableListOf<Runner>()
-        val timers = mutableListOf<Long>()
+        val timers = mutableListOf<Pair<Long, Long>>()
         val completions = mutableMapOf<Long, Int>()
         val settled = mutableSetOf<Long>()
         val ends = mutableMapOf<Long, PullJobEnd?>()
         val waiters = mutableListOf<Waiter>()
         val synth = mutableListOf<Pair<OwnedStoreId, PullTicketStamp>>()
         val rewoken = mutableSetOf<Long>()
-        val retriesScheduled = mutableMapOf<Long, Int>()
+        val ruleFired = mutableSetOf<Triple<OwnedStoreId, Long, Long>>() // P10(b): (store, seq, debt at) behind each newer-demand launch
+        val retriesScheduled = mutableMapOf<Pair<Long, Long>, Int>()
         var loads = 0
         val trace = ArrayDeque<String>()
 
         // The oracle, apart from the machine: per store, the latest demand still waiting for a pull issued
-        // after it (watched; progress: since the install), the unresolved failure, and the latest-issued
-        // applied pull of each seq.
+        // after it (watched; progress: the install and, under L2, a departure), the unresolved failure, and
+        // the latest-issued applied pull of each seq.
         val need = arrayOfNulls<Long>(2)
         val fail = arrayOfNulls<Long>(2)
         val appliedMax = mutableMapOf<Pair<OwnedStoreId, Long>, Long>()
@@ -187,6 +196,14 @@ class OwedPullsModelTest {
         fun close() {
             if (runners.isNotEmpty()) c.hit("phase flap while a job ran")
             open = false
+            // L2 (4.23): the departure hook runs after the phase write, for both stores, loaded or not.
+            c.hit(if (loaded != null) "departure with a load" else "departure with nothing loaded")
+            for (s in OwnedStoreId.entries) {
+                val c0 = st.counter
+                val step = apply(PullsEvent.Departed(s), s)
+                if (step.outputs.isNotEmpty()) fail("[P15] a departure had outputs: ${step.outputs}")
+                if (loaded != null) need[s.ordinal] = c0
+            }
         }
 
         fun reopen() {
@@ -333,7 +350,7 @@ class OwedPullsModelTest {
             if (!valid(store, t)) return
             val i = store.ordinal
             val n = need[i]
-            if (n != null && (store == OwnedStoreId.Progress || t.issuedAt > n)) need[i] = null
+            if (n != null && t.issuedAt > n) need[i] = null
             val f = fail[i]
             if (f != null && t.issuedAt > f) fail[i] = null
             appliedMax[store to t.seq] = maxOf(appliedMax[store to t.seq] ?: 0L, t.issuedAt)
@@ -356,9 +373,15 @@ class OwedPullsModelTest {
 
         fun failure(store: OwnedStoreId, t: PullTicketStamp, cause: TraktTokenUnavailableCause?) {
             val otherRetry = st.watched.retry?.takeIf { it.seq != t.seq }
+            // P7 (2a2-1): each load and source generation has its own budget and its own one waiting timer.
+            val key = t.seq to t.generation
+            val expectRetry = store == OwnedStoreId.Watched && cause != null && !oracleStale(store, t.seq, t.generation, t.issuedAt) &&
+                timers.none { it == key } && TraktTokenClass.retryDelay(cause, retriesScheduled[key] ?: 0) != null
             noteFailure(store, t.seq, t.generation, t.issuedAt)
-            apply(PullsEvent.Failed(store, t, cause), store)
+            val step = apply(PullsEvent.Failed(store, t, cause), store)
             if (t.seq != loaded && otherRetry != null && st.watched.retry != otherRetry) fail("[P7] a failure of load ${t.seq} changed load ${otherRetry.seq}'s retry")
+            val scheduled = step.outputs.any { it is PullsOutput.ScheduleRetry }
+            if (scheduled != expectRetry) fail("[P7] a failure of $key scheduled=$scheduled, its own budget says $expectRetry (retry ${st.watched.retry})")
         }
 
         fun endRunner(r: Runner) {
@@ -383,15 +406,43 @@ class OwedPullsModelTest {
             val mark = st[r.store].mark
             val failedAt = if (end == PullEnd.Failed) ticket?.issuedAt else r.token.takeIf { end == PullEnd.Threw }
             val keyCurrent = r.seq == loaded && (r.store == OwnedStoreId.Progress || r.generation == gen[r.store.ordinal])
-            if (matched && failedAt != null && keyCurrent && mark?.seq == r.seq && mark.issuedAt >= failedAt) c.hit("later-mark rule (not required): $end")
+            val laterMark = matched && failedAt != null && keyCurrent && mark?.seq == r.seq && mark.issuedAt >= failedAt
+            if (laterMark) c.hit("later-mark rule (not required): $end")
+            // P16: the ended attempt is its ticket, else its token (a lower bound on the attempt).
+            val attempt = ticket?.issuedAt ?: r.token
+            val debtBefore = st[r.store].debt
+            val rewake = matched && st[r.store].job?.rewake == true
+            val newer = matched && debtBefore != null && debtBefore.seq == r.seq && debtBefore.at > attempt
             val step = apply(PullsEvent.JobEnded(r.store, r.token, r.seq, r.generation, end, ticket), r.store)
-            if (end == PullEnd.NoTicket && step.outputs.any { it is PullsOutput.Launch }) {
+            val launches = step.outputs.count { it is PullsOutput.Launch }
+            val launched = launches > 0
+            // P10 (second 4.23 addendum): no end loops; each job end launches at most one job.
+            if (launches > 1) fail("[P10] a $end end launched $launches jobs")
+            // P10(c): while the phase is not Open no end launches (the rule's requestOwed is not admitted).
+            if (!open && launched) fail("[P10(c)] a $end end launched while the phase was not Open")
+            if (end == PullEnd.NoTicket && launched) {
                 c.hit("rewake re-request")
-                if (r.token !in rewoken) fail("[P10] a NoTicket end of a job no owed request joined re-requested")
+                // P10(a): an unmatched NoTicket end never launches; a matched one only for a rewake or a debt of its seq newer than its token.
+                if (!matched) fail("[P10(a)] an unmatched NoTicket end launched")
+                if (!rewake && !newer) fail("[P10(a)] a matched NoTicket end with no rewake and no newer debt of its seq launched")
+            }
+            // P10(b): a launch the newer-demand rule made (a matched end that does not re-request by itself) fires once per debt.
+            val ruleKind = end == PullEnd.Failed || end == PullEnd.Cancelled || end == PullEnd.Threw || (end == PullEnd.NoTicket && !rewake)
+            if (matched && launched && ruleKind && !laterMark && debtBefore != null && debtBefore.seq == r.seq) {
+                if (!ruleFired.add(Triple(r.store, debtBefore.seq, debtBefore.at))) fail("[P10(b)] the newer-demand rule fired twice for ${r.store} debt $debtBefore")
+                c.hit("newer-demand re-request")
+            }
+            val i = r.store.ordinal
+            val d = st[r.store].debt
+            val job = st[r.store].job
+            val keyRuns = job != null && job.seq == loaded && (r.store == OwnedStoreId.Progress || job.generation == gen[i])
+            if (matched && open && runnerOn[i] && loaded == r.seq && d != null && d.seq == loaded && d.at > attempt && !keyRuns) {
+                fail("[P16] a matched $end end (attempt $attempt) left debt $d with no job of its key")
             }
         }
 
         fun synthetic() {
+            if (!open) return
             val q = loaded ?: return
             if (synth.isEmpty() || rnd.nextInt(3) == 0) {
                 val store = if (rnd.nextBoolean()) OwnedStoreId.Watched else OwnedStoreId.Progress
@@ -414,7 +465,7 @@ class OwedPullsModelTest {
             val event = when (rnd.nextInt(3)) {
                 0 -> PullsEvent.Refused(p, loaded ?: 0L, gen[p.ordinal])
                 1 -> PullsEvent.RequestCaller(p, loaded ?: 0L, true, true)
-                else -> PullsEvent.RetryFired(p, loaded ?: 0L)
+                else -> PullsEvent.RetryFired(p, loaded ?: 0L, gen[p.ordinal])
             }
             val threw = try {
                 OwedPulls.reduce(st, event, view(p))
@@ -434,8 +485,15 @@ class OwedPullsModelTest {
 
         fun fireTimer() {
             if (timers.isEmpty()) return
-            val seq = timers.removeAt(rnd.nextInt(timers.size))
-            apply(PullsEvent.RetryFired(OwnedStoreId.Watched, seq), OwnedStoreId.Watched)
+            val (seq, g) = timers.removeAt(rnd.nextInt(timers.size))
+            val w = OwnedStoreId.Watched
+            val before = st.watched.retry
+            val step = apply(PullsEvent.RetryFired(w, seq, g), w)
+            if (seq == loaded && g == gen[w.ordinal]) return
+            // P7 (2a2-1): a timer of an older load or source generation launches nothing and changes no other generation's retry.
+            c.hit("retry of an older load or source fired")
+            if (step.outputs.any { it is PullsOutput.Launch }) fail("[P7] a retry of ($seq, $g) launched under ($loaded, ${gen[w.ordinal]})")
+            if (before != null && (before.seq != seq || before.generation != g) && st.watched.retry != before) fail("[P7] a retry of ($seq, $g) changed $before")
         }
 
         fun cancelWaiter() {
@@ -447,8 +505,11 @@ class OwedPullsModelTest {
         // ------------------------------------------------------------------ the owner's side
 
         fun apply(event: PullsEvent, store: OwnedStoreId): PullsStep {
+            val before = st
             val step = OwedPulls.reduce(st, event, view(store))
             st = step.state
+            val debt = st.progress.debt
+            if (event !is PullsEvent.Departed && debt != null && debt != before.progress.debt) fail("[P11] $event set progress's debt $debt")
             if (trace.size == 24) trace.removeFirst()
             trace.addLast("$step:$event open=$open loaded=$loaded gen=${gen[store.ordinal]} -> ${step.outputs}")
             val owedRequest = event is PullsEvent.RequestOwed || event is PullsEvent.RetryFired || event is PullsEvent.JobEnded
@@ -456,7 +517,7 @@ class OwedPullsModelTest {
                 is PullsOutput.Launch -> launched(out, owedRequest)
                 is PullsOutput.Join -> Unit
                 is PullsOutput.Settle -> settle(out.token)
-                is PullsOutput.ScheduleRetry -> scheduled(out.seq)
+                is PullsOutput.ScheduleRetry -> scheduled(out.seq, out.generation)
             }
             for (s in OwnedStoreId.entries) st[s].job?.takeIf { it.rewake }?.let { rewoken += it.token }
             return step
@@ -496,13 +557,14 @@ class OwedPullsModelTest {
             }
         }
 
-        fun scheduled(seq: Long) {
-            val n = (retriesScheduled[seq] ?: 0) + 1
-            retriesScheduled[seq] = n
-            if (n > 2) fail("[P7] load $seq scheduled $n retries")
+        fun scheduled(seq: Long, generation: Long) {
+            val key = seq to generation
+            val n = (retriesScheduled[key] ?: 0) + 1
+            retriesScheduled[key] = n
+            if (n > 2) fail("[P7] load and generation $key scheduled $n retries")
             if (n == 2) c.hit("load reached the retry cap")
-            if (timers.any { it == seq }) fail("[P7] a second timer for load $seq")
-            timers += seq
+            if (timers.any { it == key }) fail("[P7] a second timer for $key")
+            timers += key
         }
 
         // ------------------------------------------------------------------ properties
@@ -520,7 +582,11 @@ class OwedPullsModelTest {
                 st[s].retry?.let { if (it.used > 2) fail("[P7] ${it.used} retries") }
             }
             val p = st.progress
-            if (p.debt != null || p.retry != null || p.mark?.generation != null || p.job?.generation != null) fail("[P11] progress carries a watched-only part: $p")
+            if (p.retry != null || p.mark?.generation != null || p.job?.generation != null) fail("[P11] progress carries a watched-only part: $p")
+            // P15 (L2): while the phase is not Open and a load is in place, every store is owed.
+            if (!open && loaded != null) for (s in OwnedStoreId.entries) {
+                if (OwedPulls.owed(st[s], s, view(s)) == null) fail("[P15] $s not owed while closed with load $loaded (state ${st[s]})")
+            }
             if (open && loaded != null && runners.isEmpty()) quiescent()
         }
 
@@ -528,7 +594,7 @@ class OwedPullsModelTest {
         fun quiescent() {
             for (s in OwnedStoreId.entries) {
                 if (!runnerOn[s.ordinal] || !oracleOwes(s)) continue
-                val timer = s == OwnedStoreId.Watched && timers.any { it == loaded }
+                val timer = s == OwnedStoreId.Watched && timers.any { it == loaded to gen[s.ordinal] }
                 val failure = fail[s.ordinal] != null
                 if (!timer && !failure) fail("[P3] $s owes a pull with no job, timer or failure (state ${st[s]})")
                 if (!timer) {

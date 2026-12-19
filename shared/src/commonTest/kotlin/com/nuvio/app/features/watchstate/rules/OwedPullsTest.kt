@@ -40,13 +40,12 @@ class OwedPullsTest {
     @Test
     fun owedFollowsItsTableForEveryStateClass() {
         for (store in OwnedStoreId.entries) for (loaded in listOf(null, q)) for (mark in marks) for (debt in debts) for (failed in failures) {
-            if (store == p && debt != null) continue
             val progressMark = mark?.takeIf { store == w } ?: mark?.copy(generation = null)
             val s = StorePulls(mark = progressMark, debt = debt, failed = failed)
             val expected = when {
                 loaded == null -> null
                 progressMark == null || progressMark.seq != loaded -> loaded
-                store == p -> null
+                store == p -> loaded.takeIf { debt?.seq == loaded } // L2 (4.23): progress reads the debt of the loaded seq
                 progressMark.generation != g -> loaded
                 debt?.seq == loaded -> loaded
                 failed?.seq == loaded -> loaded
@@ -148,7 +147,7 @@ class OwedPullsTest {
     @Test
     fun aStaleFailureIsRefusedAndChangesNoRetry() {
         // B3: a late failure of another load, of a left generation, or older than an applied mark records nothing.
-        val retry = PullRetry(q, 1, true)
+        val retry = PullRetry(q, g, 1, true)
         val s = StorePulls(mark = PullMark(q, g, 9), retry = retry)
         for (t in listOf(ticket(12, seq = q - 1), ticket(12, generation = g - 1), ticket(9), ticket(8))) {
             val step = OwedPulls.reduce(stateOf(w, s), PullsEvent.Failed(w, t, TraktTokenUnavailableCause.Transient), view())
@@ -279,16 +278,88 @@ class OwedPullsTest {
     fun theRetryFiringJoinsARunningJobOfItsKey() {
         // F3: the retry is an owed request, so it never starts a second job of the key.
         val job = PullJob(q, g, token = 3, snapshot = true)
-        val s = StorePulls(mark = PullMark(q, g, 1), failed = PullFailure(q, 2), job = job, retry = PullRetry(q, 1, true))
-        val step = OwedPulls.reduce(stateOf(w, s), PullsEvent.RetryFired(w, q), view())
+        val s = StorePulls(mark = PullMark(q, g, 1), failed = PullFailure(q, 2), job = job, retry = PullRetry(q, g, 1, true))
+        val step = OwedPulls.reduce(stateOf(w, s), PullsEvent.RetryFired(w, q, g), view())
         assertTrue(step.outputs.isEmpty())
         assertEquals(job.copy(rewake = true), step.state.watched.job)
-        assertEquals(PullRetry(q, 1, false), step.state.watched.retry)
+        assertEquals(PullRetry(q, g, 1, false), step.state.watched.retry)
+    }
+
+    // ------------------------------------------------------------------ L2 (4.23): the departure, the newer-demand rule, the retry's generation
+
+    @Test
+    fun aDepartureOwesEachStoreAPullOfTheLoadedSeqAndEmitsNothing() {
+        for (store in OwnedStoreId.entries) {
+            val gen = g.takeIf { store == w }
+            val start = stateOf(store, StorePulls(mark = PullMark(q, gen, 5)))
+            assertNull(OwedPulls.owed(start[store], store, view()), "$store owes nothing before the departure")
+            val step = OwedPulls.reduce(start, PullsEvent.Departed(store), view(open = false))
+            assertEquals(StorePulls(mark = PullMark(q, gen, 5), debt = PullDebt(q, 21)), step.state[store], "$store")
+            assertTrue(step.outputs.isEmpty(), "$store: a departure emits nothing")
+            assertEquals(q, OwedPulls.owed(step.state[store], store, view()), "$store is owed at the return")
+            // A ticket issued before the departure never clears its debt; one issued after it does.
+            val older = OwedPulls.reduce(step.state, PullsEvent.Applied(store, ticket(10)), view()).state[store]
+            assertEquals(PullDebt(q, 21), older.debt, "$store: an older-issued apply cleared the departure's debt")
+            assertNull(OwedPulls.reduce(step.state, PullsEvent.Applied(store, ticket(22)), view()).state[store].debt, "$store")
+        }
+    }
+
+    /** M32b: with nothing loaded a departure changes nothing, the counter included. */
+    @Test
+    fun aDepartureWithNothingLoadedChangesNothing() {
+        for (store in OwnedStoreId.entries) for (s in stateClasses(store)) {
+            val start = stateOf(store, s)
+            val step = OwedPulls.reduce(start, PullsEvent.Departed(store), view(open = false, loaded = null))
+            assertEquals(start, step.state, "$store $s")
+            assertTrue(step.outputs.isEmpty(), "$store $s")
+        }
+    }
+
+    /** P16 (M34): a matched end of any kind whose attempt predates the store's debt re-requests; an end after the debt does not. */
+    @Test
+    fun aMatchedEndReRequestsADebtNewerThanItsAttempt() {
+        val ends = listOf(PullEnd.Failed to ticket(5), PullEnd.Cancelled to null, PullEnd.Threw to null, PullEnd.NoTicket to null)
+        for (store in OwnedStoreId.entries) for ((end, t) in ends) {
+            val gen = g.takeIf { store == w }
+            val job = PullJob(q, gen, token = 3, snapshot = true)
+            fun ended(debtAt: Long) = OwedPulls.reduce(
+                stateOf(store, StorePulls(mark = PullMark(q, gen, 2), debt = PullDebt(q, debtAt), job = job)),
+                PullsEvent.JobEnded(store, 3, q, gen, end, t), view(),
+            )
+            val newer = ended(debtAt = 12)
+            assertEquals(listOf(PullsOutput.Settle(3), PullsOutput.Launch(store, 21, q, gen, true)), newer.outputs, "$store $end: a newer debt")
+            // The older debt: the attempt (ticket 5, else token 3) came after it, so the end re-requests nothing more.
+            val older = ended(debtAt = 2)
+            assertTrue(older.outputs.none { it is PullsOutput.Launch }, "$store $end: a debt older than the attempt re-requested")
+        }
+    }
+
+    /** M33 (2a2-1): a timer of an older source generation pulls nothing and leaves the current generation's retry alone. */
+    @Test
+    fun aRetryOfAnOlderSourceFiresIntoNothing() {
+        val current = PullRetry(q, g + 1, 1, true)
+        val s = StorePulls(mark = PullMark(q, g, 1), retry = current)
+        val step = OwedPulls.reduce(stateOf(w, s), PullsEvent.RetryFired(w, q, g), view(generation = g + 1))
+        assertEquals(q, OwedPulls.owed(s, w, view(generation = g + 1)), "the store is owed by its new generation")
+        assertTrue(step.outputs.isEmpty(), "an older source's timer launched: ${step.outputs}")
+        assertEquals(stateOf(w, s), step.state, "an older source's timer changed the state")
+        val own = OwedPulls.reduce(stateOf(w, s.copy(retry = PullRetry(q, g, 1, true))), PullsEvent.RetryFired(w, q, g), view(generation = g + 1))
+        assertTrue(own.outputs.isEmpty(), "its own retry's timer of a left generation launched")
+        assertEquals(PullRetry(q, g, 1, false), own.state.watched.retry)
+    }
+
+    /** M33b (2a2-1): a new source's failure takes its own budget, not a waiting retry of the left generation. */
+    @Test
+    fun aNewSourcesFailureTakesItsOwnRetryBudget() {
+        val s = StorePulls(mark = PullMark(q, g, 1), retry = PullRetry(q, g, 2, true))
+        val step = OwedPulls.reduce(stateOf(w, s), PullsEvent.Failed(w, ticket(8, generation = g + 1), TraktTokenUnavailableCause.Transient), view(generation = g + 1))
+        assertEquals(PullRetry(q, g + 1, 1, true), step.state.watched.retry)
+        assertEquals(listOf(g + 1), step.outputs.filterIsInstance<PullsOutput.ScheduleRetry>().map { it.generation })
     }
 
     @Test
     fun anInstallKeepsTheMarkAndTheJobAndDropsTheLoadsFailureAndRetry() {
-        val s = StorePulls(mark = PullMark(q, g, 5), debt = PullDebt(q, 6), failed = PullFailure(q, 4), job = PullJob(q, g, 3, true), retry = PullRetry(q, 1, false))
+        val s = StorePulls(mark = PullMark(q, g, 5), debt = PullDebt(q, 6), failed = PullFailure(q, 4), job = PullJob(q, g, 3, true), retry = PullRetry(q, g, 1, false))
         val step = OwedPulls.reduce(stateOf(w, s), PullsEvent.Install(q + 1), view(loaded = q + 1))
         assertEquals(StorePulls(mark = s.mark, job = s.job), step.state.watched)
         assertEquals(q + 1, OwedPulls.owed(step.state.watched, w, view(loaded = q + 1)))
@@ -315,7 +386,8 @@ class OwedPullsTest {
         return buildList {
             for (mark in listOf(null, PullMark(q, gen, 5), PullMark(q - 1, gen, 5))) for (failed in listOf(null, PullFailure(q, 4))) for (job in jobs) {
                 add(StorePulls(mark = mark, failed = failed, job = job))
-                if (store == w) add(StorePulls(mark = mark, debt = PullDebt(q, 6), failed = failed, job = job, retry = PullRetry(q, 1, false)))
+                if (store == w) add(StorePulls(mark = mark, debt = PullDebt(q, 6), failed = failed, job = job, retry = PullRetry(q, g, 1, false)))
+                if (store == p) add(StorePulls(mark = mark, debt = PullDebt(q, 6), failed = failed, job = job))
             }
         }
     }
@@ -325,7 +397,7 @@ class OwedPullsTest {
         PullsEvent.Applied(store, ticket(8)), PullsEvent.Applied(store, ticket(2)), PullsEvent.Applied(store, ticket(8, seq = q - 1)),
         PullsEvent.Refused(store, q, g), PullsEvent.Refused(store, q, g - 1),
         PullsEvent.Failed(store, ticket(8), TraktTokenUnavailableCause.Transient.takeIf { store == w }),
-        PullsEvent.RetryFired(store, q), PullsEvent.RequestOwed(store),
+        PullsEvent.RetryFired(store, q, g), PullsEvent.RetryFired(store, q, g - 1), PullsEvent.RequestOwed(store), PullsEvent.Departed(store),
         PullsEvent.RequestCaller(store, q, true, false), PullsEvent.RequestCaller(store, q, true, true),
     ) + PullEnd.entries.map { PullsEvent.JobEnded(store, 3, q, g.takeIf { store == w }, it) }
 
@@ -346,9 +418,11 @@ class OwedPullsTest {
             }
             val step = OwedPulls.reduce(start, e, v)
             val after = step.state.progress
-            if (after.debt != null || after.retry != null || after.mark?.generation != null || after.job?.generation != null) {
+            if (after.retry != null || after.mark?.generation != null || after.job?.generation != null) {
                 fail("progress carries a watched-only part after $e: $after")
             }
+            if (e !is PullsEvent.Departed && after.debt != null && after.debt != start.progress.debt) fail("only a departure sets progress's debt: $e")
+            if (e is PullsEvent.Departed) assertTrue(step.outputs.isEmpty(), "a departure emits nothing: ${step.outputs}")
             if ((!open || !runner) && (e is PullsEvent.RequestOwed || e is PullsEvent.RequestCaller || e is PullsEvent.RetryFired)) {
                 assertTrue(step.outputs.none { it is PullsOutput.Launch || it is PullsOutput.Join }, "no launch or join outside Open or with no runner: $e")
                 if (e !is PullsEvent.RetryFired) assertEquals(start, step.state, "a refused request changes nothing: $e open=$open runner=$runner")
