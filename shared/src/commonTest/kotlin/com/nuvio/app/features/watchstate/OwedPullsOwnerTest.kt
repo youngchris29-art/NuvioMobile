@@ -585,35 +585,51 @@ class OwedPullsOwnerTest {
     private fun demand(): kotlinx.coroutines.Deferred<com.nuvio.app.features.watchprogress.WatchProgressSourceTransitionResult> =
         CoroutineScope(Dispatchers.Default).async { WatchProgressSourceCoordinator.refreshActiveSource(profileId = 1, force = true) }
 
-    /** The return's owed run ran once and was told both stores refreshed; [watched] watched fetches since the entry. */
-    private fun assertReturnPulledOnce(watched: Int, what: String) {
+    /** Progress pulls started since the last call (4c-12: the recording adapter signals one per progress refresh; signed in only). */
+    private fun progressPulls(): Int {
+        var n = 0
+        while (progressAdapter.pullStarted.tryReceive().isSuccess) n++
+        return n
+    }
+
+    /**
+     * The return's owed run ran once and was told both stores refreshed; [watched] watched fetches since the entry.
+     * [progress] (4c-12, spec 4.24 "one progress refresh"): progress pulls since the entry, for a signed-in entry.
+     */
+    private fun assertReturnPulledOnce(watched: Int, what: String, progress: Int? = null) {
         eventually("$what: the return's jobs ended") { WatchStateOwner.pullJobsInFlightForTest() == 0 && owedRuns().isNotEmpty() }
         assertEquals(watched, fetches(), "$what: watched fetches since the entry")
+        progress?.let { assertEquals(it, progressPulls(), "$what: progress refreshes since the entry") }
         assertFalse(owed(), "$what: the watched store is still owed")
         assertFalse(progressOwed(), "$what: the progress store is still owed")
         assertEquals(listOf(seq() to "ran"), owedRuns(), "$what: the owed run")
         assertEquals(true, owedRunResult, "$what: the owed run's transition was not told both stores refreshed")
     }
 
-    /** Order 1: the owed run's watched caller arrives before the return's watched job applies (sense 1: it joins). */
+    /**
+     * Order 1: the owed run's watched caller arrives before the return's watched job applies (sense 1: it joins).
+     * Best-effort (4c-1): the join has no observable here (it changes no reducer state; commonTest has neither
+     * reflection nor thread identity to tell the run's commit hold from others), so the wait below only makes the
+     * join likely. A late arrival is order 2 or 3, with the same expected outcome, so it cannot fail falsely; the
+     * join's pin is `OwedPullsTest.anOwedRunCallerOfAnOwedStoreJoinsOrStartsTheOneJob`, and the failure case
+     * below proves a join whenever it passes (only a joined caller is told the failed pull did not refresh).
+     */
     @Test
     fun aReturnToTheSameLoadPullsWatchedOnceWhicheverLegFinishesFirstOrder1() {
-        enterCoordinated()
+        enterCoordinated(signedIn = true)
         gate = CompletableDeferred()
         departAndReturn()
         eventually("the return's watched job is running") { fetches() == 1 }
         eventually("the owed run's transition started") { WatchProgressSourceCoordinator.uiState.value.isRefreshing }
-        // The caller's join has no observable here; the wait puts it before the gate opens (a later arrival is
-        // order 2, with the same expected outcome under the fix).
-        runBlocking { delay(200) }
+        runBlocking { delay(200) } // best-effort: see the doc
         checkNotNull(gate).complete(Unit)
-        assertReturnPulledOnce(watched = 1, what = "order 1")
+        assertReturnPulledOnce(watched = 1, what = "order 1", progress = 1)
     }
 
     /** Order 2: the caller arrives after the watched apply and before the job's end. It is served at once (M36: a demand that waits). */
     @Test
     fun aReturnToTheSameLoadPullsWatchedOnceWhicheverLegFinishesFirstOrder2() {
-        enterCoordinated()
+        enterCoordinated(signedIn = true)
         afterMark = CompletableDeferred()
         owedRunHold = CompletableDeferred()
         departAndReturn()
@@ -621,18 +637,18 @@ class OwedPullsOwnerTest {
         checkNotNull(owedRunHold).complete(Unit)
         eventually("the owed run was answered while the watched job still ran", timeoutMs = 5_000) { owedRuns().isNotEmpty() }
         checkNotNull(afterMark).complete(Unit)
-        assertReturnPulledOnce(watched = 1, what = "order 2")
+        assertReturnPulledOnce(watched = 1, what = "order 2", progress = 1)
     }
 
     /** Order 3: the caller arrives after the watched job's end. It is served (M36: a demand that launches a second pull). */
     @Test
     fun aReturnToTheSameLoadPullsWatchedOnceWhicheverLegFinishesFirstOrder3() {
-        enterCoordinated()
+        enterCoordinated(signedIn = true)
         owedRunHold = CompletableDeferred()
         departAndReturn()
         eventually("the return's watched job ended and the owed run is held") { fetches() == 1 && !owed() && WatchStateOwner.pullJobsInFlightForTest() == 1 }
         checkNotNull(owedRunHold).complete(Unit)
-        assertReturnPulledOnce(watched = 1, what = "order 3")
+        assertReturnPulledOnce(watched = 1, what = "order 3", progress = 1)
     }
 
     /** The failure case: the return's watched job fails (transient). The owed run joined it (sense 1) and is told not refreshed; D7 schedules its one retry, unchanged (M36c). */
@@ -644,7 +660,7 @@ class OwedPullsOwnerTest {
         departAndReturn()
         eventually("the return's watched job is running") { fetches() == 1 }
         eventually("the owed run's transition started") { WatchProgressSourceCoordinator.uiState.value.isRefreshing }
-        runBlocking { delay(200) } // the caller joins the gated job (sense 1); see order 1
+        runBlocking { delay(200) } // best-effort, as in order 1: a late caller fails loudly here (sense 1 starts a second job), never passes falsely
         checkNotNull(gate).complete(Unit)
         eventually("the owed run ended") { owedRuns().isNotEmpty() && WatchStateOwner.pullJobsInFlightForTest() == 0 }
         assertEquals(false, owedRunResult, "a failed watched pull was reported refreshed")

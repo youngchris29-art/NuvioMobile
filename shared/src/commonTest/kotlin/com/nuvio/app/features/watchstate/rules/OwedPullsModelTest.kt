@@ -80,7 +80,9 @@ class OwedPullsModelTest {
                 "owed-run caller served", "owed-run caller joined as sense 1",
                 "retry of an older load or source fired",
                 "driver after the reopen, in its own hold", "driver of an earlier reopen ran closed",
-                "out-of-job progress apply", "out-of-job progress failure",
+                // 4c-7: the current load's (the 4.24 reopen window); a left load's apply is dropped, its failure not floored.
+                "out-of-job progress apply, current load", "out-of-job progress failure, current load",
+                "P3 checked at quiescence",
             )
         }
     }
@@ -222,7 +224,8 @@ class OwedPullsModelTest {
         fun reopen() {
             open = true
             // 4.24: the driver is its own move; runner steps (a NoTicket end among them) may land in Open before it.
-            if (rnd.nextInt(3) == 0) driverPending = true else driver()
+            // 4c-6: a reopen that runs its driver itself supersedes an earlier pending one, so P3 is skipped no longer.
+            if (rnd.nextInt(3) == 0) driverPending = true else { driverPending = false; driver() }
         }
 
         fun runDriver() {
@@ -495,7 +498,10 @@ class OwedPullsModelTest {
             if (!inJob && store == OwnedStoreId.Watched) return
             synth.removeAt(i)
             val apply = rnd.nextBoolean()
-            if (!inJob) c.hit(if (apply) "out-of-job progress apply" else "out-of-job progress failure")
+            // 4c-7: a left load's apply is dropped (its section is bound to the ticket's load and refused, so the
+            // reducer never sees it); its failure is kept, as the reducer must refuse it.
+            if (!inJob && apply && t.seq != q) return
+            if (!inJob) c.hit(if (apply) "out-of-job progress apply, current load" else "out-of-job progress failure, ${if (t.seq == q) "current" else "left"} load")
             if (apply) applied(store, t) else failure(store, t, CAUSES[rnd.nextInt(CAUSES.size)].takeIf { store == OwnedStoreId.Watched })
         }
 
@@ -638,6 +644,7 @@ class OwedPullsModelTest {
                 if (!runnerOn[s.ordinal] || !oracleOwes(s)) continue
                 val timer = s == OwnedStoreId.Watched && timers.any { it == loaded to gen[s.ordinal] }
                 val failure = fail[s.ordinal] != null
+                c.hit("P3 checked at quiescence")
                 if (!timer && !failure) fail("[P3] $s owes a pull with no job, timer or failure (state ${st[s]})")
                 if (!timer) {
                     val reopen = OwedPulls.reduce(st, PullsEvent.RequestOwed(s), view(s))

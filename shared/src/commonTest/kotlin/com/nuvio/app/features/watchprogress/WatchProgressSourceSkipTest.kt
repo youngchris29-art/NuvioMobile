@@ -41,6 +41,9 @@ class WatchProgressSourceSkipTest {
 
         runner.transition(context = context, refreshIfUnchanged = false, forceSnapshot = false)
         assertEquals(emptyList(), calls, "an unchanged context with an unchanged watched source is skipped")
+        // 4c-3 (P20): a skip forgets nothing, so a third equal transition is skipped too (an unconditional forget refreshes it).
+        runner.transition(context = context, refreshIfUnchanged = false, forceSnapshot = false)
+        assertEquals(emptyList(), calls, "a skip forgot the last success: the next equal transition refreshed")
 
         watchedChanges = true
         runner.transition(context = context, refreshIfUnchanged = false, forceSnapshot = false)

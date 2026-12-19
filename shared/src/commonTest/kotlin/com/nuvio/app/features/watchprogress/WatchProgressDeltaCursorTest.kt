@@ -138,7 +138,9 @@ class WatchProgressDeltaCursorTest {
 
     private fun signIn() {
         WatchProgressRepository.nuvioSignedInForTest = { true }
-        WatchProgressRepository.metaFetcher = { _, id -> MetaDetails(id = id, type = "movie", name = "Fetched $id", poster = "https://example.com/$id/p.jpg", background = "https://example.com/$id/b.jpg") }
+        // 4c-2: no metadata, so no metadata job persists memory again after the snapshot's write and the file read
+        // back is that write's (as in WatchProgressPullExitTest).
+        WatchProgressRepository.metaFetcher = { _, _ -> null }
         adapter.records = listOf(serverRecord("tt-srv"))
     }
 

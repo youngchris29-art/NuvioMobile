@@ -381,11 +381,12 @@ class WatchedPullObserverTest {
         eventually("the first owed pull issued its ticket") { tickets.size == 1 }
         OwnerFixture.applying()
         assertNull(WatchStateOwner.observerApply(tickets[0], "test.observer") { error("applied") })
-        OwnerFixture.reopen()
         // The return to Open finds the same seq's job running: it joins it (4.22 `rewake`), no second
         // job. The final counts cannot show a second one (it would clear the debt, and the first job's
-        // late end would then pull nothing), so the watched slot's job is read as soon as the request returns.
+        // late end would then pull nothing), so the watched slot's job is read around the reopen and the request.
+        // 4c-9: read before the reopen, whose driver requests asynchronously and could launch beside first.
         val running = assertNotNull(watchedJobToken(), "the first owed pull's job is in the slot")
+        OwnerFixture.reopen()
         WatchStateOwner.runOwedPullIfNeeded()
         assertEquals(running, watchedJobToken(), "the return to Open launched a second job instead of joining the running one")
         assertEquals(1, tickets.size)
@@ -421,10 +422,11 @@ class WatchedPullObserverTest {
         eventually("pull 1 issued") { tickets.size == 1 }
         OwnerFixture.applying()
         assertNull(WatchStateOwner.observerApply(tickets[0], "test.observer") { error("applied") })
-        OwnerFixture.reopen()
         // Round 3 (3c-3): the return to Open joins the running job; read from the job slot around the
-        // request, as the sibling tests do, in place of a sleep then an absence check.
+        // reopen and the request, in place of a sleep then an absence check. 4c-9: read before the reopen,
+        // whose driver requests asynchronously and could launch beside before a later read.
         val running = assertNotNull(watchedJobToken(), "pull 1's job is in the slot")
+        OwnerFixture.reopen()
         WatchStateOwner.runOwedPullIfNeeded()
         assertEquals(running, watchedJobToken(), "the return to Open launched a second job instead of joining the running one")
         assertEquals(1, tickets.size, "the return to Open joined the running job")
