@@ -11,6 +11,7 @@ import com.nuvio.app.core.identity.IdentityPhase
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.TransitionKind
+import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
@@ -107,6 +108,8 @@ class OwedPullsOwnerTest {
         WatchProgressSourceCoordinator.beforeOwedContextForTest = null
         try {
             if (coordinated) WatchProgressSourceCoordinator.clearLocalState()
+            sourceBefore?.let { TrackingSettingsRepository.setWatchProgressSource(it, 1) }
+            sourceBefore = null
         } finally {
             OwnerFixture.exit(slot = 1)
             originalAdapter?.let { WatchProgressRepository.syncAdapter = it }
@@ -828,5 +831,204 @@ class OwedPullsOwnerTest {
         assertEquals(setOf(q to "cancelled", moved to "ran"), owedRuns().toSet())
         assertEquals(3, fetches(), "watched fetches: the demand's, the return's (q) and q''s own")
         assertEquals(1, runsOf(moved), "q' was not pulled exactly once")
+    }
+
+    // ================================================================================== O1b2 W4 (BUG-295)
+    // The owed job's one follow-up (decision DD, shape (ii)). The change is made through the source setting, a field
+    // of the context the observer and the job both read; a provider connection or an auth change reaches the same
+    // comparison (`OwedFollowUpTest` covers every field). Every source other than the fixture's resolves to the same
+    // effective source here (no tracker signed in), so only the requested source moves.
+
+    @Volatile
+    private var sourceBefore: WatchProgressSource? = null
+
+    private fun setSource(source: WatchProgressSource) {
+        if (sourceBefore == null) sourceBefore = TrackingSettingsRepository.uiState.value.watchProgressSource
+        TrackingSettingsRepository.setWatchProgressSource(source, 1)
+    }
+
+    /** Sources other than the current setting, in a fixed order. */
+    private fun otherSources(): List<WatchProgressSource> = WatchProgressSource.entries - TrackingSettingsRepository.uiState.value.watchProgressSource
+
+    /** The requested source of the last transition the coordinator ran (its context). */
+    private fun shown(): WatchProgressSource = WatchProgressSourceCoordinator.uiState.value.requestedSource
+
+    private fun jobsEnded() = owedRuns().isNotEmpty() && WatchStateOwner.pullJobsInFlightForTest() == 0
+
+    /**
+     * Arms a signal for a commit-lock hold with [frame] on the stack; for `runOwedPullIfNeeded`, arm it after the
+     * return (the driver makes the same call): the observer's emission reached the owner as `Request(Owed)`, so the
+     * running job consumed it. Same stack match as [armCallerAtJoin].
+     */
+    private fun armCommitFrom(frame: String): CompletableDeferred<Unit> {
+        val reached = CompletableDeferred<Unit>()
+        IdentityLocks.lockTraceForTest = { lock ->
+            if (lock == "commit" && !reached.isCompleted && frame in Throwable().stackTraceToString()) reached.complete(Unit)
+        }
+        return reached
+    }
+
+    private fun awaitCommitFrom(reached: CompletableDeferred<Unit>, what: String) {
+        val fired = runBlocking { withTimeoutOrNull(5_000) { reached.await(); true } } ?: false
+        IdentityLocks.lockTraceForTest = null
+        assertTrue(fired, what)
+    }
+
+    /** The return's owed job J resolved its context and holds in its progress pull; returns the gate. */
+    private fun returnAndHoldTheOwedJob(): CompletableDeferred<Unit> {
+        val held = CompletableDeferred<Unit>()
+        progressAdapter.pullGate = held
+        departAndReturn()
+        runBlocking { awaitReceive(progressAdapter.pullStarted) }
+        return held
+    }
+
+    /** A change while J holds: the observer's emission is consumed by J (its `Request(Owed)` only re-wakes J). */
+    private fun changeConsumedByTheOwedJob(source: WatchProgressSource) {
+        val consumed = armCommitFrom("runOwedPullIfNeeded")
+        setSource(source)
+        awaitCommitFrom(consumed, "the observer's emission never reached the owner as Request(Owed) while the owed job ran")
+    }
+
+    /** R-295a: J missed a change made after it resolved its context; its one follow-up attempts it (M68, M71). */
+    @Test
+    fun anOwedJobThatMissedASourceChangeRunsOneFollowUp() {
+        enterCoordinated(signedIn = true)
+        val changed = otherSources().first()
+        val held = returnAndHoldTheOwedJob()
+        changeConsumedByTheOwedJob(changed)
+        held.complete(Unit)
+        eventually("the owed job and its follow-up ended") { jobsEnded() }
+        assertEquals(changed, shown(), "the change made while the owed job ran was never attempted (BUG-295)")
+        assertEquals(true, WatchProgressSourceCoordinator.uiState.value.lastRefreshSucceeded, "the follow-up's result")
+        assertEquals(1, progressPulls(), "progress pulls after the owed job's own: the follow-up's, once")
+        assertEquals(2, fetches(), "watched fetches: the return's and the follow-up's")
+        assertEquals(listOf(seq() to "ran"), owedRuns())
+        assertFalse(owed() || progressOwed(), "a store is still owed")
+    }
+
+    /** R-295b (P17 kept): an owed job whose context did not change runs nothing more. */
+    @Test
+    fun anOwedJobWhoseContextDidNotChangeRunsNoFollowUp() {
+        enterCoordinated(signedIn = true)
+        val before = shown()
+        departAndReturn()
+        assertReturnPulledOnce(watched = 1, what = "no change", progress = 1)
+        assertEquals(before, shown())
+    }
+
+    /** R-295d (CD kept): a failed owed job with an unchanged context gets no follow-up; D7's retry is the only further pull (M69). */
+    @Test
+    fun aFailedOwedJobIsNotRetriedByTheFollowUp() {
+        enterCoordinated(signedIn = true)
+        gate = CompletableDeferred()
+        failNext = true
+        val callerAtJoin = armCallerAtJoin()
+        departAndReturn()
+        eventually("the return's watched job is running") { fetches() == 1 }
+        awaitCallerAtJoin(callerAtJoin)
+        checkNotNull(gate).complete(Unit)
+        eventually("the owed run ended") { jobsEnded() }
+        assertEquals(1, fetches(), "a watched pull followed the failed owed job (a retry outside D7's spacing)")
+        assertEquals(1, progressPulls(), "a progress pull followed the failed owed job")
+        assertEquals(false, owedRunResult, "a failed watched pull was reported refreshed")
+        assertTrue(retryDelay != null, "a transient failure scheduled no retry (D7)")
+    }
+
+    /** Case (a): a change during the follow-up, once the store no longer owes, is attempted by the observer after it. */
+    @Test
+    fun aChangeDuringTheFollowUpIsAppliedAfterIt() {
+        enterCoordinated(signedIn = true)
+        val (first, second) = otherSources().let { it[0] to it[1] }
+        val held = returnAndHoldTheOwedJob()
+        changeConsumedByTheOwedJob(first)
+        val followUpHeld = CompletableDeferred<Unit>()
+        progressAdapter.pullGate = followUpHeld
+        held.complete(Unit)
+        runBlocking { awaitReceive(progressAdapter.pullStarted) } // the follow-up's progress pull holds
+        eventually("the owed job's progress applied") { !progressOwed() }
+        assertEquals(first, shown(), "the follow-up runs for the first change")
+        setSource(second) // the observer's ordinary branch waits on the coordinator's mutex
+        followUpHeld.complete(Unit)
+        eventually("the observer attempted the second change after the follow-up") { shown() == second && jobsEnded() && !WatchProgressSourceCoordinator.uiState.value.isRefreshing }
+        assertEquals(1, progressPulls(), "progress pulls after the follow-up's: the observer's transition, once")
+        assertEquals(listOf(seq() to "ran"), owedRuns())
+    }
+
+    /**
+     * Case (b), a characterisation (best-effort, logged): the owed job's progress pull failed, a first change ran as
+     * its follow-up, and a second change made during the follow-up, while the store still owed, re-woke the job. The
+     * follow-up's apply leaves nothing owed, so the second change waits for the next trigger (here a demand).
+     */
+    @Test
+    fun aSecondChangeDuringAFailedOwedRunsFollowUpWaitsForTheNextTrigger() {
+        enterCoordinated(signedIn = true)
+        val (first, second) = otherSources().let { it[0] to it[1] }
+        gate = CompletableDeferred() // the return's watched job holds; the owed job's watched caller joins it
+        var failPull = true
+        progressAdapter.onPull = { if (failPull) { failPull = false; throw IllegalStateException("test: the owed job's progress pull fails") } }
+        val callerAtJoin = armCallerAtJoin()
+        departAndReturn()
+        awaitCallerAtJoin(callerAtJoin)
+        assertTrue(progressOwed(), "the owed job's failed progress pull left the store owed")
+        changeConsumedByTheOwedJob(first)
+        val followUpHeld = CompletableDeferred<Unit>()
+        progressAdapter.pullGate = followUpHeld
+        checkNotNull(gate).complete(Unit)
+        runBlocking { awaitReceive(progressAdapter.pullStarted) } // the follow-up's progress pull holds; the store still owes
+        assertTrue(progressOwed(), "the store owes during the follow-up")
+        changeConsumedByTheOwedJob(second)
+        followUpHeld.complete(Unit)
+        eventually("the owed job and its follow-up ended") { jobsEnded() && !progressOwed() }
+        assertEquals(first, shown(), "the follow-up ran for the first change")
+        assertEquals(second, TrackingSettingsRepository.uiState.value.watchProgressSource)
+        assertEquals(listOf(seq() to "ran"), owedRuns(), "the re-woken job found nothing owed and ran no second job")
+        assertTrue(runBlocking { withTimeout(10_000) { demand().await() } }.succeeded, "the next trigger")
+        assertEquals(second, shown(), "the next trigger attempts the second change")
+    }
+
+    /** R-295c (best-effort, DH): a pause set before the job's comparison means no follow-up; the resume replays one transition (M72). */
+    @Test
+    fun aFollowUpIsSkippedWhenPausedBeforeIt() {
+        enterCoordinated(signedIn = true)
+        val before = shown()
+        val changed = otherSources().first()
+        val held = returnAndHoldTheOwedJob()
+        changeConsumedByTheOwedJob(changed)
+        WatchProgressSourceCoordinator.pauseAutomaticTransitions()
+        held.complete(Unit)
+        eventually("the owed job ended") { jobsEnded() }
+        assertEquals(before, shown(), "a follow-up ran while transitions were paused")
+        assertEquals(0, progressPulls(), "a progress pull followed the owed job while paused")
+        WatchProgressSourceCoordinator.resumeAutomaticTransitions()
+        eventually("the resume replayed one transition") { shown() == changed && !WatchProgressSourceCoordinator.uiState.value.isRefreshing && WatchStateOwner.pullJobsInFlightForTest() == 0 }
+        assertEquals(1, progressPulls(), "the resume's replay pulled progress once")
+    }
+
+    /**
+     * The follow-up is a transition, as the observer's (beta.29 ran one per context), never a forced refresh (M70): the
+     * owed job attempted a first change and failed; the setting went back during it, to the context the coordinator last
+     * applied. The follow-up for that context finds it applied and pulls nothing; D7's retry stays the only watched pull.
+     */
+    @Test
+    fun aFollowUpForTheLastAppliedContextPullsNothing() {
+        enterCoordinated(signedIn = true)
+        val applied = TrackingSettingsRepository.uiState.value.watchProgressSource
+        val first = otherSources().first()
+        gate = CompletableDeferred()
+        failNext = true
+        WatchProgressSourceCoordinator.beforeOwedContextForTest = { setSource(first) } // the owed job resolves the first change
+        val callerAtJoin = armCallerAtJoin()
+        departAndReturn()
+        eventually("the return's watched job is running") { fetches() == 1 }
+        awaitCallerAtJoin(callerAtJoin)
+        WatchProgressSourceCoordinator.beforeOwedContextForTest = null
+        setSource(applied) // back to the applied context while the owed job holds
+        checkNotNull(gate).complete(Unit)
+        eventually("the owed job and every transition ended") { jobsEnded() && !WatchProgressSourceCoordinator.uiState.value.isRefreshing }
+        assertEquals(applied, shown(), "the follow-up for the applied context")
+        assertEquals(1, progressPulls(), "progress pulls: the owed job's only; the follow-up for the applied context refreshed")
+        assertEquals(1, fetches(), "watched fetches: the failed return's only")
+        assertTrue(retryDelay != null, "D7 scheduled its retry")
     }
 }

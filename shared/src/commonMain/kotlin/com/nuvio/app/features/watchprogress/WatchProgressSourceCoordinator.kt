@@ -74,6 +74,16 @@ fun resolveSerializedWatchProgressContext(
     it.profileId == queuedContext.profileId
 }
 
+/**
+ * O1b2 W4 (BUG-295, decision DD shape (ii)): the owed job's one follow-up. [current], read after the job's first
+ * transition, when it differs from the context the job [attempted], is for the same profile and load, and transitions
+ * are not [paused] (R-295c, best-effort); else null (R-295b: an equal context runs nothing; R-295d: never a retry).
+ */
+internal object OwedFollowUp {
+    fun next(attempted: WatchProgressSourceContext, current: WatchProgressSourceContext, paused: Boolean): WatchProgressSourceContext? =
+        current.takeIf { !paused && it != attempted && it.profileId == attempted.profileId && it.loadSeq == attempted.loadSeq }
+}
+
 class WatchProgressSourceTransitionRunner(
     private val currentAppliedSource: () -> WatchProgressSource? = { null },
     private val invalidateCache: (profileId: Int, source: WatchProgressSource) -> Unit,
@@ -580,6 +590,23 @@ object WatchProgressSourceCoordinator {
                         "source=${resolvedContext.effectiveSource} progress=${result.progressRefreshed} " +
                         "watched=${result.watchedHistoryRefreshed}"
                 }
+            }
+            // O1b2 W4 (BUG-295): the owed job attempts, once and in this hold, a context that changed while it ran (R-295a).
+            val followUp = owedSeq?.let { OwedFollowUp.next(resolvedContext, currentContext(activeProfileId), automaticTransitionPauseCount.value > 0) }
+            if (followUp != null) {
+                fun publish(state: (WatchProgressSourceTransitionState) -> WatchProgressSourceTransitionState) = synchronized(startLock) {
+                    if (transitionToken.coordinatorGeneration != lifecycleGeneration) throw CancellationException("Watch progress source transition belongs to a cleared account")
+                    _uiState.value = state(_uiState.value)
+                }
+                publish { WatchProgressSourceTransitionState(followUp.profileId, followUp.requestedSource, followUp.effectiveSource, isRefreshing = true) }
+                val next = try {
+                    runner.transition(followUp, refreshIfUnchanged = false, forceSnapshot = true, transitionGeneration = transitionToken.runnerGeneration)
+                } catch (error: Throwable) {
+                    runCatching { publish { it.copy(isRefreshing = false, lastRefreshSucceeded = false) } }
+                    throw error
+                }
+                publish { it.copy(requestedSource = next.requestedSource, effectiveSource = next.effectiveSource, isRefreshing = false, lastRefreshSucceeded = next.succeeded) }
+                log.i { "owed follow-up ran source=${followUp.effectiveSource} succeeded=${next.succeeded}" + if (currentContext(activeProfileId) != followUp) "; a later change waits for the next trigger" else "" }
             }
             result
         }
