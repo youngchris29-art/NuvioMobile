@@ -290,6 +290,42 @@ class OwedPullsTest {
         assertEquals(listOf(PullsOutput.Settle(3), PullsOutput.Launch(w, 21, q, g, true)), rewoken.outputs)
     }
 
+    /**
+     * Round 4 ruling on M3 (OwedPulls.kt, the matched NoTicket end): a `RequestOwed` that finds the running job of
+     * its key joins it (rewake); a matched NoTicket end with the store still owed re-requests exactly once, and the
+     * new job has not been joined. The same end with no join, and a second end with no new join, launch nothing. The
+     * debt predates the job, so only the rewake (not the newer-demand rule) can re-request. Production's join: an
+     * automatic transition's owed request in Open while the owed job runs (WatchProgressSourceCoordinator).
+     */
+    @Test
+    fun aJoinedNoTicketEndWithAnOwedStoreReRequests() {
+        for (store in OwnedStoreId.entries) {
+            val gen = g.takeIf { store == w }
+            val job = PullJob(q, gen, token = 6, snapshot = true)
+            val owedState = stateOf(store, StorePulls(mark = PullMark(q - 1, gen, 1), debt = PullDebt(q, 5), job = job))
+            assertEquals(q, OwedPulls.owed(owedState[store], store, view()), "$store: the fixture is not owed")
+            val end = PullsEvent.JobEnded(store, 6, q, gen, PullEnd.NoTicket)
+
+            val unjoined = OwedPulls.reduce(owedState, end, view())
+            assertEquals(listOf<PullsOutput>(PullsOutput.Settle(6)), unjoined.outputs, "$store: an end with no join re-requested")
+
+            val joined = OwedPulls.reduce(owedState, PullsEvent.RequestOwed(store), view())
+            assertTrue(joined.outputs.isEmpty(), "$store: the owed request did not join the running job")
+            assertEquals(job.copy(rewake = true), joined.state[store].job, "$store: the join did not set rewake")
+
+            val rewoken = OwedPulls.reduce(joined.state, end, view())
+            val launches = rewoken.outputs.filterIsInstance<PullsOutput.Launch>()
+            assertEquals(1, launches.size, "$store: a joined NoTicket end did not re-request exactly once: ${rewoken.outputs}")
+            assertEquals(PullsOutput.Settle(6), rewoken.outputs.first())
+            val next = checkNotNull(rewoken.state[store].job) { "$store: no job after the re-request" }
+            assertEquals(launches.single().token, next.token)
+            assertFalse(next.rewake, "$store: the re-requested job starts joined")
+
+            val second = OwedPulls.reduce(rewoken.state, PullsEvent.JobEnded(store, next.token, q, gen, PullEnd.NoTicket), view())
+            assertEquals(listOf<PullsOutput>(PullsOutput.Settle(next.token)), second.outputs, "$store: a second end with no new join re-requested")
+        }
+    }
+
     @Test
     fun anUnmatchedEndSettlesItsOwnHandleAndLeavesTheSlot() {
         val newer = PullJob(q, g, token = 9, snapshot = true)

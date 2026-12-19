@@ -83,6 +83,8 @@ class OwedPullsModelTest {
                 // 4c-7: the current load's (the 4.24 reopen window); a left load's apply is dropped, its failure not floored.
                 "out-of-job progress apply, current load", "out-of-job progress failure, current load",
                 "P3 checked at quiescence",
+                // Round 4 ruling on M3: the end only the rewake re-requests (an owed store, no newer debt of its seq).
+                "NoTicket end with rewake and no newer debt",
             )
         }
     }
@@ -174,6 +176,8 @@ class OwedPullsModelTest {
                 2, 3 -> if (open) close() else reopen()
                 4 -> sourceChange()
                 5 -> if (!open) refusal() else runnerStep()
+                // Production: an automatic transition's owed request (WatchProgressSourceCoordinator.observeOwnedTransitions,
+                // on a source, provider, auth or view change) reaches the owner in Open while the owed job runs, and joins it.
                 6 -> requestOwed(if (rnd.nextBoolean()) OwnedStoreId.Watched else OwnedStoreId.Progress)
                 7, 8 -> caller(loaded?.let { if (rnd.nextInt(5) == 0) it - 1 else it } ?: 0L, rnd.nextInt(6) != 0, rnd.nextBoolean(), owedRun = rnd.nextInt(3) == 0)
                 9, 10, 11, 12 -> runnerStep()
@@ -445,9 +449,16 @@ class OwedPullsModelTest {
             val debtBefore = st[r.store].debt
             val rewake = matched && st[r.store].job?.rewake == true
             val newer = matched && debtBefore != null && debtBefore.seq == r.seq && debtBefore.at > attempt
+            val owedBefore = loaded != null && open && runnerOn[r.store.ordinal] && OwedPulls.owed(st[r.store], r.store, view(r.store)) != null
             val step = apply(PullsEvent.JobEnded(r.store, r.token, r.seq, r.generation, end, ticket), r.store)
             val launches = step.outputs.count { it is PullsOutput.Launch }
             val launched = launches > 0
+            // Round 4 ruling on M3, the step's own oracle: a matched NoTicket end of a joined job re-requests (requestOwed
+            // after the slot is cleared), so it launches exactly when the store is admitted and still owed.
+            if (matched && end == PullEnd.NoTicket && rewake) {
+                if (launched != owedBefore) fail("[rewake oracle] a joined NoTicket end of ${r.store} launched=$launched, owed and admitted=$owedBefore")
+                if (owedBefore && !newer) c.hit("NoTicket end with rewake and no newer debt")
+            }
             // P10 (second 4.23 addendum): no end loops; each job end launches at most one job.
             if (launches > 1) fail("[P10] a $end end launched $launches jobs")
             // P10(c): while the phase is not Open no end launches (the rule's requestOwed is not admitted).
