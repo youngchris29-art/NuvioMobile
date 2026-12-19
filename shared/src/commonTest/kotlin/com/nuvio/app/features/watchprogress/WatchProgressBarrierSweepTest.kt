@@ -34,6 +34,7 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import com.nuvio.app.features.details.MetaDetails
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -933,10 +934,11 @@ class WatchProgressBarrierSweepTest {
         val fileBefore = readStoredFile()
         adapter.cursor = 50L
 
-        val snapshot = async(Dispatchers.Default) { WatchProgressRepository.forceSnapshotRefreshFromServer(1) }
-        // A negative claim with no hook on the mutex: wait a bounded 200 ms of real time, then check
-        // that the snapshot's fetch has not reached the adapter and nothing moved.
-        withContext(Dispatchers.Default) { kotlinx.coroutines.delay(200) }
+        // Test hygiene (2026-12-18): no fixed wait. UNDISPATCHED runs the snapshot on this thread to its
+        // first suspension, and nothing on its path suspends before nuvioPullMutex (the ticket and source
+        // sections are synchronous). So when async returns, the snapshot is parked on the mutex the held
+        // page owns, or, unserialised, it has already reached the adapter's pull.
+        val snapshot = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { WatchProgressRepository.forceSnapshotRefreshFromServer(1) }
         assertTrue(adapter.pullStarted.tryReceive().isFailure, "the snapshot fetch must wait for the held page")
         assertEquals(viewBefore, WatchStateOwner.view.value)
         assertEquals(fileBefore, readStoredFile(), "the stored cursor did not move")

@@ -382,7 +382,11 @@ class CompletionCascadeBoundTest {
             val before = files(1)
             assertTrue(before.progress.orEmpty().contains(SENTINEL) && before.watched.orEmpty().contains(SENTINEL), "the files lost the sentinel before the erase")
 
-            val completion = Worker("completion-during-clear") { completeThroughTheUpsert("tt-during-clear") }
+            // Test hygiene (2026-12-18): every launch the completion makes on WR's account scope has ended
+            // before the absence checks below (and adapter.pushed at the end) are read.
+            val completion = Worker("completion-during-clear") {
+                joinWatchedLaunches("the completion during the clear step") { completeThroughTheUpsert("tt-during-clear") }
+            }
             completion.join()
 
             assertFalse(progressInView("tt-during-clear"), "progress row in the view")
