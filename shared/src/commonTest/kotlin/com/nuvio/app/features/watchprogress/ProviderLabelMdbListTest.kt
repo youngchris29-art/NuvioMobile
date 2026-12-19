@@ -77,32 +77,10 @@ class ProviderLabelMdbListTest {
     private suspend fun load(profile: Int) {
         // The profile's scope is selected explicitly: in a fresh JVM nothing else has (test-order independent).
         h.switch(profile, if (profile == 1) 42L else 99L)
-        awaitCollectorPublished(profile, "load($profile)")
+        h.awaitCollectorPublished("load($profile)") { real.snapshot().entries.size }
         assertEquals(1, real.snapshot().entries.size, "the provider holds profile $profile's row: ${h.repository.currentSnapshot()}")
         assertTrue(rig.activate(WatchProgressSource.MDBLIST))
         assertEquals(profile, WatchStateOwner.loadStateForTest().let { (it as com.nuvio.app.features.watchstate.LoadState.Loaded).ref.slot })
-    }
-
-    /**
-     * BUG-282 (pre-existing, MDBList wave): MdbListSyncRepository's collector clears the published
-     * projection and reloads it on every sign-in generation change (a switch's `connected()` or
-     * `selectProfile`), and its stale check and clear run outside the repository mutex. A load the test
-     * runs itself (`ensureLoaded`) can publish between that check and that clear and be wiped, and the
-     * row can be present before the clear lands (O1b 12-18, solo run 1). So the test does not load the
-     * repository itself after a switch: it waits until the collector's own load has published the
-     * current scope with the row, which comes after the collector's clear. This is that wait, not slack.
-     * Fails by [what] after 10 s.
-     */
-    private suspend fun awaitCollectorPublished(profile: Int, what: String) = withContext(Dispatchers.Default) {
-        val start = kotlin.time.TimeSource.Monotonic.markNow()
-        while (true) {
-            val scope = h.http.store.scope()
-            if (h.repository.state.value.scope == scope && real.snapshot().entries.size == 1) return@withContext
-            check(start.elapsedNow().inWholeMilliseconds < 10_000) {
-                "$what: MDBList's collector never published profile $profile's row on scope $scope: state scope=${h.repository.state.value.scope} snapshot=${h.repository.currentSnapshot()}"
-            }
-            kotlinx.coroutines.delay(5)
-        }
     }
 
     private fun parentIds(): Set<String> = WatchStateOwner.view.value.progress.entries.mapTo(mutableSetOf()) { it.parentMetaId }
@@ -127,7 +105,7 @@ class ProviderLabelMdbListTest {
 
         rig.loadOwner(2)
         h.switch(2, 99)
-        awaitCollectorPublished(2, "the switch to profile 2 before the release")
+        h.awaitCollectorPublished("the switch to profile 2 before the release") { real.snapshot().entries.size }
         val playbackBefore = h.repository.currentSnapshot()?.playback.orEmpty()
         assertEquals(1, playbackBefore.size, "MDBList now holds profile 2's state")
         h.http.reply(body = clearBody)
@@ -174,7 +152,7 @@ class ProviderLabelMdbListTest {
 
         // MDBList moves to profile 2: its change publishes profile 2's rows.
         h.switch(2, 99)
-        awaitCollectorPublished(2, "the switch to profile 2")
+        h.awaitCollectorPublished("the switch to profile 2") { real.snapshot().entries.size }
         assertEquals(1, real.snapshot().entries.size, "the provider now holds profile 2's row: ${h.repository.currentSnapshot()}")
         // The repository's provider-changed collectors were started on the real MDBList instance, not
         // this one, so the publish is asked for the way the coordinator does: activating the same source.

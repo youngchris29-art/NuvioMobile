@@ -143,6 +143,11 @@ final class LibraryProviderRowsFrameTests: XCTestCase {
         let press = ContinueWatchingMark.press(from: m) { passed.append($1) }
         press(Self.entry("x"))
         XCTAssertEqual(passed.first?.ref, Self.ref(of: Self.a), "the press did not pass the profile's ref")
+        // O1b round 5 (5c-6), the control: in this same model a moved ref republishes, so the sink counts a
+        // republish here and the 0 above is the rule's.
+        m.applyForTest(rows(for: Self.a2, ids: ["x"]))
+        m.publishResume(try frame(Self.a2, seq: 3, profiles: [Self.a2, Self.b]))
+        XCTAssertGreaterThan(publishes, 0, "the sink did not see a republish")
     }
 
     /// Case 1.

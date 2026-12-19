@@ -123,7 +123,7 @@ class ProviderCachedFirstTest {
     @Test
     fun theCachedProviderRowsPublishBeforeTheNetworkRefreshFinishes() = runTest {
         h.switch(1, 42)
-        h.repository.ensureLoaded()
+        h.awaitCollectorPublished("the switch to profile 1") { real.snapshot().entries.size } // BUG-282: not a self-load
         assertEquals(1, real.snapshot().entries.size, "the provider cache holds profile 1's row: ${h.repository.currentSnapshot()}")
         val (refresh, seenAtCheck) = startRefresh { wrapper.labelsOn = true }
 
@@ -141,7 +141,7 @@ class ProviderCachedFirstTest {
     @Test
     fun aSwitchBeforeTheCachedApplyDropsItAndPublishesNothing() = runTest {
         h.switch(1, 42)
-        h.repository.ensureLoaded()
+        h.awaitCollectorPublished("the switch to profile 1") { real.snapshot().entries.size } // BUG-282: not a self-load
         assertEquals(1, real.snapshot().entries.size, "the provider cache holds profile 1's row: ${h.repository.currentSnapshot()}")
         val (refresh, seenAtCheck) = startRefresh {
             // The switch lands between the pull's ticket and its providerCached apply; labels come

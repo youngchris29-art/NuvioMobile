@@ -1,5 +1,10 @@
 package com.nuvio.app.features.watchprogress
 
+import co.touchlab.kermit.LogWriter
+import co.touchlab.kermit.Logger
+import co.touchlab.kermit.Severity
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.features.tracking.WatchProgressSource
@@ -18,8 +23,9 @@ import kotlin.test.assertTrue
 /**
  * O1b review round 4, 4b-1 (P21): a Continue Watching press seeds Up Next only after its mark's section ran, and only
  * with the (ref, seq) of the load that section ran in, read in that section's own commit hold; a refused section
- * seeds nothing. Under the Trakt source a seed admitted by the engine is a recent mark, so "seeded" is the mark
- * present in `recentMarksForTest()` and "refused" is it absent.
+ * seeds nothing. Under the Trakt source a seed admitted by the engine is a recent mark, so "seeded once" is exactly one
+ * such mark in `recentMarksForTest()` (round 5, 5c-3: the engine appends without dedup, so a seed that runs twice shows
+ * as two) and "refused" is none.
  */
 class ContinueWatchingMarkSeedTest {
     private val entry = sweepEntry("show:1:2", parentMetaId = "show", type = "series", season = 1, episode = 2)
@@ -60,7 +66,31 @@ class ContinueWatchingMarkSeedTest {
         ContinueWatchingNextUp.engine.reset()
     }
 
-    private fun seeded() = ContinueWatchingNextUp.engine.recentMarksForTest().any { it.item.id == "show" && it.item.episode == 2 }
+    private fun marks() = ContinueWatchingNextUp.engine.recentMarksForTest().count { it.item.id == "show" && it.item.episode == 2 }
+
+    private fun seeded() = marks() > 0
+
+    private fun assertSeededOnce(what: String) = assertEquals(1, marks(), what)
+
+    /**
+     * Round 5 (5c-1): the engine's own refusal lines (tag CWNextUp), counted for one seq. The lines carry a profile ref,
+     * so they are counted and never printed.
+     */
+    private fun <T> capturingRefusals(block: (refusedAt: (Long) -> Int) -> T): T {
+        val saved = Logger.config.logWriterList
+        val lines = mutableListOf<String>()
+        val lock = SynchronizedObject()
+        Logger.addLogWriter(object : LogWriter() {
+            override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
+                if (tag == "CWNextUp" && message.startsWith("upnext refused:")) synchronized(lock) { lines += message }
+            }
+        })
+        try {
+            return block { seq -> synchronized(lock) { lines.count { " seq=$seq is older than" in it } } }
+        } finally {
+            Logger.setLogWriters(saved)
+        }
+    }
 
     private fun press(ref: ProfileRef?) = WatchingActions.markProgressEntryWatched(entry, nowEpochMs = 1_700_000_000_000L, ref = ref)
 
@@ -78,7 +108,7 @@ class ContinueWatchingMarkSeedTest {
         val q2 = checkNotNull(WatchStateOwner.loadedSeq())
         assertNotEquals(q, q2, "the slot reloaded")
         assertTrue(press(refA), "the press's mark was refused")
-        assertTrue(seeded(), "the press did not seed Up Next with its mark's load")
+        assertSeededOnce("the press did not seed Up Next once with its mark's load")
     }
 
     @Test
@@ -95,16 +125,17 @@ class ContinueWatchingMarkSeedTest {
         assertTrue(ContinueWatchingNextUp.engine.recentMarksForTest().isEmpty(), "a refused mark (another profile) seeded Up Next")
         // The control: in this same state an admitted press seeds, so both refusals above are the sections'.
         assertTrue(press(refA), "the open-phase press was refused")
-        assertTrue(seeded(), "an admitted press did not seed: the refusals above are not the sections'")
+        assertSeededOnce("an admitted press did not seed once: the refusals above are not the sections'")
     }
 
     /**
      * No production seam: an outer hold, taken in production order (apply, then commit), keeps the mark's queued seed
      * back; inside it the fan-out's reset (floor q') and a Trakt reload of the same profile (q'') land; at the release
-     * the seed runs, bound to q', and is refused, while a seed bound to q'' lands.
+     * the seed runs, bound to q', and the engine refuses it (its own refusal line for q'), while a seed bound to q''
+     * lands.
      */
     @Test
-    fun theSeedIsBoundToTheSectionsLoadEvenIfALoadIsInstalledRightAfter() {
+    fun theSeedIsBoundToTheSectionsLoadEvenIfALoadIsInstalledRightAfter() = capturingRefusals { refusedAt ->
         val q1 = checkNotNull(WatchStateOwner.loadedSeq())
         IdentityLocks.withApply {
             IdentityLocks.withCommit {
@@ -121,9 +152,13 @@ class ContinueWatchingMarkSeedTest {
             }
         }
         assertTrue(!seeded(), "the seed was bound to a load installed after its section")
-        // The control: a seed bound to the new load lands here, so "not seeded" above read only the binding.
-        ContinueWatchingNextUp.noteMarkedWatched(entry, NextUpBinding(refA, checkNotNull(WatchStateOwner.loadedSeq())))
-        assertTrue(seeded(), "a seed bound to the new load did not land: the refusal above is not the binding's")
+        // 5c-1: the queued seed ran at the release and the engine refused it for its load, q1 (not "never sent").
+        assertEquals(1, refusedAt(q1), "the queued seed was not sent and refused once for the mark's load")
+        // The control: a seed bound to the new load lands here, so no seed bound to q2 was refused or lost above.
+        val q2 = checkNotNull(WatchStateOwner.loadedSeq())
+        ContinueWatchingNextUp.noteMarkedWatched(entry, NextUpBinding(refA, q2))
+        assertSeededOnce("a seed bound to the new load did not land once")
+        assertEquals(0, refusedAt(q2), "a seed bound to the new load was refused")
     }
 
     @Test
@@ -132,7 +167,7 @@ class ContinueWatchingMarkSeedTest {
             assertTrue(press(refA), "the press's mark was refused")
             assertTrue(!seeded(), "the seed ran inside the commit hold")
         }
-        assertTrue(seeded(), "the seed did not run at the outermost release")
+        assertSeededOnce("the seed did not run once at the outermost release")
     }
 
     @Test
@@ -143,6 +178,6 @@ class ContinueWatchingMarkSeedTest {
         } finally {
             IdentityGate.barrierMode = true
         }
-        assertTrue(seeded(), "a base-mode press did not seed Up Next")
+        assertSeededOnce("a base-mode press did not seed Up Next once")
     }
 }

@@ -574,8 +574,9 @@ final class WatchedReadLintTests: XCTestCase {
     }
 
     /// Code review round 2 (2b5-1): an action's `ref:` is a name or one member of one (`watched.ref`, a
-    /// `FrameAction`'s), never a chain read when the action runs (`ProfileFrameModel.shared.frame?.ref`).
-    private static let refValue = try! NSRegularExpression(pattern: #"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$"#)
+    /// `FrameAction`'s), never a chain read when the action runs (`ProfileFrameModel.shared.frame?.ref`). O1b round 5
+    /// (5c-5): never `nil` or `self` either, which pass the name shape but carry no frame's ref.
+    private static let refValue = try! NSRegularExpression(pattern: #"^(?!(nil|self)$)[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$"#)
     /// Code review round 2 (2b-3, area 4): the state a pressed label showed is passed as a bare local name
     /// taken with the label, never a member read or a call at the press (`model.isWatched`). The limit: a
     /// bare name can still be a computed property in scope; this catches the shapes that read live state.
@@ -706,6 +707,12 @@ final class WatchedReadLintTests: XCTestCase {
         XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.markWatched(item: x, ref: ProfileFrameModel.shared.frame?.ref)"),
                        ["WatchedRepository.shared.markWatched(…) ref: ProfileFrameModel.shared.frame?.ref is not a name or one member of one"],
                        "a ref chain read at the press passed")
+        // O1b round 5 (5c-5): `nil` and `self` match the name shape and carry no frame's ref.
+        XCTAssertEqual(Self.actionOffenses(in: "WatchingActions.shared.markProgressEntryWatched(entry: entry, nowEpochMs: n, ref: nil)"),
+                       ["WatchingActions.shared.markProgressEntryWatched(…) ref: nil is not a name or one member of one"], "ref: nil passed")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.markWatched(item: x, ref: self)"),
+                       ["WatchedRepository.shared.markWatched(…) ref: self is not a name or one member of one"], "ref: self passed")
+        XCTAssertEqual(Self.actionOffenses(in: "WatchedRepository.shared.markWatched(item: x, ref: nilRef)"), [], "a name starting with nil failed")
     }
 
     /// Code review round 2 (2b5-1, site 4): a recorded action context is bound where the body builds,

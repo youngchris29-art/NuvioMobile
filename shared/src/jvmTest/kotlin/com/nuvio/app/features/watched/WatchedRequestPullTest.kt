@@ -15,6 +15,7 @@ import com.nuvio.app.features.watchstate.rules.OwedPullsState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -32,13 +33,16 @@ import kotlin.test.fail
 class WatchedRequestPullTest {
     private val calls = AtomicInteger()
 
+    /** Round 5 (5c-7): the first failure's retry, read in the pull job and asserted on the test thread. */
+    private val firstRetry = AtomicReference<String>("not run")
+
     private val runner: suspend (Long, Long?, Boolean) -> PullJobEnd? = { s, _, _ ->
         calls.incrementAndGet()
         val ticket = (WatchStateOwner.section(Binding.Load(s), "test.job", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, OwnedStoreId.Watched) } as? SectionResult.Done)?.value
         ticket?.let { t ->
             if (calls.get() == 1) {
                 // A failure with a cause D7 does not retry: the store stays owed, with no job and no timer.
-                assertEquals(null, WatchStateOwner.watchedPullFailed(t, TraktTokenUnavailableCause.NotOwned), "the failure scheduled a retry")
+                firstRetry.set(WatchStateOwner.watchedPullFailed(t, TraktTokenUnavailableCause.NotOwned)?.toString() ?: "none")
                 return@let PullJobEnd(t.stamp, OwedPullJobOutcome.Failed)
             }
             WatchStateOwner.section(Binding.Load(s), "test.pulled") { WatchStateOwner.markPulledLocked(t) }
@@ -66,6 +70,7 @@ class WatchedRequestPullTest {
             if (System.currentTimeMillis() > deadline) fail("the load's first watched pull did not fail")
             runBlocking { delay(5) }
         }
+        assertEquals("none", firstRetry.get(), "the load's first failure scheduled a retry, or never reported")
         val q = checkNotNull(WatchStateOwner.loadedSeq())
         val before = pulls()
 
