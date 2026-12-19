@@ -37,6 +37,7 @@ import com.nuvio.app.features.watchstate.joinWatchedLaunches
 import com.nuvio.app.features.watchstate.watchedObserverJob
 import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
 import com.nuvio.app.features.watchstate.rules.PersistOutput
+import com.nuvio.app.features.watchstate.rules.OwedPulls
 import com.nuvio.app.features.watchstate.rules.PullDropReason
 import com.nuvio.app.testing.PersistedSignInKeys
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -618,6 +619,43 @@ class WatchedPullObserverTest {
     }
 
     /**
+     * 4.22, the mirror of the test above: the old source's job ends first. Its `Obsolete` end pulls what
+     * the store owes (the new source), and the source change's request, arriving while that pull runs,
+     * only joins it. MDBList is fetched once; its failure is recorded, the request is told "not
+     * refreshed", and the job's `Failed` end issues nothing. Two pulls in all.
+     */
+    @Test
+    fun theOldSourcesJobEndingFirstPullsTheNewSourceOnceAndTheChangesRequestJoinsIt() {
+        val s = enter()
+        settle()
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL))
+        simkl.pullGate = gate()
+        runner = realPull()
+        WatchStateOwner.runOwedPullIfNeeded()
+        runBlocking { withTimeout(10_000) { simkl.pullEntered.await() } }
+
+        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.MDBLIST))
+        mdbList.fail = true
+        mdbList.pullGate = gate()
+        simkl.pullGate?.complete(Unit)
+        eventually("the old job ended: $ends") { ends.size == 1 }
+        runBlocking { withTimeout(10_000) { mdbList.pullEntered.await() } }
+        assertEquals(2, realCalls.get(), "the old job's end pulled the new source")
+
+        // The change's request, in WR.requestPull's hold (the transition's caller, made synchronously here so it is known to have joined).
+        val (handle, binding) = assertNotNull(IdentityLocks.withCommit { WatchStateOwner.requestWatchedLocked(s, sourceMatches = true, snapshot = true) })
+        assertEquals(2, realCalls.get(), "the change's request started a second MDBList pull")
+        mdbList.pullGate?.complete(Unit)
+        assertFalse(OwedPulls.callerResult(binding, runBlocking { withTimeout(10_000) { handle.await() } }), "a failed pull was reported refreshed")
+        awaitOwnerJobsQuiet("the old job and its end's pull")
+        assertEquals(listOf(OwedPullJobOutcome.Obsolete(PullDropReason.SourceChanged), OwedPullJobOutcome.Failed), ends.map { it?.outcome }, "the old job, then the one its end issued")
+        assertEquals(2, realCalls.get(), "the Failed end issued a pull")
+        assertEquals(1, simkl.pulls.get())
+        assertEquals(1, mdbList.pulls.get(), "MDBList was fetched more than once")
+        assertTrue(failureRecorded(), "the failure is recorded")
+    }
+
+    /**
      * 4.22, the step 1 ruling (I16): a watched job takes a ticket only under its launch generation. The
      * owed job of Simkl's generation is held after its launch and before its seq check; the source
      * changes to MDBList and the transition's request launches the job of the new key. When both run,
@@ -959,6 +997,29 @@ class WatchedPullObserverTest {
         assertEquals(OwedPullJobOutcome.Succeeded, runBlocking { withTimeout(10_000) { pull.await() } }?.outcome)
         assertEquals(913L, cursorInMemory())
         assertFalse(owed(), "the last page's section cleared the debt")
+    }
+
+    /**
+     * 4.22 (I): with the Nuvio source, the store owing nothing and the delta initialized, a non-forced
+     * refresh (SyncManager's `pullWatchActivity`, `force = false`) is a sense-2 caller that launches with
+     * its own flag and takes the delta pages; a forced one (`refreshActiveWatchSource`) takes the snapshot.
+     */
+    @Test
+    fun deltaANonForcedRefreshOwingNothingKeepsTheDeltaAndAForcedOneTakesTheSnapshot() {
+        val s = enterOnNuvioDelta()
+        val flags = CopyOnWriteArrayList<Boolean>()
+        val pull = realPull()
+        runner = { seq, generation, snapshot -> flags += snapshot; pull(seq, generation, snapshot) }
+        nuvio.pages += { since -> assertEquals(10L, since); page(11, 2) }
+        assertTrue(runBlocking { withTimeout(10_000) { WatchProgressSourceCoordinator.refreshWatchedFor(s, WatchProgressSource.NUVIO_SYNC, force = false) } })
+        assertEquals(1, nuvio.deltaCalls.get(), "the non-forced refresh did not take the delta branch")
+        assertEquals(12L, cursorInMemory(), "the delta page applied")
+        awaitOwnerJobsQuiet("the delta refresh")
+        assertTrue(runBlocking { withTimeout(10_000) { WatchProgressSourceCoordinator.refreshWatchedFor(s, WatchProgressSource.NUVIO_SYNC, force = true) } })
+        awaitOwnerJobsQuiet("the forced refresh")
+        assertEquals(1, nuvio.deltaCalls.get(), "the forced refresh took the delta branch")
+        assertEquals(listOf(false, true), flags.toList(), "each refresh launched with its own flag")
+        assertFalse(owed())
     }
 
     // ============================================================================== wipe window

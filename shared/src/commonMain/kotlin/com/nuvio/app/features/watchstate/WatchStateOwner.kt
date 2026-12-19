@@ -871,24 +871,28 @@ object WatchStateOwner {
     /** 4.22 A: the launched body starts even if [scope] is cancelled before dispatch, so its `finally` always applies `JobEnded`. */
     @OptIn(DelicateCoroutinesApi::class)
     private fun launchPull(launch: PullsOutput.Launch) {
-        val runner = owedPullRunners[launch.store]
-        scope.launch(start = CoroutineStart.ATOMIC) {
-            var end = PullEnd.Threw
-            var value: PullJobEnd? = null
-            try {
-                value = checkNotNull(runner) { "[WatchState] a pull launched with no runner" }(launch.seq, launch.generation, launch.snapshot)
-                end = when (value?.outcome) {
-                    null -> PullEnd.NoTicket
-                    OwedPullJobOutcome.Succeeded -> PullEnd.Succeeded
-                    is OwedPullJobOutcome.Obsolete -> PullEnd.Obsolete
-                    OwedPullJobOutcome.Failed -> PullEnd.Failed
-                }
-            } catch (c: CancellationException) {
-                end = PullEnd.Cancelled
-                throw c
-            } finally {
-                IdentityLocks.withCommit {
-                    pullsLocked(launch.store, PullsEvent.JobEnded(launch.store, launch.token, launch.seq, launch.generation, end, value?.ticket), value)
+        IdentityLocks.withCommit {
+            // Always true in production (only this job's own JobEnded removes its handle); [resetForTest] drops it.
+            if (launch.token !in handles) return@withCommit
+            val runner = owedPullRunners[launch.store]
+            scope.launch(start = CoroutineStart.ATOMIC) {
+                var end = PullEnd.Threw
+                var value: PullJobEnd? = null
+                try {
+                    value = checkNotNull(runner) { "[WatchState] a pull launched with no runner" }(launch.seq, launch.generation, launch.snapshot)
+                    end = when (value?.outcome) {
+                        null -> PullEnd.NoTicket
+                        OwedPullJobOutcome.Succeeded -> PullEnd.Succeeded
+                        is OwedPullJobOutcome.Obsolete -> PullEnd.Obsolete
+                        OwedPullJobOutcome.Failed -> PullEnd.Failed
+                    }
+                } catch (c: CancellationException) {
+                    end = PullEnd.Cancelled
+                    throw c
+                } finally {
+                    IdentityLocks.withCommit {
+                        pullsLocked(launch.store, PullsEvent.JobEnded(launch.store, launch.token, launch.seq, launch.generation, end, value?.ticket), value)
+                    }
                 }
             }
         }
@@ -904,16 +908,18 @@ object WatchStateOwner {
      * one, and the source generations and the debt counter are kept, so a ticket, binding or stamp a
      * job from an earlier class still holds can never match one of the next class. Returns every job
      * it cancelled (the driver, the owed pulls, the reload launches: all of [scope]'s children), for
-     * the caller to join (commonTest `resetOwnerJobsForTest`).
+     * the caller to join (commonTest `resetOwnerJobsForTest`). Every pull handle is dropped and completed
+     * with null after the unlock (test-only: in production only a job's own `JobEnded` settles one).
      */
     internal fun resetForTest(): List<Job> {
-        val cancelled = buildList {
-            driverJob?.let { add(it) }
-            addAll(scope.coroutineContext[Job]?.children.orEmpty())
-        }.distinct()
-        cancelled.forEach { it.cancel() }
-        driverJob = null
-        IdentityLocks.withCommit {
+        // One hold: a pull launch decided before it either started (a child, collected here) or finds its handle gone.
+        val (cancelled, dropped) = IdentityLocks.withCommit {
+            val cancelled = buildList {
+                driverJob?.let { add(it) }
+                addAll(scope.coroutineContext[Job]?.children.orEmpty())
+            }.distinct()
+            val dropped = handles.values.toList()
+            handles.clear()
             load = LoadState.Unloaded((load.seq / SEQ_STRIDE_FOR_TEST + 1) * SEQ_STRIDE_FOR_TEST)
             pulls = OwedPullsState(counter = pulls.counter)
             reloadRequestedFor = null
@@ -922,7 +928,12 @@ object WatchStateOwner {
             owed = emptySet()
             publishers.clear()
             draining = false
+            cancelled to dropped
         }
+        // After the unlock: cancellation handlers and the dropped handles' waiters never run under the commit lock.
+        cancelled.forEach { it.cancel() }
+        dropped.forEach { it.complete(null) }
+        driverJob = null
         stores = null
         owedPullRunners = emptyMap()
         profileState = { ProfileRepository.state.value }

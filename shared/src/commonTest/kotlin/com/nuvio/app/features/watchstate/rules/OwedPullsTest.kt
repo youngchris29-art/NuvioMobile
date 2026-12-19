@@ -175,6 +175,17 @@ class OwedPullsTest {
         }
     }
 
+    /** Rule C: progress has no caller. A progress `Request(Caller)` throws in strict mode and changes nothing in lax mode. */
+    @Test
+    fun aProgressCallerRequestThrowsInStrictModeAndChangesNothingInLaxMode() {
+        val start = stateOf(p, StorePulls())
+        val request = PullsEvent.RequestCaller(p, q, true, true)
+        assertFailsWith<IllegalStateException>("a progress caller was admitted in strict mode") { OwedPulls.reduce(start, request, view()) }
+        val lax = OwedPulls.reduce(start, request, view(strict = false))
+        assertEquals(start, lax.state, "a progress caller changed the state")
+        assertTrue(lax.outputs.isEmpty(), "a progress caller had outputs: ${lax.outputs}")
+    }
+
     @Test
     fun aMatchedEndClearsTheSlotBeforeItDecides() {
         // F1b: a debt raised while the job ran is pulled by a fresh job at its end.
