@@ -325,8 +325,11 @@ object WatchingActions {
      */
     fun markProgressEntryWatched(entry: WatchProgressEntry, nowEpochMs: Long) = markProgressEntryWatched(entry, nowEpochMs, ref = null)
 
-    /** O1b D5: the mark and the progress clear in one section bound to [ref]; the reconcile bound to it too. */
-    fun markProgressEntryWatched(entry: WatchProgressEntry, nowEpochMs: Long, ref: ProfileRef?) {
+    /**
+     * O1b D5: the mark and the progress clear in one section bound to [ref]; the reconcile bound to it too.
+     * Round 3 (3b1-1): whether the section ran; Home seeds Up Next only after a mark that did.
+     */
+    fun markProgressEntryWatched(entry: WatchProgressEntry, nowEpochMs: Long, ref: ProfileRef?): Boolean {
         val plan = continueWatchingMarkWatchedPlan(entry, nowEpochMs)
         // 4.13: the scope token read in the mark's own section, for the reconcile's check.
         val markedFor = WatchedRepository.inActionSection("markProgressEntry", ref) {
@@ -335,9 +338,9 @@ object WatchingActions {
                 WatchProgressRepository.clearProgress(videoId = entry.videoId, parentMetaId = entry.parentMetaId)
             }
             WatchedRepository.scopeToken()
-        } ?: return
-        if (!plan.reconcileSeries) return
-        reconcileSeriesAfterMetaFetch(entry, ref, markedFor)
+        } ?: return false
+        if (plan.reconcileSeries) reconcileSeriesAfterMetaFetch(entry, ref, markedFor)
+        return true
     }
 
     private fun toggleEpisodesWatched(

@@ -261,6 +261,24 @@ class WatchedActionsCaptureTest {
         assertFalse(seriesMarked(), "the reconcile wrote")
     }
 
+    /**
+     * O1b round 3 (3b1-1): the manual mark says whether its section ran, and Home seeds Up Next only on
+     * true. Refused in a profile apply window (the gate closed, the load in place) it returns false and
+     * changes nothing; on the same load after the return it returns true. Swift's side, the order:
+     * LibraryProviderRowsFrameTests.testARefusedMarkRecordsNoSeed.
+     */
+    @Test
+    fun theManualMarkSaysWhetherItsSectionRan() {
+        OwnerFixture.applying()
+        assertFalse(markTheEpisodeManually(), "a mark refused in the apply window returned true")
+        assertTrue(lines.any { it.startsWith("[WatchState] section markProgressEntry: PhaseRejected(") }, "the refusal was not logged: $lines")
+        assertWatchedUntouched("show")
+
+        OwnerFixture.reopen()
+        assertTrue(markTheEpisodeManually(), "an admitted mark returned false")
+        assertTrue(WatchStateOwner.view.value.watched.items.any { it.id == "show" && it.episode == 1 }, "the admitted mark did not write")
+    }
+
     @Test
     fun anActionWithoutARefIsRefusedInBarrierMode() {
         WatchedRepository.markWatched(item("tt-noref"))

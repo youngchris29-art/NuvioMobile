@@ -108,6 +108,19 @@ final class LibraryProviderRowsFrameTests: XCTestCase {
                       "equal entries under a moved ref kept the cards rendered from A")
     }
 
+    /// O1b round 3 (3b1-1): the press marks first and seeds Up Next only when the mark's section ran,
+    /// so a mark refused across a closed period leaves Up Next where it was. Kotlin's side, the Boolean
+    /// the mark returns: WatchedActionsCaptureTest.theManualMarkSaysWhetherItsSectionRan.
+    func testARefusedMarkRecordsNoSeed() throws {
+        let mark = ContinueWatchingMark.context(of: try frame(Self.a, seq: 1))
+        var marked: [ProfileRef?] = [], seeded: [WatchView?] = []
+        ContinueWatchingMark.perform(Self.entry("x"), mark, markWatched: { marked.append($1); return false }, seed: { seeded.append($1) })
+        XCTAssertEqual(marked, [Self.ref(of: Self.a)], "the mark did not run with the frame's ref")
+        XCTAssertTrue(seeded.isEmpty, "a refused mark seeded Up Next")
+        ContinueWatchingMark.perform(Self.entry("x"), mark, markWatched: { _, _ in true }, seed: { seeded.append($1) })
+        XCTAssertEqual(seeded, [mark.label], "an admitted mark did not seed Up Next with the frame's view")
+    }
+
     /// Case 1.
     func testRowsTaggedForTheShownProfileAppear() throws {
         _ = try frame(Self.a, seq: 1)

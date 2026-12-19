@@ -94,17 +94,20 @@ enum ContinueWatchingMark {
         entriesChanged || mark.ref != publishedRef
     }
 
-    @MainActor static func perform(_ entry: WatchProgressEntry, _ mark: FrameAction<WatchView?>) {
-        // FEAT-85 P2-4: under Trakt the mark seeds Up Next at once; the show's progress is refetched 5 s later.
-        // Round 3 #1: the mark is bound to the displayed profile's view, or dropped.
-        ContinueWatchingNextUp.shared.noteMarkedWatched(entry: entry, view: mark.label)
-        // Shared: marks watched (stamped now), clears the progress row unless the card is Up Next,
-        // and reconciles series watched state for an episode, as a finished playback does.
-        WatchingActions.shared.markProgressEntryWatched(
-            entry: entry,
-            nowEpochMs: Int64(Date().timeIntervalSince1970 * 1000),
-            ref: mark.ref
-        )
+    /// Shared: marks watched (stamped now), clears the progress row unless the card is Up Next, and
+    /// reconciles series watched state for an episode, as a finished playback does. FEAT-85 P2-4: under
+    /// Trakt the mark then seeds Up Next; the show's progress is refetched 5 s later. Round 3 #1: the seed
+    /// is bound to the displayed profile's view, or dropped. O1b round 3 (3b1-1): the seed only after a
+    /// mark whose section ran, so a refused mark leaves Up Next where it was.
+    @MainActor static func perform(
+        _ entry: WatchProgressEntry, _ mark: FrameAction<WatchView?>,
+        markWatched: (WatchProgressEntry, ProfileRef?) -> Bool = {
+            WatchingActions.shared.markProgressEntryWatched(entry: $0, nowEpochMs: Int64(Date().timeIntervalSince1970 * 1000), ref: $1)
+        },
+        seed: (WatchProgressEntry, WatchView?) -> Void = { ContinueWatchingNextUp.shared.noteMarkedWatched(entry: $0, view: $1) }
+    ) {
+        guard markWatched(entry, mark.ref) else { return }
+        seed(entry, mark.label)
     }
 }
 
