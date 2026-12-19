@@ -31,6 +31,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.Volatile
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -571,6 +572,30 @@ class OwedPullsOwnerTest {
         while (progressAdapter.pullStarted.tryReceive().isSuccess) Unit
     }
 
+    /**
+     * 12-19 (the tvOS leg): the owed run's watched caller reaches the owner 0.5 to 0.7 s after its transition starts on
+     * native, so a fixed wait missed the join. This arms a signal for the caller's own request instead: the outermost
+     * commit lock taken with `WatchedRepository.requestPull` on the stack (its one caller is the coordinator's watched
+     * request; the owner launches the return's job without it). The match depends on that function's NAME and on a
+     * symbolised stack, which is why [awaitCallerAtJoin] fails loudly when the signal never fires. Arm it after the
+     * entry (the entry's own owed run makes the same request). The hook only completes a deferred and never throws
+     * (a throw would leak the commit depth); tearDown clears it.
+     */
+    private fun armCallerAtJoin(): CompletableDeferred<Unit> {
+        val reached = CompletableDeferred<Unit>()
+        IdentityLocks.lockTraceForTest = { lock ->
+            if (lock == "commit" && !reached.isCompleted && "requestPull" in Throwable().stackTraceToString()) reached.complete(Unit)
+        }
+        return reached
+    }
+
+    /** Waits for [armCallerAtJoin]'s signal; a timeout is a failure (the seam broke), never a silent pass or a sleep. */
+    private fun awaitCallerAtJoin(reached: CompletableDeferred<Unit>) {
+        val fired = runBlocking { withTimeoutOrNull(5_000) { reached.await(); true } } ?: false
+        IdentityLocks.lockTraceForTest = null
+        assertTrue(fired, "the owed run's watched caller never took the commit lock with WatchedRepository.requestPull on the stack (renamed, or a stack without symbols)")
+    }
+
     /** A real profile select's Begin and a settled drain (the departure owes both stores), then an apply that applies nothing. */
     private fun departAndReturn() {
         IdentityRuntime.reduce(BarrierEvent.Begin(TransitionKind.ProfileSelect))
@@ -608,20 +633,18 @@ class OwedPullsOwnerTest {
 
     /**
      * Order 1: the owed run's watched caller arrives before the return's watched job applies (sense 1: it joins).
-     * Best-effort (4c-1): the join has no observable here (it changes no reducer state; commonTest has neither
-     * reflection nor thread identity to tell the run's commit hold from others), so the wait below only makes the
-     * join likely. A late arrival is order 2 or 3, with the same expected outcome, so it cannot fail falsely; the
-     * join's pin is `OwedPullsTest.anOwedRunCallerOfAnOwedStoreJoinsOrStartsTheOneJob`, and the failure case
-     * below proves a join whenever it passes (only a joined caller is told the failed pull did not refresh).
+     * The job is held until the caller has taken the commit lock for its request ([armCallerAtJoin]); the join is
+     * decided in that hold, and the job cannot end before it (its ticket section needs the same lock). The join's
+     * pin is `OwedPullsTest.anOwedRunCallerOfAnOwedStoreJoinsOrStartsTheOneJob`.
      */
     @Test
     fun aReturnToTheSameLoadPullsWatchedOnceWhicheverLegFinishesFirstOrder1() {
         enterCoordinated(signedIn = true)
         gate = CompletableDeferred()
+        val callerAtJoin = armCallerAtJoin()
         departAndReturn()
         eventually("the return's watched job is running") { fetches() == 1 }
-        eventually("the owed run's transition started") { WatchProgressSourceCoordinator.uiState.value.isRefreshing }
-        runBlocking { delay(200) } // best-effort: see the doc
+        awaitCallerAtJoin(callerAtJoin)
         checkNotNull(gate).complete(Unit)
         assertReturnPulledOnce(watched = 1, what = "order 1", progress = 1)
     }
@@ -657,15 +680,16 @@ class OwedPullsOwnerTest {
         enterCoordinated()
         gate = CompletableDeferred()
         failNext = true
+        val callerAtJoin = armCallerAtJoin()
         departAndReturn()
         eventually("the return's watched job is running") { fetches() == 1 }
-        eventually("the owed run's transition started") { WatchProgressSourceCoordinator.uiState.value.isRefreshing }
-        runBlocking { delay(200) } // best-effort, as in order 1: a late caller fails loudly here (sense 1 starts a second job), never passes falsely
+        awaitCallerAtJoin(callerAtJoin)
         checkNotNull(gate).complete(Unit)
         eventually("the owed run ended") { owedRuns().isNotEmpty() && WatchStateOwner.pullJobsInFlightForTest() == 0 }
+        // The count first, so a caller that missed the join names itself rather than reading as a wrong result.
+        assertEquals(1, fetches(), "the owed run's caller arrived after the failed job ended and started its own pull (late caller, not a join), or the failure launched a pull beside its retry")
         assertEquals(false, owedRunResult, "a failed watched pull was reported refreshed")
         assertTrue(retryDelay != null, "a transient failure scheduled no retry (D7)")
-        assertEquals(1, fetches(), "the failure launched a pull beside its retry")
         assertEquals(listOf(seq() to "ran"), owedRuns())
     }
 

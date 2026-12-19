@@ -153,10 +153,17 @@ class CloudPublishGateTest {
     }
     private fun lineCount(text: String) = lines.value.count { text in it }
 
+    /**
+     * wa and wb start from A's loaded, disabled state. From the reset (unloaded) state, `want()` let the process-wide
+     * auto-load observer pass its check before `switchToB` wrote MARKER; its B call then marked MARKER not loaded (a
+     * key change on a listing of another generation): 1 tvOS failure in 4 on 12-19, older than O1b. Loaded at every
+     * instant, no pass has anything to load. we, wc, wj and credentials_ have the same window in principle (logged).
+     */
     @Test
     fun wa_disabledDecisionOfAnotherProfileNeverClearsTheNewState() {
         settings.enabled[1] = false
         settings.afterEnabledRead = { settings.afterEnabledRead = {}; switchToB() }
+        CloudLibraryRepository.setStateForTest(CloudLibraryUiState(isLoaded = true, isEnabled = false)) // A's loaded, disabled state: no auto-load pass has anything to do (12-19 race)
         CloudLibraryRepository.ensureLoaded()
         assertEquals(MARKER, state())
     }
@@ -165,6 +172,7 @@ class CloudPublishGateTest {
     fun wb_sameViaRefresh() {
         settings.enabled[1] = false
         settings.afterEnabledRead = { settings.afterEnabledRead = {}; switchToB() }
+        CloudLibraryRepository.setStateForTest(CloudLibraryUiState(isLoaded = true, isEnabled = false)) // A's loaded, disabled state: no auto-load pass has anything to do (12-19 race)
         CloudLibraryRepository.refresh()
         assertEquals(MARKER, state())
     }

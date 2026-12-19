@@ -16,9 +16,9 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
- * O1b whole-stage W8 (P22, R-persist): Continue Watching › Remove in barrier mode acts only for the load of the frame
- * its card was rendered from. Its dismissal's memory change and its progress clear land in one owner section bound
- * to that load, or neither; the dismissal's file write runs only after the outermost commit unlock. A series with
+ * O1b whole-stage W8 (P22, R-persist): Continue Watching › Remove in barrier mode acts only for the profile of the frame
+ * its card was rendered from, on the load that profile has at the press. Its dismissal's memory change and its
+ * progress clear land in one owner section bound to that load, or neither; the dismissal's file write runs only after the outermost commit unlock. A series with
  * E3 finished and E4 half watched: removing E4 clears E4 and dismisses the Up Next E3 would seed (key `show|1|3`).
  * The two schedules that need a thread parked between the plan and the section are in jvmTest
  * (`ContinueWatchingRemoveRaceTest`).
