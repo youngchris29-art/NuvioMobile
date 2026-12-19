@@ -15,9 +15,9 @@ final class LibraryProviderRowsModel: ObservableObject, ContinueWatchingMarkReco
     /// O1b review round 2 (2b5-1): the mark context of the frame `resumeWatching` was last decided
     /// against (`publishResume`), read once per body build by `ContinueWatchingMark.press(from:)`. Not
     /// published: the view re-emits on every playback save; a changed mark republishes the row instead.
-    private(set) var continueWatchingMark: FrameAction<NextUpBinding?> = .noFrame(nil)
+    private(set) var continueWatchingMark: FrameAction<Never?> = .noFrame(nil)
     /// The mark `resumeWatching` last published with (round 3, 3b1-2).
-    private var publishedMark: FrameAction<NextUpBinding?>?
+    private var publishedMark: FrameAction<Never?>?
     /// The Watchlist row in the shape `CatalogRowView` takes; nil while the merged list is empty.
     @Published private(set) var watchlistSection: HomeCatalogSection?
     /// Parent ids of series with Episode Shuffle on (the Continue Watching cards' badge, as Home).

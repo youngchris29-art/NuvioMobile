@@ -53,28 +53,24 @@ final class HomeRowActions {
 
     /// Continue Watching › Mark Episode Watched / Mark as Watched, with the [mark] recorded beside the
     /// row's entries (`ContinueWatchingMark.context(of:)`).
-    func markWatched(_ entry: WatchProgressEntry, _ mark: FrameAction<NextUpBinding?>) {
+    func markWatched(_ entry: WatchProgressEntry, _ mark: FrameAction<Never?>) {
         ContinueWatchingMark.perform(entry, mark)
     }
 }
 
 /// A row model that records the mark context of the frame its Continue Watching entries were built from.
 @MainActor protocol ContinueWatchingMarkRecord: AnyObject {
-    var continueWatchingMark: FrameAction<NextUpBinding?> { get }
+    var continueWatchingMark: FrameAction<Never?> { get }
 }
 
 /// The one Continue Watching "mark watched" implementation, shared by the Classic row
 /// (`HomeRowActions`), the Stage Strip row and the Library resume row.
 enum ContinueWatchingMark {
-    /// O1b review round 2 (2b5-1): what a mark from a row built from [frame] needs, from that one frame:
-    /// the displayed profile's view as the Up Next seed takes it, its ref and load seq (nil when the frame
-    /// does not show its own rows), and its action ref. Round 3 (3b1-2): only what the press passes, so a
-    /// recorded mark equals a published one exactly when a press would pass the same values.
-    /// Each row model records it in the call that builds the row's entries, and a press reads that record.
-    static func context(of frame: CurrentProfileFrame?) -> FrameAction<NextUpBinding?> {
-        let view = frame.flatMap { $0.view.shows(displayed: $0.displayed) ? $0.view : nil }
-        return frame.action(view.flatMap { v in v.ref.map { NextUpBinding(ref: $0, seq: v.seq) } })
-    }
+    /// O1b review round 2 (2b5-1): what a mark from a row built from [frame] needs from that one frame: its
+    /// action ref. Round 4 (4b-1, P21): only the ref, so there is no label (`Never?`); Up Next's seed takes its
+    /// load from the mark's own section in Kotlin. Each row model records it in the call that builds the
+    /// row's entries, and a press reads that record.
+    static func context(of frame: CurrentProfileFrame?) -> FrameAction<Never?> { frame.action(nil) }
 
     /// O1b review round 2 (2b5-1, site 4): a card's Mark Watched for a row body built now. The mark is
     /// read here, once, when the body builds, and the closure keeps that value: a press after the
@@ -84,35 +80,26 @@ enum ContinueWatchingMark {
     /// another profile's ref.
     @MainActor static func press(
         from record: ContinueWatchingMarkRecord,
-        _ perform: @escaping @MainActor (WatchProgressEntry, FrameAction<NextUpBinding?>) -> Void
+        _ perform: @escaping @MainActor (WatchProgressEntry, FrameAction<Never?>) -> Void
     ) -> (WatchProgressEntry) -> Void {
         let built = record.continueWatchingMark
         return { perform($0, built) }
     }
 
-    /// Whether a row model must publish its entries again: they changed, or the recorded mark differs from
-    /// the one last published with them. Round 3 (3b1-2): the whole mark, ref and label: a same-profile
-    /// reload keeps the ref and moves the label's seq, and a card kept from the older load would pass a
-    /// seq Up Next refuses. A republish re-renders the cards, so every body built after a record reads
-    /// the entries and the mark of one frame.
-    static func mustPublish(entriesChanged: Bool, mark: FrameAction<NextUpBinding?>, published: FrameAction<NextUpBinding?>?) -> Bool {
+    /// Whether a row model must publish its entries again: they changed, or the recorded mark's ref differs
+    /// from the one last published with them. A republish re-renders the cards, so every body built after a
+    /// record reads the entries and the ref of one frame. Round 4 (4b-1): the ref only; a same-profile reload
+    /// keeps it, and the seed's load is the mark section's, so equal rows need no republish.
+    static func mustPublish(entriesChanged: Bool, mark: FrameAction<Never?>, published: FrameAction<Never?>?) -> Bool {
         entriesChanged || mark != published
     }
 
     /// Shared: marks watched (stamped now), clears the progress row unless the card is Up Next, and
     /// reconciles series watched state for an episode, as a finished playback does. FEAT-85 P2-4: under
-    /// Trakt the mark then seeds Up Next; the show's progress is refetched 5 s later. Round 3 #1: the seed
-    /// is bound to the displayed profile's ref and load seq, or dropped. O1b round 3 (3b1-1): the seed only after a
-    /// mark whose section ran, so a refused mark leaves Up Next where it was.
-    @MainActor static func perform(
-        _ entry: WatchProgressEntry, _ mark: FrameAction<NextUpBinding?>,
-        markWatched: (WatchProgressEntry, ProfileRef?) -> Bool = {
-            WatchingActions.shared.markProgressEntryWatched(entry: $0, nowEpochMs: Int64(Date().timeIntervalSince1970 * 1000), ref: $1)
-        },
-        seed: (WatchProgressEntry, NextUpBinding?) -> Void = { ContinueWatchingNextUp.shared.noteMarkedWatched(entry: $0, call: $1) }
-    ) {
-        guard markWatched(entry, mark.ref) else { return }
-        seed(entry, mark.label)
+    /// Trakt the mark seeds Up Next; the show's progress is refetched 5 s later. O1b round 4 (4b-1, P21):
+    /// Kotlin seeds only after the mark's section ran, bound to that section's load; this is the one call.
+    @MainActor static func perform(_ entry: WatchProgressEntry, _ mark: FrameAction<Never?>) {
+        _ = WatchingActions.shared.markProgressEntryWatched(entry: entry, nowEpochMs: Int64(Date().timeIntervalSince1970 * 1000), ref: mark.ref)
     }
 }
 

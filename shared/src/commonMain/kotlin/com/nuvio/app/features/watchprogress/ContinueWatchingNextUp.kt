@@ -517,6 +517,7 @@ internal class NextUpEngine(
      * Trakt sync.
      */
     private var recentTraktMarks: List<RecentNextUpMark> = emptyList()
+    internal fun recentMarksForTest(): List<RecentNextUpMark> = synchronized(lock) { recentTraktMarks } // tests: 4b-1 (P21)
 
     /** The profile and load all the state above was built for (null: none, or legacy callers). */
     private var binding: NextUpBinding? = null
@@ -1020,10 +1021,10 @@ object ContinueWatchingNextUp {
     }
 
     /**
-     * See [NextUpEngine.noteMarkedWatched]. [call]: the ref and load seq of the frame the mark was made
-     * from (round 3 #1; O1b round 3, 3b1-2: only what the seed reads, so Swift's recorded mark holds exactly it).
+     * See [NextUpEngine.noteMarkedWatched]. [call]: the ref and load seq of the mark's own section (round 3 #1;
+     * O1b 4b-1, P21: called only by `WatchingActions.markProgressEntryWatched`; internal, so Swift cannot seed).
      */
-    fun noteMarkedWatched(entry: WatchProgressEntry, call: NextUpBinding?) {
+    internal fun noteMarkedWatched(entry: WatchProgressEntry, call: NextUpBinding?) {
         if (IdentityGate.barrierMode && call == null) {
             Logger.withTag("WatchState").i { "[WatchState] Up Next mark dropped: no displayed profile's view" }
             return

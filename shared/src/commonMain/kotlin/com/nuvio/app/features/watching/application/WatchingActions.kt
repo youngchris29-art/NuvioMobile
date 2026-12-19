@@ -16,12 +16,15 @@ import com.nuvio.app.features.watched.releasedMainSeasonEpisodes
 import com.nuvio.app.features.watched.toEpisodeWatchedItem
 import com.nuvio.app.features.watched.toSeriesWatchedItem
 import com.nuvio.app.features.watched.toWatchedItem
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.features.watchprogress.ContinueWatchingNextUp
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.isContinueWatchingNextUp
 import com.nuvio.app.features.watchstate.OwnerTxn
 import com.nuvio.app.features.watchstate.ProfileRef
+import com.nuvio.app.features.watchstate.rules.NextUpBinding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -322,23 +325,22 @@ object WatchingActions {
      * [WatchProgressEntry]). Marks the entry watched, clears its progress unless it is an Up Next
      * card (no progress row), and for a series episode reconciles series watched state the way
      * playback completion does. Safe to call from Swift; the meta fetch runs on [actionScope].
-     */
-    fun markProgressEntryWatched(entry: WatchProgressEntry, nowEpochMs: Long) = markProgressEntryWatched(entry, nowEpochMs, ref = null)
-
-    /**
      * O1b D5: the mark and the progress clear in one section bound to [ref]; the reconcile bound to it too.
-     * Round 3 (3b1-1): whether the section ran; Home seeds Up Next only after a mark that did.
+     * 4b-1 (P21): Up Next is seeded only after that section ran, bound to its own load. Returns whether it ran.
      */
     fun markProgressEntryWatched(entry: WatchProgressEntry, nowEpochMs: Long, ref: ProfileRef?): Boolean {
         val plan = continueWatchingMarkWatchedPlan(entry, nowEpochMs)
         // 4.13: the scope token read in the mark's own section, for the reconcile's check.
-        val markedFor = WatchedRepository.inActionSection("markProgressEntry", ref) {
+        val markedFor = WatchedRepository.inActionSection("markProgressEntry", ref) { txn ->
             WatchedRepository.markWatched(plan.item)
             if (plan.clearProgress) {
                 WatchProgressRepository.clearProgress(videoId = entry.videoId, parentMetaId = entry.parentMetaId)
             }
+            // 4b-1 (P21): the seed, with the (ref, seq) this section ran in, after the outermost release (as the unmark's).
+            txn?.let { t -> t.ref?.let { r -> t.afterUnlock { ContinueWatchingNextUp.noteMarkedWatched(entry, NextUpBinding(r, t.seq)) } } }
             WatchedRepository.scopeToken()
         } ?: return false
+        if (!IdentityGate.barrierMode) ContinueWatchingNextUp.noteMarkedWatched(entry, null)
         if (plan.reconcileSeries) reconcileSeriesAfterMetaFetch(entry, ref, markedFor)
         return true
     }

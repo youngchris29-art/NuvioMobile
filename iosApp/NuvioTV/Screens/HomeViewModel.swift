@@ -193,10 +193,10 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
     /// O1b review round 2 (2b5-1): the mark context of the frame the row's in-progress entries were
     /// built from, recorded in that same call (`refreshContinueWatching(from:)`) and read once per body
     /// build by `ContinueWatchingMark.press(from:)` (Classic and Stage Strip). Not published: the view
-    /// re-emits on every playback save; a changed mark (ref or load seq) republishes the row instead.
-    private(set) var continueWatchingMark: FrameAction<NextUpBinding?> = .noFrame(nil)
+    /// re-emits on every playback save; a changed mark (its ref) republishes the row instead.
+    private(set) var continueWatchingMark: FrameAction<Never?> = .noFrame(nil)
     /// The mark `continueWatching` last published with (round 3, 3b1-2).
-    private var publishedMark: FrameAction<NextUpBinding?>?
+    private var publishedMark: FrameAction<Never?>?
     /// Parent ids of Continue Watching series whose show has Episode Shuffle on (drives the card's
     /// shuffle badge). Recomputed with the row and whenever the shuffle profile changes.
     @Published private(set) var shuffleParentIds: Set<String> = []

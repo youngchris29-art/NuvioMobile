@@ -87,7 +87,7 @@ final class LibraryProviderRowsFrameTests: XCTestCase {
         m.applyForTest(rows(for: Self.a, ids: ["x"]))
         m.publishResume(try frame(Self.a, seq: 1))
         XCTAssertEqual(ids(m), ["x"])
-        var passed: [FrameAction<NextUpBinding?>] = []
+        var passed: [FrameAction<Never?>] = []
         let press = ContinueWatchingMark.press(from: m) { passed.append($1) } // the card's body build under A
         m.applyForTest(rows(for: Self.a2, ids: ["x"]))
         m.publishResume(try frame(Self.a2, seq: 2, profiles: [Self.a2, Self.b]))
@@ -108,30 +108,28 @@ final class LibraryProviderRowsFrameTests: XCTestCase {
         XCTAssertTrue(ContinueWatchingMark.mustPublish(entriesChanged: false, mark: a2Mark, published: aMark),
                       "equal entries under a moved ref kept the cards rendered from A")
         XCTAssertTrue(ContinueWatchingMark.mustPublish(entriesChanged: false, mark: aMark, published: nil), "the first mark did not publish")
-        // Round 3 (3b1-2): equal by value across the bridge, not by identity: two marks built separately
-        // from the same ref and seq do not republish (identity would republish every row update).
+        // Round 3 (3b1-2), round 4 (4b-1): equal by value across the bridge, not by identity: two marks built
+        // separately from the same ref do not republish (identity would republish every row update).
         let aAgain = ContinueWatchingMark.context(of: try frame(Self.a, seq: 1))
-        XCTAssertFalse(aMark.label === aAgain.label, "the fixture reused one binding instance")
+        XCTAssertFalse(aMark.ref === aAgain.ref, "the fixture reused one ref instance")
         XCTAssertFalse(ContinueWatchingMark.mustPublish(entriesChanged: false, mark: aAgain, published: aMark),
                        "two equal marks built separately republished the row")
     }
 
-    /// O1b round 3 (3b1-2): a same-profile reload keeps the ref and moves the load seq; the row
-    /// republishes under the new seq even when its entries are equal, because a card kept from the older
-    /// load would pass a seq Up Next refuses at its reset floor (the watched mark would land and the seed
-    /// and refetch would be lost).
-    func testARowRepublishesWhenTheMarksSeqMovesUnderTheSameRef() throws {
+    /// O1b round 4 (4b-1, P21), inverting round 3's 3b1-2: a same-profile reload keeps the ref and moves only
+    /// the load seq, which the mark no longer carries (Kotlin seeds Up Next with the mark section's own
+    /// load: ContinueWatchingMarkSeedTest), so equal entries do not republish.
+    func testARowDoesNotRepublishWhenOnlyTheLoadSeqMoves() throws {
         let s1 = ContinueWatchingMark.context(of: try frame(Self.a, seq: 1))
         let s2 = ContinueWatchingMark.context(of: try frame(Self.a, seq: 2))
         XCTAssertEqual(s1.ref, s2.ref, "the fixture's reload moved the ref")
-        XCTAssertEqual(s2.label, NextUpBinding(ref: Self.ref(of: Self.a), seq: 2), "the mark does not hold the frame's ref and seq")
-        XCTAssertTrue(ContinueWatchingMark.mustPublish(entriesChanged: false, mark: s2, published: s1),
-                      "equal entries under the same ref and a newer seq kept the cards of the older load")
+        XCTAssertFalse(ContinueWatchingMark.mustPublish(entriesChanged: false, mark: s2, published: s1),
+                       "equal entries under the same ref republished for a newer load seq")
     }
 
-    /// The same at the row model: after an equal-row reload of the same profile the row publishes again,
-    /// and a press built by the body that follows passes the new load's seq.
-    func testAnEqualRowReloadOfTheSameProfileRepublishesAndAPressPassesTheNewSeq() throws {
+    /// The same at the row model: an equal-row reload of the same profile does not republish the row, and a
+    /// press built by the body that follows passes the profile's ref.
+    func testAnEqualRowReloadOfTheSameProfileDoesNotRepublish() throws {
         let m = model()
         m.applyForTest(rows(for: Self.a, ids: ["x"]))
         m.publishResume(try frame(Self.a, seq: 1))
@@ -140,24 +138,11 @@ final class LibraryProviderRowsFrameTests: XCTestCase {
         defer { sink.cancel() }
         m.publishResume(try frame(Self.a, seq: 2))
         XCTAssertEqual(ids(m), ["x"])
-        XCTAssertGreaterThan(publishes, 0, "the equal-row reload did not republish the row")
-        var passed: [FrameAction<NextUpBinding?>] = []
-        let press = ContinueWatchingMark.press(from: m) { passed.append($1) } // the body build after the republish
+        XCTAssertEqual(publishes, 0, "an equal-row reload of the same profile republished the row")
+        var passed: [FrameAction<Never?>] = []
+        let press = ContinueWatchingMark.press(from: m) { passed.append($1) }
         press(Self.entry("x"))
-        XCTAssertEqual(passed.first?.label?.seq, 2, "the press passed the older load's seq")
-    }
-
-    /// O1b round 3 (3b1-1): the press marks first and seeds Up Next only when the mark's section ran,
-    /// so a mark refused across a closed period leaves Up Next where it was. Kotlin's side, the Boolean
-    /// the mark returns: WatchedActionsCaptureTest.theManualMarkSaysWhetherItsSectionRan.
-    func testARefusedMarkRecordsNoSeed() throws {
-        let mark = ContinueWatchingMark.context(of: try frame(Self.a, seq: 1))
-        var marked: [ProfileRef?] = [], seeded: [NextUpBinding?] = []
-        ContinueWatchingMark.perform(Self.entry("x"), mark, markWatched: { marked.append($1); return false }, seed: { seeded.append($1) })
-        XCTAssertEqual(marked, [Self.ref(of: Self.a)], "the mark did not run with the frame's ref")
-        XCTAssertTrue(seeded.isEmpty, "a refused mark seeded Up Next")
-        ContinueWatchingMark.perform(Self.entry("x"), mark, markWatched: { _, _ in true }, seed: { seeded.append($1) })
-        XCTAssertEqual(seeded, [mark.label], "an admitted mark did not seed Up Next with the frame's ref and seq")
+        XCTAssertEqual(passed.first?.ref, Self.ref(of: Self.a), "the press did not pass the profile's ref")
     }
 
     /// Case 1.

@@ -1669,14 +1669,15 @@ object WatchedRepository {
      * O1b D5: [action] in one owner section bound to [ref], the frame's the user acted on (barrier mode;
      * the load's inputs first, outside the lock). Without a ref, or refused (NotLoaded, StaleLoad,
      * OtherProfile), it is dropped and logged and returns null (OW15). Base mode: at once.
+     * [action] receives its section's own txn (O1b 4b-1), null in base mode.
      */
-    internal fun <T> inActionSection(site: String, ref: ProfileRef?, action: () -> T): T? {
-        if (!IdentityGate.barrierMode) return action()
+    internal fun <T> inActionSection(site: String, ref: ProfileRef?, action: (OwnerTxn?) -> T): T? {
+        if (!IdentityGate.barrierMode) return action(null)
         if (ref == null) return null.also { log.i { "[WatchState] watched action refused op=$site ref=none" } }
         ensureLoaded()
         // C3 (code round 1): the progress reads and clears an action makes inside its section skip their load.
         WatchProgressRepository.ensureLoaded()
-        return mutate(site, ref) { action() }
+        return mutate(site, ref, action)
     }
 
     /** O1b D5: an action's write, a leaf of the caller's open section (barrier mode), refused and logged outside one. */

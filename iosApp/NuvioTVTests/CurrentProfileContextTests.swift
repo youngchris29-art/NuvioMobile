@@ -681,6 +681,9 @@ final class WatchedReadLintTests: XCTestCase {
                        [], "a valid multi-line toggle failed")
         XCTAssertEqual(Self.actionOffenses(in: "WatchingActions . shared\n.markProgressEntryWatched(entry: e, nowEpochMs: n)"),
                        ["WatchingActions.shared.markProgressEntryWatched(…) without ref:"], "spaces around the dots hid the call")
+        // O1b 4b-1: the press's one call (`ContinueWatchingMark.perform`), split the same way, passes.
+        XCTAssertEqual(Self.actionOffenses(in: "WatchingActions . shared\n.markProgressEntryWatched(entry: entry, nowEpochMs: n, ref: mark.ref)"),
+                       [], "the press's one call failed")
     }
 
     /// Code review round 2 (2b-3, area 4): a pressed label's state is a bare local name, never a member read at the press.

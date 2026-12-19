@@ -284,7 +284,7 @@ class WatchedActionsCaptureTest {
         WatchedRepository.markWatched(item("tt-noref"))
         WatchedRepository.toggleWatched(item("tt-noref"))
         WatchingActions.toggleEpisodeWatched(meta, episode1, isCurrentlyWatched = false)
-        WatchingActions.markProgressEntryWatched(progressRow, nowEpochMs = 1_700_000_000_000L)
+        WatchingActions.markProgressEntryWatched(progressRow, nowEpochMs = 1_700_000_000_000L, ref = null)
         WatchingActions.togglePosterWatchedAsync(moviePreview)
         runBlocking { pending.single()() }
 
