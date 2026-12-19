@@ -112,6 +112,7 @@ internal class OwnerPersistQueue<K, P>(
         state = PersistQueue.initial()
         waiters.clear()
         stagedForTest = null
+        onOutput = {}
     }
 
     /** Tests (D13): wraps each staged write, to hold it before RenameStart or in its rename; null in production. */

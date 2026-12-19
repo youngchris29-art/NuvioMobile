@@ -4,7 +4,6 @@ import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.core.identity.AccountToken
 import com.nuvio.app.core.identity.BarrierState
 import com.nuvio.app.core.identity.IdentityEpoch
-import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.IdentityScope
@@ -41,6 +40,10 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -149,6 +152,78 @@ internal fun awaitTrue(what: String, timeoutMs: Long = WriteGate.AWAIT_MS, condi
     }
 }
 
+/**
+ * Test hygiene G8 (2026-12-18), jvmTest only: WatchedRepository's current account scope's job, whose
+ * children are its sends, the acknowledging write after a push and D7's retries. The field is private
+ * and there is no production accessor, so it is read reflectively (no production seam).
+ */
+internal fun watchedAccountScopeJob(): Job =
+    WatchedRepository::class.java.getDeclaredField("accountScopeJob").apply { isAccessible = true }.get(WatchedRepository) as Job
+
+/** The extra-keys observer (long-lived, on the same scope), which [joinWatchedLaunches] leaves out. */
+internal fun watchedObserverJob(): Job? =
+    WatchedRepository::class.java.getDeclaredField("extraKeysObserverJob").apply { isAccessible = true }.get(WatchedRepository) as Job?
+
+/**
+ * Test hygiene G8: the positive completion signal for "nothing was sent" checks. Runs [block], then
+ * joins every job it started on WR's account scope (the scope before [block] and, when [block] rotated
+ * it, the scope after), the observer excepted. A send is launched after its section's outermost
+ * unlock, so it is a child by the time [block] returns; a child that already ended did its work, which
+ * the caller's counters show. Fails, naming [what], when one is still running after [timeoutMs].
+ * Returns how many it joined.
+ */
+internal fun <T> joinWatchedLaunches(what: String, timeoutMs: Long = 5_000, block: () -> T): Pair<T, Int> {
+    val scopeBefore = watchedAccountScopeJob()
+    val before = scopeBefore.children.toSet()
+    val value = block()
+    val scopeAfter = watchedAccountScopeJob()
+    val observer = watchedObserverJob()
+    val launched = (scopeBefore.children + if (scopeAfter === scopeBefore) emptySequence() else scopeAfter.children)
+        .filter { it !in before && it !== observer }
+        .toList()
+    val stuck = runBlocking { launched.filter { job -> withTimeoutOrNull(timeoutMs) { job.join() } == null } }
+    if (stuck.isNotEmpty()) fail("$what: ${stuck.size} job(s) it launched on WatchedRepository's account scope still running after $timeoutMs ms")
+    return value to launched.size
+}
+
+/**
+ * Test hygiene round 2 (2026-12-18), jvmTest only: WatchStateOwner's own scope's job (the driver, the
+ * owed-pull jobs, the reload launches) and the driver's job, read reflectively like
+ * [watchedAccountScopeJob] (both fields are private; no production seam).
+ */
+private fun ownerScopeJob(): Job =
+    (WatchStateOwner::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(WatchStateOwner) as CoroutineScope).coroutineContext[Job]!!
+
+private fun ownerDriverJob(): Job? =
+    WatchStateOwner::class.java.getDeclaredField("driverJob").apply { isAccessible = true }.get(WatchStateOwner) as Job?
+
+/**
+ * Round 2: the positive completion signal for "a job end scheduled nothing more". Joins every child of
+ * the jobs [scopes] return (read again on each pass, so a job launched by a job that was being joined,
+ * such as a pull a job end issues or a retry a failed retry schedules, is joined too) until none is left
+ * but the long-lived ones [except] returns. Fails, naming [what], when one is still running after
+ * [timeoutMs] in all.
+ */
+private fun awaitScopesQuiet(what: String, timeoutMs: Long, scopes: () -> List<Job>, except: () -> Set<Job?>) {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    while (true) {
+        val skip = except()
+        val running = scopes().flatMap { it.children.toList() }.filter { !it.isCompleted && it !in skip }
+        if (running.isEmpty()) return
+        val left = deadline - System.currentTimeMillis()
+        if (left <= 0) fail("$what: ${running.size} job(s) still running after $timeoutMs ms")
+        runBlocking { running.forEach { job -> withTimeoutOrNull(left) { job.join() } } }
+    }
+}
+
+/** Round 2: WatchStateOwner's scope has no job left but the driver (the owed pulls and what their ends issued have ended). */
+internal fun awaitOwnerJobsQuiet(what: String, timeoutMs: Long = 5_000) =
+    awaitScopesQuiet(what, timeoutMs, scopes = { listOf(ownerScopeJob()) }, except = { setOf(ownerDriverJob()) })
+
+/** Round 2: WatchedRepository's account scope has no job left but the observer (the sends and D7's retries have ended). */
+internal fun awaitWatchedScopeQuiet(what: String, timeoutMs: Long = 5_000) =
+    awaitScopesQuiet(what, timeoutMs, scopes = { listOf(watchedAccountScopeJob()) }, except = { setOf(watchedObserverJob()) })
+
 abstract class SameSlotReloadReadThroughTest {
     private class QuietAdapter : WatchedSyncAdapter {
         override suspend fun pull(profileId: Int, pageSize: Int): List<WatchedItem> = emptyList()
@@ -205,7 +280,8 @@ abstract class SameSlotReloadReadThroughTest {
             WatchStateOwner.betweenReadThroughAndReadSlotForTest = null
             WatchProgressQuarantine.faultForTest = { false }
             WatchedQuarantine.faultForTest = { false }
-            if (IdentityGate.barrierMode) OwnerFixture.exit(slot = 1)
+            // G4: unconditional (exit skips the owner's clear when barrier mode is already off).
+            OwnerFixture.exit(slot = 1)
         } finally {
             try {
                 WatchedRepository.syncAdapter = originalAdapter

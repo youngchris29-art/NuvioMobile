@@ -30,6 +30,10 @@ import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.PullJobEnd
 import com.nuvio.app.features.watchstate.SectionResult
 import com.nuvio.app.features.watchstate.WatchStateOwner
+import com.nuvio.app.features.watchstate.awaitOwnerJobsQuiet
+import com.nuvio.app.features.watchstate.awaitWatchedScopeQuiet
+import com.nuvio.app.features.watchstate.joinWatchedLaunches
+import com.nuvio.app.features.watchstate.watchedObserverJob
 import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
 import com.nuvio.app.features.watchstate.rules.PersistOutput
 import com.nuvio.app.features.watchstate.rules.PullDropReason
@@ -56,6 +60,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -167,6 +172,11 @@ class WatchedPullObserverTest {
         WatchedRepository.watchedProviderFor = { fakes[it] }
         WatchedRepository.watchedAdapters = { emptyList() }
         WatchedRepository.onWatchedPullFailed = { s, _ -> failedPulls += s }
+        countWrites()
+    }
+
+    /** Counts the watched queue's writes; attached again after each fixture enter, whose queue reset drops the hook (G5). */
+    private fun countWrites() {
         WatchedRepository.ownedWatchedQueue.onOutput = { if (it is PersistOutput.Write) writes.incrementAndGet() }
     }
 
@@ -175,18 +185,20 @@ class WatchedPullObserverTest {
         try {
             (gates + listOfNotNull(simkl.pullGate, simkl.fullyGate, mdbList.pullGate)).forEach { it.complete(Unit) }
             WatchedRepository.ownedWatchedQueue.onOutput = {}
-            if (IdentityGate.barrierMode) OwnerFixture.exit(slot = 1)
+            // G4: unconditional; exit skips the owner's clear when barrier mode is already off.
+            OwnerFixture.exit(slot = 1)
             IdentityGate.barrierMode = false
+            savedAuth?.let { authState.value = it }
+            WatchedRepository.clearLocalState()
+            cleanWatchedStorage()
+        } finally {
+            // G6 (round 2): the seams this class sets come back even when a step above throws.
             WatchedRepository.watchedProviderFor = savedProviderFor
             WatchedRepository.watchedAdapters = savedAdapters
             WatchedRepository.onWatchedPullFailed = savedFailed
             WatchedRepository.retryWait = savedRetryWait
             WatchedRepository.retryPull = savedRetryPull
             WatchedRepository.syncAdapter = savedSyncAdapter
-            savedAuth?.let { authState.value = it }
-            WatchedRepository.clearLocalState()
-            cleanWatchedStorage()
-        } finally {
             PersistedSignInKeys.blank("WatchedPullObserverTest")
         }
     }
@@ -202,6 +214,7 @@ class WatchedPullObserverTest {
 
     private fun enter(): Long {
         OwnerFixture.enter(slot = 1, watchedPull = { seq -> runnerCalls.incrementAndGet(); runner(seq) })
+        countWrites()
         return assertNotNull(WatchStateOwner.loadedSeq())
     }
 
@@ -267,8 +280,11 @@ class WatchedPullObserverTest {
         WatchedRepository.refreshWatchedFor(s, force).also { ends += it }
     }
 
-    /** Lets the fixture driver's first owed-pull job (the no-op runner) end before a test sets its own. */
-    private fun settle() = Thread.sleep(200)
+    /**
+     * The fixture driver's first owed-pull job (the no-op runner) has ended before a test sets its own.
+     * Round 2 (2026-12-18): WatchStateOwner's scope has no job left but the driver, in place of a 200 ms sleep.
+     */
+    private fun settle() = awaitOwnerJobsQuiet("the fixture driver's first owed pull")
 
     // =========================================================================== observer debt
 
@@ -363,18 +379,18 @@ class WatchedPullObserverTest {
             PullJobEnd(ticket.stamp, OwedPullJobOutcome.Succeeded)
         }
         enter()
-        WatchStateOwner.runOwedPull(OwnedStoreId.Watched)
+        val firstJob = assertNotNull(WatchStateOwner.runOwedPull(OwnedStoreId.Watched))
         eventually("the first owed pull issued its ticket") { tickets.size == 1 }
         applying()
         assertNull(WatchStateOwner.observerApply(tickets[0], "test.observer") { error("applied") })
         reopen()
-        // The return to Open finds the same seq's job running: no second job yet.
-        WatchStateOwner.runOwedPull(OwnedStoreId.Watched)
-        Thread.sleep(100)
+        // The return to Open finds the same seq's job running: no second job yet. Round 2: the ask's
+        // own answer is the signal (it returns the running job), in place of a 100 ms sleep.
+        assertSame(firstJob, WatchStateOwner.runOwedPull(OwnedStoreId.Watched), "a second job started while the first runs")
         assertEquals(1, tickets.size)
         first.complete(Unit)
         eventually("the job end issued one more pull") { tickets.size == 2 && !owed() }
-        Thread.sleep(300)
+        awaitOwnerJobsQuiet("the job end's pull") // round 2: in place of a 300 ms sleep
         assertEquals(2, tickets.size, "exactly one more")
         assertEquals(2, runnerCalls.get())
     }
@@ -402,7 +418,7 @@ class WatchedPullObserverTest {
             // The driver's run at this return to Open finds the job still running (deduped); only then does it end.
             Thread.sleep(200)
             release[round].complete(Unit)
-            Thread.sleep(300)
+            awaitOwnerJobsQuiet("failed pull ${round + 1}") // round 2: in place of a 300 ms sleep
             assertEquals(round + 1, tickets.size, "a failed pull schedules nothing at its end")
             assertTrue(owed(), "the load still owes its pull (D7's bounded retry is W6's)")
         }
@@ -447,12 +463,14 @@ class WatchedPullObserverTest {
         assertNull(WatchStateOwner.observerApply(retryTickets[0], "test.observer") { error("applied") })
         reopen()
         eventually("the driver's job at the return to Open ran and failed") { tickets.size == 2 }
-        Thread.sleep(300)
+        awaitOwnerJobsQuiet("the driver's failed job") // round 2: in place of a 300 ms sleep (the retry waits on WR's scope)
         assertEquals(2, tickets.size)
         assertTrue(owed())
         retryGate.complete(Unit)
         eventually("the retry's end issued one fresh owed pull") { tickets.size == 3 && !owed() }
-        Thread.sleep(300)
+        // Round 2, in place of a 300 ms sleep: the retry and the pull its end issued have ended.
+        awaitWatchedScopeQuiet("the retry")
+        awaitOwnerJobsQuiet("the retry's owed pull")
         assertEquals(3, tickets.size, "exactly one more")
         assertEquals(1, retryTickets.size, "no second retry")
     }
@@ -463,6 +481,7 @@ class WatchedPullObserverTest {
         val progressRuns = AtomicInteger()
         runner = { hung.await(); null }
         OwnerFixture.enter(slot = 1, owedPull = { progressRuns.incrementAndGet() }, watchedPull = { s -> runnerCalls.incrementAndGet(); runner(s) })
+        countWrites()
         WatchStateOwner.runOwedPullIfNeeded()
         eventually("the watched job is running") { runnerCalls.get() >= 1 }
         eventually("the progress job ran while the watched one hangs") { progressRuns.get() >= 1 }
@@ -556,7 +575,7 @@ class WatchedPullObserverTest {
         simkl.pullGate?.complete(Unit)
         eventually("the old job ended") { ends.size == 1 }
         assertEquals(OwedPullJobOutcome.Obsolete(PullDropReason.SourceChanged), ends.single()?.outcome)
-        Thread.sleep(300)
+        awaitOwnerJobsQuiet("the old job") // round 2: in place of a 300 ms sleep
         assertEquals(1, realCalls.get(), "the old job's end scheduled nothing")
         assertEquals(1, simkl.pulls.get())
         assertEquals(1, mdbList.pulls.get(), "two pulls in all")
@@ -582,7 +601,7 @@ class WatchedPullObserverTest {
 
         simkl.pullGate?.complete(Unit)
         eventually("the old job ended") { ends.size == 1 }
-        Thread.sleep(300)
+        awaitOwnerJobsQuiet("the old job") // round 2: in place of a 300 ms sleep
         assertEquals(1, realCalls.get(), "nothing scheduled at either end")
         assertEquals(1, mdbList.pulls.get())
         assertTrue(owed(), "the load still owes its pull")
@@ -916,9 +935,11 @@ class WatchedPullObserverTest {
             if (wiped.getAndIncrement() == 0) WatchedRepository.clearLocalState()
             listOf(trakt, simkl, mdbList)
         }
-        assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL))
+        // Round 2, in place of a 300 ms sleep: what the start launched on WR's account scope (the old one
+        // and the rebuilt one) has ended, and no observer job is alive.
+        assertTrue(joinWatchedLaunches("the start with a wipe inside") { WatchedRepository.activateSourceFor(s, WatchProgressSource.SIMKL) }.first)
         assertTrue(wiped.get() >= 1, "the wipe ran inside the start")
-        Thread.sleep(300)
+        assertTrue(watchedObserverJob()?.isActive != true, "an observer job runs after the wipe")
         assertEquals(0, simkl.keys.subscriptionCount.value, "no observer runs on the rebuilt scope")
         // Control: a later start (no wipe) observes again.
         assertTrue(WatchedRepository.activateSourceFor(s, WatchProgressSource.TRAKT))

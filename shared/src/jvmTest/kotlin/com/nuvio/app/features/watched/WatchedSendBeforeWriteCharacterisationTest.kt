@@ -12,6 +12,7 @@ import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.awaitWatchedPersisted
+import com.nuvio.app.features.watchstate.joinWatchedLaunches
 import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
 import com.nuvio.app.testing.PersistedSignInKeys
 import java.util.concurrent.ConcurrentHashMap
@@ -109,7 +110,8 @@ class WatchedSendBeforeWriteCharacterisationTest {
     @AfterTest
     fun tearDown() {
         try {
-            if (IdentityGate.barrierMode) OwnerFixture.exit(slot = 1)
+            // G4: unconditional; exit skips the owner's clear when barrier mode is already off.
+            OwnerFixture.exit(slot = 1)
             IdentityGate.barrierMode = false
             WatchedRepository.syncAdapter = savedSyncAdapter
             WatchedRepository.watchedAdapters = savedAdapters
@@ -173,10 +175,12 @@ class WatchedSendBeforeWriteCharacterisationTest {
     /**
      * The kill: [mutation]'s send reaches the server ([sent]); then the file goes back to [oldFile] (its
      * write, and any acknowledging write, never landed) and the owner reloads the slot from disk.
-     * Returns the server's calls just before the reload.
+     * Returns the server's calls just before the reload. G10 (2026-12-18): the send's job is joined
+     * first, so a mark's acknowledging write (recordSuccessfulPush, run in that job after the push
+     * returns) has made its request before the queue is awaited, and cannot land over the restored file.
      */
     private fun killAfterTheSend(oldFile: String?, sent: () -> Boolean, mutation: () -> Unit): List<String> {
-        mutation()
+        joinWatchedLaunches("the mutation's send") { mutation() }
         eventually("the send reached the server") { sent() }
         queueIdle()
         val callsBeforeTheReload = server.calls.toList()
@@ -187,7 +191,10 @@ class WatchedSendBeforeWriteCharacterisationTest {
 
     /** The next pull after the reload (the install's owed snapshot pull, as TvOsProviderInstaller runs it). */
     private fun nextPull() {
-        assertEquals(OwedPullJobOutcome.Succeeded, runBlocking { WatchedRepository.refreshWatchedFor(seq(), forceSnapshot = true) }?.outcome)
+        // G8: every job the pull launched on WR's account scope (a re-send would be one) has ended
+        // before the callers compare the server's calls.
+        val (end, _) = joinWatchedLaunches("the next pull") { runBlocking { WatchedRepository.refreshWatchedFor(seq(), forceSnapshot = true) } }
+        assertEquals(OwedPullJobOutcome.Succeeded, end?.outcome)
         queueIdle()
     }
 

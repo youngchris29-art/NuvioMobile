@@ -226,6 +226,8 @@ class BootPublishLoadOrderTest {
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
         resetOwnerJobsForTest()
         WatchProgressRepository.ownedPersistQueue.resetForTest()
+        // The queue reset drops its onOutput hook (G5, 2026-12-18): the watcher attaches again.
+        watcher.attach()
         profiles = profileStateFor(profilesOf)
         WatchStateOwner.profileState = { profiles }
         // Production reloads a section-refused slot through IdentityBarrier.selectProfile on a scope
@@ -556,6 +558,8 @@ class BootPublishLoadOrderTest {
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
         resetOwnerJobsForTest()
         WatchProgressRepository.ownedPersistQueue.resetForTest()
+        // The queue reset drops its onOutput hook (G5, 2026-12-18): the watcher attaches again.
+        watcher.attach()
         profiles = profileStateFor(signedIn)
         WatchStateOwner.profileState = { profiles }
         WatchStateOwner.launchReload = { reloadPending = true }

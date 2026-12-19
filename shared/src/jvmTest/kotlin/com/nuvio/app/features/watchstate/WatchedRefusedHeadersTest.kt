@@ -181,14 +181,21 @@ class WatchedRefusedHeadersTest {
     private fun refreshTokenOf(body: String): String =
         Regex("\"refresh_token\":\"([^\"]*)\"").find(body)?.groupValues?.get(1)?.let { "refresh_token=$it" } ?: ""
 
-    private fun refreshTrakt(): Pair<Boolean, Boolean> = runBlocking {
-        withTimeout(60_000) {
-            val job = checkNotNull(currentCoroutineContext()[Job])
-            // An exception escaping refreshForSource fails the test here; a cancellation would too.
-            val applied = WatchedRepository.refreshForSource(profileId = 1, source = WatchProgressSource.TRAKT, forceSnapshot = true)
-            applied to job.isActive
+    /**
+     * G8 (2026-12-18): every job the refresh started on WR's account scope (where D7 launches a retry)
+     * is joined before it returns; a retry waits in [WatchedRepository.retryWait] until cancelled, so a
+     * scheduled one fails the join (and lands in [retryWaits]).
+     */
+    private fun refreshTrakt(): Pair<Boolean, Boolean> = joinWatchedLaunches("the Trakt refresh") {
+        runBlocking {
+            withTimeout(60_000) {
+                val job = checkNotNull(currentCoroutineContext()[Job])
+                // An exception escaping refreshForSource fails the test here; a cancellation would too.
+                val applied = WatchedRepository.refreshForSource(profileId = 1, source = WatchProgressSource.TRAKT, forceSnapshot = true)
+                applied to job.isActive
+            }
         }
-    }
+    }.first
 
     private fun assertRefusalKeptEverything(applied: Boolean, callerStillActive: Boolean) {
         assertTrue(callerStillActive, "the calling job must not be cancelled by a refusal")
@@ -199,8 +206,8 @@ class WatchedRefusedHeadersTest {
         assertTrue(fake.requests.isEmpty(), "a refusal sends nothing: ${fake.requests.map { it.path + " from " + it.caller }}")
         assertEquals(emptySet(), runBlocking { TraktWatchedSyncAdapter.pullExtraWatchedKeys(1) }, "the adapter's keys were never touched")
         // O1b 4.14: nothing here schedules a retry (these refusals come before a pull is issued; the
-        // cause rule itself is TraktWatchedUnavailableTest.onlyATransientCauseSetsUpARetry).
-        Thread.sleep(200)
+        // cause rule itself is TraktWatchedUnavailableTest.onlyATransientCauseSetsUpARetry). refreshTrakt
+        // joined every job the refresh launched on WR's account scope, so a retry would be here by now.
         assertTrue(retryWaits.isEmpty(), "a refused lookup schedules no retry: $retryWaits")
     }
 

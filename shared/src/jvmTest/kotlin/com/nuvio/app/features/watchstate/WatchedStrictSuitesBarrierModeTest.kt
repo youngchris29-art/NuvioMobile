@@ -27,7 +27,8 @@ class WatchedStrictSuitesBarrierModeTest {
 
     @AfterTest
     fun leave() {
-        if (IdentityGate.barrierMode) OwnerFixture.exit(slot = 1)
+        // G4: unconditional; exit skips the owner's clear when barrier mode is already off.
+        OwnerFixture.exit(slot = 1)
     }
 
     private fun annotated(method: java.lang.reflect.Method, name: String) = method.annotations.any { it.annotationClass.java.name == name }
@@ -49,6 +50,8 @@ class WatchedStrictSuitesBarrierModeTest {
                     try {
                         check(IdentityGate.barrierMode && IdentityLocks.strictLockOrder) { "the fixture left barrier mode" }
                         test.invoke(instance)
+                        // G4: the body ran in barrier mode throughout, so the suite did not pass in base mode.
+                        check(IdentityGate.barrierMode && IdentityLocks.strictLockOrder) { "the test body left barrier mode" }
                         ran++
                     } finally {
                         methods.filter { annotated(it, "org.junit.After") }.forEach { it.invoke(instance) }
@@ -58,7 +61,8 @@ class WatchedStrictSuitesBarrierModeTest {
                 } catch (e: Throwable) {
                     failures += "${type.simpleName}.${test.name}: $e"
                 } finally {
-                    if (IdentityGate.barrierMode) OwnerFixture.exit(slot = 1)
+                    // G4: every reset runs, also when the body or its tear-down turned barrier mode off.
+                    OwnerFixture.exit(slot = 1)
                 }
             }
         }

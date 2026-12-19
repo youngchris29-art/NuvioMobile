@@ -10,9 +10,9 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -264,10 +264,18 @@ class OwnedStoresLoadTest {
         assertTrue(progress.queue.accountsWithWork().isEmpty())
         val clears = progress.clears to watched.clears
 
+        // G11 (2026-12-18): the gate opens once the clear step's close is waiting for the held write
+        // (its WaitFor output), not after a fixed delay; a clear that never waits for it fails here.
+        val closeWaits = CompletableDeferred<Unit>()
+        watched.queue.onOutput = { if (it is PersistOutput.WaitFor) closeWaits.complete(Unit) }
         val clear = launch(Dispatchers.Default) { WatchStateOwner.clear() }
-        delay(100)
-        gate.complete(Unit)
+        try {
+            withTimeout(5_000) { closeWaits.await() }
+        } finally {
+            gate.complete(Unit)
+        }
         clear.join()
+        watched.queue.onOutput = {}
 
         assertIs<LoadState.Unloaded>(h.loaded())
         assertEquals(clears.first + 1 to clears.second + 1, progress.clears to watched.clears, "[B-T1] the clear empties both")

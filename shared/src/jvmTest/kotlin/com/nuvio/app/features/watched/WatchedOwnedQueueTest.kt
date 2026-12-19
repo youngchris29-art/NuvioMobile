@@ -1,6 +1,5 @@
 package com.nuvio.app.features.watched
 
-import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
 import com.nuvio.app.features.watchprogress.StoredOwnerStamp
 import com.nuvio.app.features.watchprogress.WatchProgressStorage
@@ -12,12 +11,15 @@ import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.SectionResult
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.awaitWatchedPersisted
+import com.nuvio.app.features.watchstate.joinWatchedLaunches
 import com.nuvio.app.features.watchstate.rules.PersistOutput
 import com.nuvio.app.features.watchstate.rules.PersistRequest
 import com.nuvio.app.testing.PersistedSignInKeys
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -26,6 +28,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -61,18 +64,25 @@ class WatchedOwnedQueueTest {
         WatchedRepository.syncAdapter = QuietAdapter()
         WatchedRepository.clearLocalState()
         cleanWatchedStorage()
+    }
+
+    /** The queue's outputs, recorded; attached after the fixture's enter, whose queue reset drops the hook (G5). */
+    private fun record() {
         WatchedRepository.ownedWatchedQueue.onOutput = { output ->
             outputs += output::class.simpleName.orEmpty()
             if (output is PersistOutput.Write) requests += output.write.request
         }
     }
 
+    private fun enterSlotOne(): ProfileRef = OwnerFixture.enter(slot = 1).also { record() }
+
     @AfterTest
     fun leave() {
         try {
             WatchedRepository.ownedWatchedQueue.onOutput = {}
             WatchedRepository.syncAdapter = originalAdapter
-            if (IdentityGate.barrierMode) OwnerFixture.exit(slot = 1)
+            // G4: unconditional; exit skips the owner's clear when barrier mode is already off.
+            OwnerFixture.exit(slot = 1)
             WatchedRepository.clearLocalState()
             cleanWatchedStorage()
         } finally {
@@ -111,10 +121,15 @@ class WatchedOwnedQueueTest {
 
     private fun loaded(): LoadState.Loaded = assertIs(WatchStateOwner.loadStateForTest())
 
+    /** Every write job on the watched queue's scope has ended (round 2: a positive signal in place of a sleep). */
+    private fun joinQueueWrites(what: String) = runBlocking {
+        withTimeout(5_000) { WatchedRepository.ownedScopeJobForTest.children.toList().forEach { it.join() } }
+    }.also { assertTrue(WatchedRepository.ownedScopeJobForTest.children.none { !it.isCompleted }, "$what: a write job is still running on the queue's scope") }
+
     @Test
     fun everyBarrierModeMutationEnqueuesWithTheSectionsSlotAccountSeqAndStamp() {
         writeWatchedFile(listOf("tt-file"), owner = null)
-        val ref = OwnerFixture.enter(slot = 1)
+        val ref = enterSlotOne()
         val load = loaded()
         val stamp = load.ref.toStoredStamp()
 
@@ -145,21 +160,28 @@ class WatchedOwnedQueueTest {
 
     @Test
     fun aRefusedMutationEnqueuesNothing() {
-        val ref = OwnerFixture.enter(slot = 1)
+        val ref = enterSlotOne()
         WatchStateOwner.clear()
-        Thread.sleep(100)
+        // Round 2 (2026-12-18), in place of a 100 ms sleep: the clear's own queue work is over (no
+        // account has work and every write job has ended) before the record is reset.
+        awaitWatchedPersisted("WatchedOwnedQueueTest.aRefusedMutationEnqueuesNothing, after the clear")
+        joinQueueWrites("after the clear")
         outputs.clear()
         requests.clear()
 
-        WatchedRepository.markWatched(item("tt-refused"), ref)
-        WatchedRepository.unmarkWatched(item("tt-refused"), ref)
-        WatchedRepository.inActionSection("test.series", ref) { WatchedRepository.updateFullyWatchedSeries("tt-series", "series", isFullyWatched = true) }
-        WatchedRepository.updateFullyWatchedSeries("tt-series", "series", isFullyWatched = true)
-        assertTrue(WatchStateOwner.sectionCurrent("test.cascade") { txn -> WatchedRepository.markFromCompletionLocked(txn, item("tt-refused"), syncRemote = false) } !is SectionResult.Done)
-        Thread.sleep(200)
+        // Round 2, in place of a 200 ms sleep: every job the refused actions launched on WR's account
+        // scope has ended, then every write job on the queue's scope, before the record is read.
+        joinWatchedLaunches("the refused mutations") {
+            WatchedRepository.markWatched(item("tt-refused"), ref)
+            WatchedRepository.unmarkWatched(item("tt-refused"), ref)
+            WatchedRepository.inActionSection("test.series", ref) { WatchedRepository.updateFullyWatchedSeries("tt-series", "series", isFullyWatched = true) }
+            WatchedRepository.updateFullyWatchedSeries("tt-series", "series", isFullyWatched = true)
+            assertTrue(WatchStateOwner.sectionCurrent("test.cascade") { txn -> WatchedRepository.markFromCompletionLocked(txn, item("tt-refused"), syncRemote = false) } !is SectionResult.Done)
+        }
+        awaitWatchedPersisted("WatchedOwnedQueueTest.aRefusedMutationEnqueuesNothing")
+        joinQueueWrites("after the refused mutations")
 
         assertTrue(outputs.isEmpty(), "a refused section reached the queue: $outputs")
-        awaitWatchedPersisted("WatchedOwnedQueueTest.aRefusedMutationEnqueuesNothing")
         assertNull(WatchedStorage.loadKey(key), "a refused section wrote the file")
     }
 
@@ -167,13 +189,39 @@ class WatchedOwnedQueueTest {
      * The wipe mid watched write: the write is in flight when the wipe runs its clear step (both queues
      * closed for the account) and WR's scope rotation. The close returns, nothing of the account is left
      * on the queue (the writer is free), and the fixed scope still runs the next load's writes.
+     * G2 (2026-12-18): the mark's write is held between its stage and RenameStart (the runner's D13
+     * seam), so it is in flight when the clear starts; the clear step's close waiting for it (its
+     * WaitFor) releases it, so the test fails if the close never waits for the write in flight.
      */
     @Test
     fun aWipeMidWatchedWriteLeavesTheWriterFreeAndTheFixedScopeAlive() {
-        val ref = OwnerFixture.enter(slot = 1)
-        WatchedRepository.markWatched(item("tt-inflight"), ref)
-        WatchStateOwner.clear()
-        WatchedRepository.clearLocalState()
+        val ref = enterSlotOne()
+        val queue = WatchedRepository.ownedWatchedQueue
+        val held = CompletableDeferred<Long>()
+        val release = CompletableDeferred<Unit>()
+        queue.stagedForTest = { write, staged ->
+            held.complete(write.writeId)
+            release.await()
+            staged
+        }
+        queue.onOutput = { output ->
+            outputs += output::class.simpleName.orEmpty()
+            if (output is PersistOutput.WaitFor) release.complete(Unit)
+        }
+        try {
+            WatchedRepository.markWatched(item("tt-inflight"), ref)
+            runBlocking { withTimeout(5_000) { held.await() } }
+            assertEquals(setOf(OwnerFixture.account), queue.accountsWithWork(), "the mark's write is not in flight before the wipe")
+            assertFalse(release.isCompleted, "the write was released before the wipe")
+            WatchStateOwner.clear()
+            WatchedRepository.clearLocalState()
+            assertTrue("WaitFor" in outputs, "the clear step's close never waited for the write in flight: $outputs")
+            assertTrue("Released" in outputs, "the write in flight was never released to the close: $outputs")
+        } finally {
+            release.complete(Unit)
+            queue.stagedForTest = null
+            queue.onOutput = {}
+        }
 
         assertTrue(WatchedRepository.ownedWatchedQueue.accountsWithWork().isEmpty(), "the close left work on the watched queue")
         assertTrue(WatchStateOwner.view.value.watched.items.isEmpty(), "the clear left rows in the view")
@@ -214,7 +262,7 @@ class WatchedOwnedQueueTest {
     fun anUnstampedWatchedFileIsAdoptedIntoTheViewAndNeverWritten() {
         val raw = writeWatchedFile(listOf("tt-adopt"), owner = null)
         val legacyBefore = WatchedRepository.uiState.value
-        OwnerFixture.enter(slot = 1)
+        enterSlotOne()
 
         val view = WatchStateOwner.view.value
         assertEquals(listOf("tt-adopt"), view.watched.items.map { it.id }, "L4: the unstamped file is adopted")
@@ -227,7 +275,7 @@ class WatchedOwnedQueueTest {
 
     @Test
     fun anotherIncarnationsWatchedFileIsQuarantinedIntoTheWatchedStore() {
-        OwnerFixture.enter(slot = 1)
+        enterSlotOne()
         val raw = writeWatchedFile(listOf("tt-old"), owner = ProfileRef(OwnerFixture.account, 1, Incarnation.Server("srv-old")).toStoredStamp())
         OwnerFixture.loadInApply(1, transitionId = 2)
 

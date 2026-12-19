@@ -34,6 +34,7 @@ import com.nuvio.app.testing.PersistedSignInKeys
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.lang.management.ManagementFactory
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -167,11 +168,12 @@ class CompletionCascadeBoundTest {
 
     @Test
     fun withoutSyncRemoteTheMarkLandsAndNothingIsPushed() {
-        completeThroughTheUpsert("tt-local", syncRemote = false)
+        // Round 2 (2026-12-18): every job the completion launched on WR's account scope has ended (a
+        // push is launched there after the section's outermost unlock), in place of a 200 ms sleep.
+        joinWatchedLaunches("the local completion") { completeThroughTheUpsert("tt-local", syncRemote = false) }
 
         assertTrue(watchedInView("tt-local"))
         assertTrue(persistedSoon(1, "tt-local"))
-        Thread.sleep(200)
         assertTrue(adapter.pushed.isEmpty(), adapter.pushed.toString())
     }
 
@@ -181,9 +183,12 @@ class CompletionCascadeBoundTest {
         assertFalse(TrackingSettingsRepository.isLoaded)
 
         val done = try {
-            WatchStateOwner.sectionCurrent("test.cascade") { txn ->
-                WatchingActions.onProgressEntryCompletedLocked(movie("tt-unloaded"), syncRemote = true, txn = txn)
-            }.also { assertFalse(TrackingSettingsRepository.isLoaded, "the cascade loaded the tracking settings") }
+            // Round 2: the cascade's launches on WR's account scope joined (in place of a 200 ms sleep below).
+            joinWatchedLaunches("the cascade with tracking settings not loaded") {
+                WatchStateOwner.sectionCurrent("test.cascade") { txn ->
+                    WatchingActions.onProgressEntryCompletedLocked(movie("tt-unloaded"), syncRemote = true, txn = txn)
+                }
+            }.first.also { assertFalse(TrackingSettingsRepository.isLoaded, "the cascade loaded the tracking settings") }
         } finally {
             TrackingSettingsRepository.ensureLoaded() // later tests in this JVM read them
         }
@@ -192,7 +197,6 @@ class CompletionCascadeBoundTest {
         assertTrue(watchedInView("tt-unloaded"), "the local mark")
         assertTrue(persistedSoon(1, "tt-unloaded"))
         assertEquals(1, skipLines().size, lines.toString())
-        Thread.sleep(200)
         assertTrue(adapter.pushed.isEmpty(), adapter.pushed.toString())
     }
 
@@ -203,14 +207,18 @@ class CompletionCascadeBoundTest {
         IdentityRuntime.activeSlot = { 2 }
         ownerLoad(2)
 
-        completeThroughTheUpsert("tt-switch", profileId = 1)
+        // Round 2: the dropped save's launches on WR's account scope joined (in place of a 200 ms sleep below).
+        joinWatchedLaunches("the dropped save") { completeThroughTheUpsert("tt-switch", profileId = 1) }
 
         assertFalse(progressInView("tt-switch"), "progress row")
         assertFalse(watchedInView("tt-switch"), "watched mark")
-        awaitWatchedPersisted("CompletionCascadeBoundTest.aSaveForAProfileThatIsNoLongerLoaded")
-        for (slot in 1..2) assertFalse(persisted(slot, "tt-switch"), "persisted for slot $slot")
+        // G12: neither store means both files, once both queues are idle.
+        awaitBothPersisted("CompletionCascadeBoundTest.aSaveForAProfileThatIsNoLongerLoaded")
+        for (slot in 1..2) {
+            assertFalse(persisted(slot, "tt-switch"), "watched mark persisted for slot $slot")
+            assertFalse(progressPersisted(slot, "tt-switch"), "progress row persisted for slot $slot: ${progressFile(slot)}")
+        }
         assertTrue(lines.any { "save dropped" in it && "tt-switch" in it }, lines.toString())
-        Thread.sleep(200)
         assertTrue(adapter.pushed.isEmpty(), adapter.pushed.toString())
     }
 
@@ -318,7 +326,7 @@ class CompletionCascadeBoundTest {
         val before = files(1)
         assertEquals(sentinel, before)
 
-        completeThroughTheUpsert("tt-held")
+        joinWatchedLaunches("the completion while held") { completeThroughTheUpsert("tt-held") }
 
         assertCompletionWroteNothing("tt-held", before)
         assertTrue(WatchStateOwner.loadStateForTest() is LoadState.Held, "no longer held: ${WatchStateOwner.loadStateForTest()}")
@@ -339,7 +347,7 @@ class CompletionCascadeBoundTest {
         val before = files(1)
         assertEquals(sentinel, before)
 
-        completeThroughTheUpsert("tt-unloaded-store")
+        joinWatchedLaunches("the completion while unloaded") { completeThroughTheUpsert("tt-unloaded-store") }
 
         assertCompletionWroteNothing("tt-unloaded-store", before)
         assertTrue(WatchStateOwner.loadStateForTest() is LoadState.Unloaded, "the store left Unloaded: ${WatchStateOwner.loadStateForTest()}")
@@ -476,11 +484,22 @@ class CompletionCascadeBoundTest {
             assertTrue(gate.arrived.await(WAIT_MS, TimeUnit.MILLISECONDS), "the upsert never reached its progress guard: $events")
         }
 
-        /** [other] started while this upsert is held: still waiting after 300 ms, then both run to the end. */
+        /**
+         * [other] started while this upsert is held: it is seen blocked on a monitor the held upsert's
+         * thread owns (the commit lock; G8, 2026-12-18: a positive signal in place of a 300 ms sleep),
+         * then both run to the end. It fails at once if [other] ends without having waited.
+         */
         fun releaseAndJoinAfterTheOtherWaited(other: Worker) {
             try {
-                Thread.sleep(300)
-                assertTrue(other.thread.isAlive, "${other.thread.name} did not wait for the held upsert (error: ${other.error.get()})")
+                val threads = ManagementFactory.getThreadMXBean()
+                val until = System.currentTimeMillis() + WAIT_MS
+                while (true) {
+                    val info = threads.getThreadInfo(other.thread.id)
+                    if (info != null && info.threadState == Thread.State.BLOCKED && info.lockOwnerId == worker.thread.id) break
+                    assertTrue(other.thread.isAlive, "${other.thread.name} did not wait for the held upsert (error: ${other.error.get()})")
+                    assertTrue(System.currentTimeMillis() < until, "${other.thread.name} was never blocked on the held upsert's lock in $WAIT_MS ms (state ${info?.threadState})")
+                    Thread.sleep(5)
+                }
                 assertTrue(worker.thread.isAlive, "the upsert is not held")
             } finally {
                 gate.release.countDown()
@@ -530,6 +549,7 @@ class CompletionCascadeBoundTest {
         return seeded
     }
 
+    /** After a completion run in [joinWatchedLaunches] (round 2: the caller's join replaces a 100 ms sleep before the push check). */
     private fun assertCompletionWroteNothing(id: String, before: Files) {
         assertFalse(progressInView(id), "progress row in the view")
         assertFalse(watchedInView(id), "watched mark in the view")
@@ -537,7 +557,6 @@ class CompletionCascadeBoundTest {
         awaitBothPersisted("nothing loaded: $id")
         assertEquals(before, files(1), "a file changed")
         assertFalse(isLoaded(), "the completion loaded the store")
-        Thread.sleep(100)
         assertTrue(adapter.pushed.none { id in it.second }, adapter.pushed.toString())
     }
 

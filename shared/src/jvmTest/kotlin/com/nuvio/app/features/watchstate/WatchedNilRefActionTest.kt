@@ -46,7 +46,6 @@ class WatchedNilRefActionTest {
         WatchedRepository.syncAdapter = spy
         WatchedRepository.clearLocalState()
         WatchedStorage.removeKey(watchedPayloadKey(1))
-        WatchedRepository.ownedWatchedQueue.onOutput = { if (it is PersistOutput.Write) writes.incrementAndGet() }
     }
 
     @AfterTest
@@ -69,7 +68,10 @@ class WatchedNilRefActionTest {
         val row = OwnerFixture.row(1)
         val ref = checkNotNull(ProfileRef.of(OwnerFixture.account, row))
         WatchedStorage.saveKey(watchedPayloadKey(1), json.encodeToString(StoredWatchedPayload(items = listOf(item("kept")), owner = ref.toStoredStamp())))
-        return OwnerFixture.enter(slot = 1, rows = listOf(row))
+        return OwnerFixture.enter(slot = 1, rows = listOf(row)).also {
+            // After the enter: its queue reset drops the onOutput hook (G5).
+            WatchedRepository.ownedWatchedQueue.onOutput = { output -> if (output is PersistOutput.Write) writes.incrementAndGet() }
+        }
     }
 
     private fun act(form: Form, ref: ProfileRef?) = when (form) {
@@ -98,8 +100,9 @@ class WatchedNilRefActionTest {
             val writesBefore = writes.get()
             val sendsBefore = spy.sends.get()
 
-            act(form, null)
-            Thread.sleep(200) // a send is launched after the section; give a wrongly admitted one time to land
+            // G8: a send is launched after its section's outermost unlock, so a wrongly admitted one is a
+            // job on WR's account scope when act returns; every such job is joined before the checks.
+            joinWatchedLaunches("$form on a nil ref") { act(form, null) }
             awaitIdle()
 
             assertEquals(view, WatchStateOwner.view.value, "$form: the view changed on a nil ref")
@@ -107,10 +110,13 @@ class WatchedNilRefActionTest {
             assertEquals(writesBefore, writes.get(), "$form: a persist request was made on a nil ref")
             assertEquals(sendsBefore, spy.sends.get(), "$form: a send went out on a nil ref")
 
-            // The control: the same form with the loaded ref does change the rows.
-            act(form, ref)
+            // The control: the same form with the loaded ref changes the rows, makes a persist request and
+            // sends, so each check above can see the thing it says did not happen (G8).
+            val (_, launched) = joinWatchedLaunches("$form on the loaded ref") { act(form, ref) }
             awaitIdle()
             assertTrue(ids() != view.watched.items.mapTo(mutableSetOf()) { it.id }, "$form: the loaded ref's action changed nothing, so the test cannot see a write")
+            assertTrue(writes.get() > writesBefore, "$form: the loaded ref's action made no persist request, so the write counter cannot see one")
+            assertTrue(spy.sends.get() > sendsBefore, "$form: the loaded ref's action sent nothing (launched=$launched), so the send counter cannot see one")
             OwnerFixture.exit(slot = 1)
             WatchedRepository.clearLocalState()
             WatchedStorage.removeKey(watchedPayloadKey(1))

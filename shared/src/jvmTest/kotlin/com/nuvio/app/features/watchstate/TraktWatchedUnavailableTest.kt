@@ -186,7 +186,8 @@ class TraktWatchedUnavailableTest {
         WatchedRepository.retryWait = { waits += it }
         assertFalse(refreshTrakt(), "an unavailable token is a failed pull")
         eventually("the pull and its two retries each sent one refresh") { tokenPosts() == 3 }
-        Thread.sleep(500)
+        // Round 2 (2026-12-18), in place of a 500 ms sleep: the retries, and whatever their failures scheduled, have ended.
+        awaitWatchedScopeQuiet("the retries")
         assertEquals(3, tokenPosts(), "no third retry")
         assertEquals(listOf(60.seconds, 5.minutes), waits.toList(), "60 s, then 5 min")
         assertKeptByteEqual()
@@ -203,13 +204,13 @@ class TraktWatchedUnavailableTest {
         WatchedRepository.retryWait = { waits += it; if (waits.size == 1) first.await() }
         assertFalse(refreshTrakt())
         eventually("the first retry waits") { waits.size == 1 }
-        assertFalse(refreshTrakt(), "a second Transient failure while the retry waits")
-        Thread.sleep(300)
+        // Round 2, in place of a 300 ms sleep: whatever the second failure launched on WR's account scope has ended.
+        assertFalse(joinWatchedLaunches("the second refresh") { refreshTrakt() }.first, "a second Transient failure while the retry waits")
         assertEquals(listOf(60.seconds), waits.toList(), "nothing scheduled while one waits")
         assertEquals(2, tokenPosts())
         first.complete(Unit)
         eventually("the waiting retry ran, failed and scheduled the second") { waits.size == 2 && tokenPosts() == 4 }
-        Thread.sleep(500)
+        awaitWatchedScopeQuiet("the second retry") // round 2: in place of a 500 ms sleep
         assertEquals(listOf(60.seconds, 5.minutes), waits.toList(), "the second failure was not counted")
         assertEquals(4, tokenPosts(), "no third retry")
         assertKeptByteEqual()
@@ -224,11 +225,13 @@ class TraktWatchedUnavailableTest {
     @Test
     fun onlyATransientCauseSetsUpARetry() {
         val seq = checkNotNull(WatchStateOwner.loadedSeq())
-        WatchedRepository.onWatchedPullFailed(seq, null)
-        WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.BlankToken)
-        WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.NoRefreshToken)
-        WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.NotOwned)
-        Thread.sleep(200)
+        // Round 2, in place of a 200 ms sleep: whatever the four failures launched on WR's account scope has ended.
+        joinWatchedLaunches("the four failures that are not retried") {
+            WatchedRepository.onWatchedPullFailed(seq, null)
+            WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.BlankToken)
+            WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.NoRefreshToken)
+            WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.NotOwned)
+        }
         assertTrue(waits.isEmpty(), "a refused lookup, BlankToken, NoRefreshToken and NotOwned are not retried: $waits")
         WatchedRepository.onWatchedPullFailed(seq, TraktTokenUnavailableCause.Transient)
         eventually("a Transient failure schedules one retry") { waits.size == 1 }
@@ -247,7 +250,7 @@ class TraktWatchedUnavailableTest {
         assertTrue(checkNotNull(WatchStateOwner.loadedSeq()) > checkNotNull(first), "a new load seq")
         assertFalse(refreshTrakt())
         eventually("two more in the new load") { waits.size == 4 }
-        Thread.sleep(500)
+        awaitWatchedScopeQuiet("the new load's retries") // round 2: in place of a 500 ms sleep
         assertEquals(listOf(60.seconds, 5.minutes, 60.seconds, 5.minutes), waits.toList(), "the new seq started at zero, and is capped at two")
     }
 
@@ -267,8 +270,8 @@ class TraktWatchedUnavailableTest {
             "/oauth/token", 200,
             """{"access_token":"","refresh_token":"refresh-2","token_type":"bearer","expires_in":1000000000,"created_at":4000000000}""",
         )
-        assertFalse(refreshTrakt())
-        Thread.sleep(300)
+        // Round 2, in place of a 300 ms sleep: whatever the refresh launched on WR's account scope has ended.
+        assertFalse(joinWatchedLaunches("the refresh with a blank token") { refreshTrakt() }.first)
         assertEquals(1, tokenPosts())
         assertTrue(waits.isEmpty(), "BlankToken is not retried")
         assertKeptByteEqual()

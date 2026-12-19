@@ -13,10 +13,13 @@ import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.awaitWatchedPersisted
+import com.nuvio.app.features.watchstate.joinWatchedLaunches
 import com.nuvio.app.features.watchstate.rules.PersistOutput
 import com.nuvio.app.testing.PersistedSignInKeys
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.decodeFromString
@@ -50,6 +53,8 @@ class WatchedSendParityTest {
         val problems = CopyOnWriteArrayList<String>()
         @Volatile var gate: CompletableDeferred<Unit>? = null
         @Volatile var entered = CompletableDeferred<Unit>()
+        /** The job the first recorded call ran on (the send's launch on WR's account scope). */
+        @Volatile var pushJob: Job? = null
 
         override suspend fun pull(profileId: Int, pageSize: Int): List<WatchedItem> = emptyList()
 
@@ -66,6 +71,7 @@ class WatchedSendParityTest {
             }
             events += "send:$op"
             calls += Call(op, profileId, items.map { it.id })
+            if (pushJob == null) pushJob = currentCoroutineContext()[Job]
             entered.complete(Unit)
             gate?.await()
         }
@@ -83,7 +89,16 @@ class WatchedSendParityTest {
     /** O1b W5 (D5): the frame's ref every barrier-mode action carries (the fixture's). */
     private var ref: ProfileRef? = null
 
-    private fun enterBarrier(): ProfileRef = OwnerFixture.enter(slot = 1).also { ref = it }
+    /** The fixture's enter resets the queue, dropping its onOutput hook (G5), so the hook is attached again after it. */
+    private fun enterBarrier(): ProfileRef = OwnerFixture.enter(slot = 1).also { ref = it; recordQueue() }
+
+    private fun recordQueue() {
+        WatchedRepository.ownedWatchedQueue.onOutput = { output ->
+            // Write: picked at once; NoPick: queued behind a write in flight. Either means the request was made.
+            if (output is PersistOutput.Write) persisted += output.write.request.payload
+            if (output is PersistOutput.Write || output == PersistOutput.NoPick) events += "persist"
+        }
+    }
 
     // The action entry points as each mode's caller makes them: with the frame's ref in barrier mode.
     private fun mark(item: WatchedItem) =
@@ -109,11 +124,7 @@ class WatchedSendParityTest {
         IdentityGate.barrierMode = false
         WatchedRepository.clearLocalState()
         cleanWatchedStorage()
-        WatchedRepository.ownedWatchedQueue.onOutput = { output ->
-            // Write: picked at once; NoPick: queued behind a write in flight. Either means the request was made.
-            if (output is PersistOutput.Write) persisted += output.write.request.payload
-            if (output is PersistOutput.Write || output == PersistOutput.NoPick) events += "persist"
-        }
+        recordQueue()
         savedWriters = Logger.config.logWriterList
         Logger.addLogWriter(object : LogWriter() {
             override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
@@ -129,7 +140,8 @@ class WatchedSendParityTest {
             adapter.gate?.complete(Unit)
             WatchedRepository.ownedWatchedQueue.onOutput = {}
             WatchedRepository.syncAdapter = originalAdapter
-            if (IdentityGate.barrierMode) OwnerFixture.exit(slot = 1)
+            // G4: unconditional; exit skips the owner's clear when barrier mode is already off.
+            OwnerFixture.exit(slot = 1)
             IdentityGate.barrierMode = false
             WatchedRepository.clearLocalState()
             cleanWatchedStorage()
@@ -194,10 +206,12 @@ class WatchedSendParityTest {
         awaitCalls(3)
         // Site 4: a provider source with no local match (pushDeleteToServer(items)); its only
         // destinations are connected tracker providers, none here, so the Nuvio adapter sees nothing.
-        WatchedRepository.activateSource(WatchProgressSource.SIMKL)
-        unmark(item("tt-c"))
-        WatchedRepository.activateSource(WatchProgressSource.NUVIO_SYNC)
-        Thread.sleep(200)
+        // G8: every job the site launched on WR's account scope has ended before the calls are read.
+        joinWatchedLaunches("site 4 (provider source, no local match)") {
+            WatchedRepository.activateSource(WatchProgressSource.SIMKL)
+            unmark(item("tt-c"))
+            WatchedRepository.activateSource(WatchProgressSource.NUVIO_SYNC)
+        }
         return adapter.calls.toList()
     }
 
@@ -233,15 +247,19 @@ class WatchedSendParityTest {
         enterBarrier()
         // Nested in an outer commit section, the launch waits for the outermost unlock; the wipe's
         // scope rotation runs in between and cancels the captured scope.
-        IdentityLocks.withCommit {
-            mark(item("tt-wiped"))
-            WatchedRepository.clearLocalState()
+        // G8: the launches on the wiped scope and on the one rebuilt after it are joined before the check.
+        joinWatchedLaunches("the mark captured before a wipe") {
+            IdentityLocks.withCommit {
+                mark(item("tt-wiped"))
+                WatchedRepository.clearLocalState()
+            }
         }
-        IdentityLocks.withCommit {
-            unmark(item("tt-wiped"))
-            WatchedRepository.clearLocalState()
+        joinWatchedLaunches("the unmark captured before a wipe") {
+            IdentityLocks.withCommit {
+                unmark(item("tt-wiped"))
+                WatchedRepository.clearLocalState()
+            }
         }
-        Thread.sleep(300)
         assertTrue(adapter.calls.isEmpty(), "B-T14: a send captured before the wipe ran (on the rebuilt scope?): ${adapter.calls}")
 
         // Control: a send captured after the rotation runs on the new scope.
@@ -254,13 +272,15 @@ class WatchedSendParityTest {
     fun aRefusedSectionSendsNothing() {
         enterBarrier()
         WatchStateOwner.clear()
-        mark(item("tt-refused"))
-        unmark(item("tt-refused"))
-        cascade(item("tt-refused"))
-        // O1b W5 (D5): without the frame's ref a barrier-mode action is refused as well.
-        WatchedRepository.markWatched(item("tt-refused"))
-        WatchedRepository.unmarkWatched(item("tt-refused"))
-        Thread.sleep(300)
+        // G8: every job the refused actions launched on WR's account scope has ended before the check.
+        joinWatchedLaunches("the refused sections") {
+            mark(item("tt-refused"))
+            unmark(item("tt-refused"))
+            cascade(item("tt-refused"))
+            // O1b W5 (D5): without the frame's ref a barrier-mode action is refused as well.
+            WatchedRepository.markWatched(item("tt-refused"))
+            WatchedRepository.unmarkWatched(item("tt-refused"))
+        }
         assertTrue(adapter.calls.isEmpty(), "B-T14: a refused section sent: ${adapter.calls}")
     }
 
@@ -270,6 +290,8 @@ class WatchedSendParityTest {
         adapter.gate = CompletableDeferred()
         mark(item("tt-ack"))
         withTimeout(5_000) { adapter.entered.await() }
+        // G8: the push's own job, which runs the acknowledging write after the push returns.
+        val push = checkNotNull(adapter.pushJob) { "the push ran on no job" }
 
         // The profile is replaced (another incarnation of slot 1) while the push is in flight.
         val replaced = OwnerFixture.row(1, id = "srv-replaced")
@@ -277,12 +299,14 @@ class WatchedSendParityTest {
         OwnerFixture.loadInApply(1, transitionId = 2)
         val second = assertIs<LoadState.Loaded>(WatchStateOwner.loadStateForTest()).ref
         assertNotEquals(first, second)
-        Thread.sleep(100)
+        // The reload's own requests were made in loadInApply (outputs are reported in the call); let them land.
+        awaitWatchedPersisted("WatchedSendParityTest: the reload's writes")
         persisted.clear()
         lines.clear()
 
         adapter.gate?.complete(Unit)
-        Thread.sleep(300)
+        // G8: the push's job ended, so its acknowledging write's section has run (or been refused).
+        withTimeout(5_000) { push.join() }
         assertTrue(
             lines.any { it.startsWith("[WatchState] section watched.acknowledgePush: Refused(") },
             "B-T14: the acknowledging write under another ref was not refused: $lines",

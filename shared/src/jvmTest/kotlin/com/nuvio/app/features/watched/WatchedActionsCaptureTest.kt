@@ -134,8 +134,24 @@ class WatchedActionsCaptureTest {
         }
     }
 
-    private fun slotOneProgressHoldsTheEpisode(): Boolean =
-        WatchProgressStorage.loadKey(watchProgressPayloadKey(1)).orEmpty().contains("show:1:1")
+    /**
+     * Slot 1's progress file still holds the episode. G3 (2026-12-18): read only once the progress
+     * store's owned queue has nothing pending or in flight, so a clear that was queued is on disk
+     * ([assertWatchedUntouched]'s wait covers only the watched queue).
+     */
+    private fun slotOneProgressHoldsTheEpisode(): Boolean {
+        awaitProgressPersisted("WatchedActionsCaptureTest.slotOneProgressHoldsTheEpisode")
+        return WatchProgressStorage.loadKey(watchProgressPayloadKey(1)).orEmpty().contains("show:1:1")
+    }
+
+    /** The progress store's owned persist queue idle, as [awaitWatchedPersisted] waits for the watched one. */
+    private fun awaitProgressPersisted(what: String, timeoutMs: Long = 5_000) {
+        val until = System.currentTimeMillis() + timeoutMs
+        while (WatchProgressRepository.ownedPersistQueue.accountsWithWork().isNotEmpty()) {
+            check(System.currentTimeMillis() < until) { "progress persist still queued after $timeoutMs ms ($what)" }
+            Thread.sleep(5)
+        }
+    }
 
     private fun assertRefusedAndLogged(site: String) =
         assertTrue(lines.any { it.startsWith("[WatchState] section $site: Refused(") }, "$site not refused and logged: $lines")

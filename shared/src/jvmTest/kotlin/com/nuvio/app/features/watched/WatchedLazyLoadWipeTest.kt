@@ -3,7 +3,6 @@ package com.nuvio.app.features.watched
 import co.touchlab.kermit.LogWriter
 import co.touchlab.kermit.Logger
 import co.touchlab.kermit.Severity
-import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -79,7 +78,8 @@ class WatchedLazyLoadWipeTest {
         try {
             if (savedWriters.isNotEmpty()) Logger.setLogWriters(savedWriters)
             WatchedRepository.syncAdapter = originalAdapter
-            if (IdentityGate.barrierMode) OwnerFixture.exit(slot = 1)
+            // G4: unconditional; exit skips the owner's clear when barrier mode is already off.
+            OwnerFixture.exit(slot = 1)
             WatchedRepository.clearLocalState()
             cleanWatchedStorage()
         } finally {

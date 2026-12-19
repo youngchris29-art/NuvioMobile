@@ -14,12 +14,16 @@ import com.nuvio.app.features.tracking.TrackingMediaReference
 import com.nuvio.app.features.tracking.TrackingRefreshIntent
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -434,11 +438,14 @@ class SimklCharacterisationTest {
         activate(A)
         SimklTestHooks.clientIdForTest = ""
         val seen = CopyOnWriteArrayList<SimklAuthUiState>()
-        val collector = launch(Dispatchers.Default) { SimklAuthRepository.uiState.collect { seen += it } }
-        delay(50)
+        // Round 2 (2026-12-18): started undispatched, the collector has subscribed when launch returns
+        // (in place of a 50 ms delay).
+        val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { SimklAuthRepository.uiState.collect { seen += it } }
 
         SimklAuthRepository.onStartDeviceFlow(A)
-        delay(300)
+        // Round 2, in place of a 300 ms delay: every job on SimklAuthRepository's scope (a device flow
+        // would be one) has ended before the state is read.
+        joinSimklAuthJobs("the refused flow start")
         collector.cancel()
 
         val ui = SimklAuthRepository.uiState.value
@@ -455,6 +462,17 @@ class SimklCharacterisationTest {
     // ---------------------------------------------------------------------
     // Fixture
     // ---------------------------------------------------------------------
+
+    /**
+     * Round 2: joins every child of SimklAuthRepository's private scope (read reflectively; no
+     * production seam), failing, naming [what], when one is still running after 5 s.
+     */
+    private suspend fun joinSimklAuthJobs(what: String) {
+        val scope = SimklAuthRepository::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(SimklAuthRepository) as CoroutineScope
+        val jobs = scope.coroutineContext[Job]!!.children.toList()
+        val ended = withTimeoutOrNull(5_000) { jobs.forEach { it.join() } }
+        assertTrue(ended != null, "$what: a job on SimklAuthRepository's scope still running after 5000 ms")
+    }
 
     private fun wipeAll() {
         for (profile in listOf(B, A)) {
