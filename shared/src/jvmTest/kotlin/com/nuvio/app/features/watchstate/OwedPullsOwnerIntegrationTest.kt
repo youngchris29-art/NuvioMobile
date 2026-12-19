@@ -250,7 +250,7 @@ class OwedPullsOwnerIntegrationTest {
         assertEquals(2, calls.get())
         failing = false
         OwnerFixture.applying()
-        // The reopen is to an identical Open value, which the real barrier never produces (settle bumps the epoch), so the Open step is applied by hand.
+        // The reopen is a new Open value (`releases`); the Open step is applied here so the run happens at this point (round 3: was "an identical Open value").
         nextOpen()
         eventually("the next Open pulled the new source") { calls.get() == 3 && !owed() }
         awaitOwnerJobsQuiet("the next Open's pull")
@@ -523,7 +523,7 @@ class OwedPullsOwnerIntegrationTest {
         OwnerFixture.applying()
         assertFalse(covered(OwnedStoreId.Watched), "a watched failure was covered once the phase closed")
         assertFalse(covered(OwnedStoreId.Progress), "a progress failure was covered once the phase closed")
-        // The reopen is to an identical Open value, which the real barrier never produces (settle bumps the epoch), so the Open step is applied by hand.
+        // The reopen is a new Open value (`releases`); the Open step is applied here so the run happens at this point (round 3: was "an identical Open value").
         nextOpen()
         eventually("the next Open pulled the failed watched store") { calls.get() == 2 && !owed() }
         awaitOwnerJobsQuiet("the next Open's pull")

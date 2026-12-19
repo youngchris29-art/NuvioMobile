@@ -408,8 +408,10 @@ class WatchedPullObserverTest {
             val ticket = assertIs<SectionResult.Done<LoadTicket>>(
                 WatchStateOwner.section(Binding.Load(s), "test.job", kind = CommitKind.Start) { WatchStateOwner.ticketLocked(it, OwnedStoreId.Watched) },
             ).value
+            // Round 3 (3c-4): the gate before the ticket, so a test that has seen ticket n finds release[n].
+            val held = gate().also { release += it }
             tickets += ticket
-            gate().also { release += it }.await()
+            held.await()
             PullJobEnd(ticket.stamp, OwedPullJobOutcome.Failed)
         }
         enter()
@@ -419,7 +421,11 @@ class WatchedPullObserverTest {
         OwnerFixture.applying()
         assertNull(WatchStateOwner.observerApply(tickets[0], "test.observer") { error("applied") })
         OwnerFixture.reopen()
-        Thread.sleep(200) // the driver's run at the return joins the running job
+        // Round 3 (3c-3): the return to Open joins the running job; read from the job slot around the
+        // request, as the sibling tests do, in place of a sleep then an absence check.
+        val running = assertNotNull(watchedJobToken(), "pull 1's job is in the slot")
+        WatchStateOwner.runOwedPullIfNeeded()
+        assertEquals(running, watchedJobToken(), "the return to Open launched a second job instead of joining the running one")
         assertEquals(1, tickets.size, "the return to Open joined the running job")
         release[0].complete(Unit)
         eventually("the failure re-requested for the newer debt") { tickets.size == 2 }

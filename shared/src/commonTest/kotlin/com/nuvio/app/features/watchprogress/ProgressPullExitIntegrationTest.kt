@@ -205,17 +205,25 @@ class ProgressPullExitIntegrationTest {
         assertFalse(failureRecorded())
     }
 
-    /** (3): the local source's apply refused by the phase: false and owed, pulled at the return. */
+    /**
+     * (3): the local source's apply refused by the phase, after an earlier mark of the seq: false, no failure,
+     * pulled exactly once at the return. Round 3 (3c-5): for progress a phase refusal raises no debt of its own
+     * (WatchStateOwner `observerApply`, :403-409, applies `Refused` for the watched observer only; `applyTicket`,
+     * :412-446, returns `Dropped(phaseRefused = true)` and raises nothing). The departure owes the store, so
+     * "owed by the refusal" has no failing test for progress, and this test does not assert it.
+     */
     @Test
     fun aRefusedLocalSourceIsNotAFailureAndIsPulledAtTheReturn() = runTest {
-        var closed = false
+        var close: (() -> Unit)? = null
         WatchProgressRepository.nuvioSignedInForTest = {
-            if (!closed) { closed = true; closeIntoApplying() }
+            close?.also { close = null }?.invoke()
             false
         }
+        assertTrue(refresh(WatchProgressSource.NUVIO_SYNC), "the first local refresh applies and marks")
+        assertFalse(owed(), "the first local refresh did not mark")
+        close = { closeIntoApplying() }
         assertFalse(refresh(WatchProgressSource.NUVIO_SYNC))
         assertTrue(covered(), "no failure is recorded")
-        assertTrue(owed())
         returnAndAwaitOnePull(WatchProgressSource.NUVIO_SYNC)
     }
 
@@ -232,13 +240,17 @@ class ProgressPullExitIntegrationTest {
         returnAndAwaitOnePull(WatchProgressSource.NUVIO_SYNC)
     }
 
-    /** (5): a stale-load drop (the load moves during the provider fetch): false, and the new load records no failure. */
+    /**
+     * (5): a stale-load drop (the load moves during the provider fetch): false (the absent record's
+     * `NotApplied` default). Round 3 (3c-5): it asserts no failure state: the new load cannot hold a failure
+     * of the old seq (the owner refuses a failure of a seq that is not loaded) and this exit never reaches
+     * `ProgressPullExit.decide`, so such a check could not fail. "Not a failure" on this path has no failing test.
+     */
     @Test
     fun aStaleLoadDropIsNotRefreshedAndNotAFailure() = runTest {
         provider.duringRefresh = { OwnerFixture.loadInApply(1) }
-        assertFalse(refresh(WatchProgressSource.MDBLIST))
+        assertFalse(refresh(WatchProgressSource.MDBLIST), "a stale-load drop read as a refresh")
         provider.duringRefresh = {}
-        assertFalse(failureRecorded())
     }
 
     /** (5), the source twin: the progress source changes during the provider fetch: false, and no failure is recorded. */

@@ -885,6 +885,7 @@ class WatchProgressBarrierSweepTest {
 
         val view = awaitView { v -> v.progress.entries.any { it.videoId == "tt1234567" } }
         assertEquals(ref, view.ref)
+        assertEquals(WatchProgressSource.TRAKT, view.progress.source, "published under another source") // round 3, 3c-10
         assertFalse(refreshed)
         assertTrue(WatchStateOwner.isPullOwed(), "the unhealthy fetch is not marked")
         assertFalse(WatchStateOwner.pullCovered(OwnedStoreId.Progress), "the failure is recorded: not covered while Open")
