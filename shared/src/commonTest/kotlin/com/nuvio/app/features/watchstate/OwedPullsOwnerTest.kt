@@ -21,6 +21,7 @@ import com.nuvio.app.features.tracking.TrackingProgressProvider
 import com.nuvio.app.features.tracking.TrackingProgressSnapshot
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tracking.WatchProgressSource
+import com.nuvio.app.features.trakt.TraktAuthRepository
 import com.nuvio.app.features.trakt.TraktProgressRepository
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
@@ -31,6 +32,7 @@ import com.nuvio.app.features.watchprogress.awaitReceive
 import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
 import com.nuvio.app.features.watchstate.rules.OwedPulls
 import com.nuvio.app.features.watchstate.rules.PullDropReason
+import com.nuvio.app.testing.PersistedSignInKeys
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -47,12 +49,14 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.Volatile
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration
@@ -116,6 +120,23 @@ class OwedPullsOwnerTest {
 
     private fun appliedTicketGenerations() = synchronized(lock) { appliedTicketGenerations.toList() }
 
+    /**
+     * Round 6 hardening: no test here may reach Trakt. Both of Trakt's transport seams fail loudly for the whole class
+     * (each attempt is recorded by path, no query, and tearDown fails the test on any); tearDown puts the real ones back.
+     */
+    private val traktAttempts = mutableListOf<String>()
+
+    @BeforeTest
+    fun refuseTrakt() {
+        fun refused(url: String): Nothing {
+            val path = url.substringBefore('?').substringAfter("://").substringAfter('/', "")
+            synchronized(lock) { traktAttempts += path }
+            throw AssertionError("OwedPullsOwnerTest: a Trakt request was attempted (/$path)")
+        }
+        TraktProgressRepository.getHook = { url, _ -> refused(url) }
+        TraktProgressRepository.rawHook = { _, url, _, _ -> refused(url) }
+    }
+
     @AfterTest
     fun tearDown() {
         IdentityLocks.lockTraceForTest = null
@@ -134,11 +155,13 @@ class OwedPullsOwnerTest {
                 traktRestore?.invoke()
             } finally {
                 traktRestore = null
+                TraktProgressRepository.resetSeamsForTest()
                 OwnerFixture.exit(slot = 1)
                 originalAdapter?.let { WatchProgressRepository.syncAdapter = it }
                 originalMetaFetcher?.let { WatchProgressRepository.metaFetcher = it }
             }
         }
+        assertEquals(emptyList(), synchronized(lock) { traktAttempts.toList() }, "Trakt requests attempted")
     }
 
     private val progressRunner: suspend (Long) -> Unit = {
@@ -1078,18 +1101,36 @@ class OwedPullsOwnerTest {
         override fun snapshot() = TrackingProgressSnapshot(hasLoadedRemoteProgress = true)
     }
 
-    private class SwitchableTraktAuth(signedIn: Boolean, private val progress: TrackingProgressProvider) : TrackingAuthProvider {
+    /**
+     * The registry has no unregister: [TrackingProviderRegistry.register] adds an auth provider to its profile-store set for
+     * good, so re-registering the original restores the lookup and the observer but leaves this object in the set for the
+     * rest of the process (Codex round 6 finding 2). tearDown therefore [retire]s it: signed out, holding no provider (the
+     * offline one's refresh callback reaches the test instance), every lifecycle method a no-op.
+     */
+    private class SwitchableTraktAuth(signedIn: Boolean, progress: TrackingProgressProvider) : TrackingAuthProvider {
         val signedIn = MutableStateFlow(signedIn)
+
+        @Volatile
+        private var progress: TrackingProgressProvider? = progress
         override val descriptor = TrackingProviderDescriptor(
             id = TrackingProviderId.TRAKT,
             displayName = "Trakt",
             capabilities = setOf(TrackingCapability.PROGRESS_READ, TrackingCapability.WATCHED_READ),
         )
         override val isAuthenticated: StateFlow<Boolean> = this.signedIn
-        override fun ensureLoaded() = TrackingProviderRegistry.registerProgressProvider(progress)
+        override fun ensureLoaded() {
+            progress?.let(TrackingProviderRegistry::registerProgressProvider)
+        }
         override fun onProfileChanged() = Unit
         override fun clearLocalState() = Unit
         override fun removeStoredProfile(profileId: Int) = Unit
+
+        fun retire() {
+            progress = null
+            signedIn.value = false
+        }
+
+        fun retired(): Boolean = progress == null && !signedIn.value
     }
 
     @Volatile
@@ -1102,10 +1143,16 @@ class OwedPullsOwnerTest {
 
     private fun traktRefreshes() = synchronized(lock) { traktRefreshes }
 
-    /** Trakt switchable and offline (see above), requested; tearDown restores the auth, the providers and the seams. */
+    /**
+     * Trakt switchable and offline (see above), requested; tearDown restores the auth, the providers and the seams. The
+     * stored and in-memory Trakt sign-in is blanked first (and again on the way out), so no real sign-in can hand Trakt's
+     * own code headers while the fake is registered.
+     */
     private fun installTrakt(signedIn: Boolean): SwitchableTraktAuth {
+        PersistedSignInKeys.blank("OwedPullsOwnerTest")
+        assertFalse(TraktAuthRepository.isAuthenticated.value, "no real Trakt sign-in under the fake")
         ensureTrackingProvidersRegistered()
-        val original = TrackingProviderRegistry.authProvider(TrackingProviderId.TRAKT)
+        val original = checkNotNull(TrackingProviderRegistry.authProvider(TrackingProviderId.TRAKT))
         val progress = OfflineTraktProgress(checkNotNull(TrackingProviderRegistry.progressProvider(TrackingProviderId.TRAKT))) {
             synchronized(lock) { traktRefreshes += 1 }
             traktRefreshStarted.trySend(Unit)
@@ -1114,12 +1161,19 @@ class OwedPullsOwnerTest {
         val fake = SwitchableTraktAuth(signedIn, progress)
         traktRestore = {
             try {
-                TraktProgressRepository.resetSeamsForTest()
                 TraktProgressRepository.resetStateForTest()
             } finally {
-                original?.let(TrackingProviderRegistry::register)
-                ensureTrackingProvidersRegistered() // Trakt's real progress provider back
+                try {
+                    TrackingProviderRegistry.register(original)
+                    ensureTrackingProvidersRegistered() // Trakt's real progress provider back
+                } finally {
+                    fake.retire()
+                    PersistedSignInKeys.blank("OwedPullsOwnerTest")
+                }
             }
+            assertSame(original, TrackingProviderRegistry.authProvider(TrackingProviderId.TRAKT), "the registry's Trakt lookup is the original again")
+            assertTrue(TrackingProviderRegistry.progressProvider(TrackingProviderId.TRAKT) !is OfflineTraktProgress, "Trakt's real progress provider is back")
+            assertTrue(fake.retired(), "the fake left in the registry's profile-store set is inert")
         }
         TraktProgressRepository.headersProvider = { null }
         TrackingProviderRegistry.register(fake)

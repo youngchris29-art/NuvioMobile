@@ -57,6 +57,12 @@ import kotlin.test.assertTrue
  * Apple target too (the tvOS leg). The one JVM-only part is the reflective read of the owner's private dedup key
  * ([readReloadKey]); the five tests that check it (the stamp, the published list, the replacement, the install that
  * clears the key and the account hook) check it on the JVM and run the rest of their scenario on both.
+ *
+ * Codex round 6 finding 1: where the key check was the only thing that would catch a regression on Apple, the test
+ * now shows it through the reload count. The two that clear a key (the install, the replacement) end on a B row with
+ * the very key an uncleared request would hold, so the reload count fails on both targets. The other three request
+ * nothing before their check (the harness starts with the owner reset, so the key is null by construction) and
+ * already count the reload the check guards: one request for srv-b, which only an equal key could suppress.
  */
 class ListStampedReloadTest {
     private val h = OwnerHarness()
@@ -93,9 +99,14 @@ class ListStampedReloadTest {
     private fun openUnder(account: AccountKey): BarrierState =
         BarrierState.initial(1).copy(scope = IdentityScope(account, 1), latestAccount = account, epoch = IdentityEpoch(1))
 
-    private fun bList(token: AccountToken? = tokenB) = ProfileState(
-        profiles = listOf(NuvioProfile(id = "srv-b", profileIndex = 1, name = "B1")),
-        activeProfile = NuvioProfile(id = "srv-b", profileIndex = 1, name = "B1"),
+    /**
+     * B's list, slot 1 on [rowId]. A request's dedup key is the slot and the row's incarnation, never the account, so a B
+     * row carrying an id an earlier request used has that request's key: a key left uncleared then suppresses B's reload,
+     * which the reload count shows on every target (Codex round 6 finding 1).
+     */
+    private fun bList(token: AccountToken? = tokenB, rowId: String = "srv-b") = ProfileState(
+        profiles = listOf(NuvioProfile(id = rowId, profileIndex = 1, name = "B1")),
+        activeProfile = NuvioProfile(id = rowId, profileIndex = 1, name = "B1"),
         isLoaded = true,
         hasEverSelectedProfile = true,
         listToken = token,
@@ -181,11 +192,13 @@ class ListStampedReloadTest {
         assertIs<LoadState.Held>(h.loaded())
         h.load()
         assertEquals(false, (h.loaded() as LoadState.Loaded).listStamped, "no stale flag from the load before")
+        assertTrue(h.reloads.isEmpty(), "the unstamped replacement requested nothing: ${h.reloads}")
         IdentityLocks.withCommit {
-            h.profiles = bList()
+            h.profiles = bList(rowId = "srv-a2")
             assertNullKey("after a replacement's reload (every install clears the key)")
             assertEquals(true, WatchStateOwner.onListStampedLocked(), "StampedOther holds the new load")
         }
+        assertEquals(listOf("srv-a2"), h.reloads.map { it.row?.id }, "StampedOther's reload for the replacement's key is requested, not deduped")
     }
 
     /** The fact the null key rests on: an install clears a key an earlier (stamped) reload request set. */
@@ -203,11 +216,13 @@ class ListStampedReloadTest {
         h.load()
         assertEquals(false, (h.loaded() as LoadState.Loaded).listStamped)
         IdentityLocks.withCommit {
-            h.profiles = bList()
+            // B's row has the earlier request's key (slot 1, srv-a2): only the install's clear lets this reload out.
+            h.profiles = bList(rowId = "srv-a2")
             assertNullKey("after an install under an unstamped list")
             assertEquals(true, WatchStateOwner.onListStampedLocked())
         }
-        assertEquals(2, h.reloads.size, "StampedOther's reload is requested, not deduped")
+        assertEquals(listOf("srv-a2", "srv-a2"), h.reloads.map { it.row?.id }, "StampedOther's reload, on the earlier request's key, is requested, not deduped")
+        assertEquals(tokenB, h.reloads.last().displayedUnder, "the second request is B's")
     }
 
     // ================================================================================ option D (decision DL)
