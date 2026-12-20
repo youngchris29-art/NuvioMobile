@@ -93,6 +93,9 @@ class ReleasedFileOwnerLoadTest {
         assertEquals(42L, held.deltaCursorEventId)
         assertEquals(true, held.deltaInitialized)
         val provider = held.providerPayloads.getValue("mdblist")
+        val group = provider.itemGroups.single()
+        assertEquals("mdblist", group.trackingProviderId, "the group's provider id survives adoption")
+        assertEquals("5", group.trackingProviderItemId, "the group's provider item id survives adoption")
         val entries = provider.itemGroups.flatMap { group -> group.entries.map { group.id to it } }
         assertEquals(listOf("tt5" to "tt5:1:1", "tt5" to "tt5:1:2"), entries.map { (id, e) -> id to e.videoId })
         assertEquals(listOf(null, "mdblist:show-5:1:2"), entries.map { it.second.trackingEpisodeKey })
@@ -100,6 +103,22 @@ class ReleasedFileOwnerLoadTest {
         assertEquals(mapOf(1 to listOf(1, 2)), provider.extraWatchedKeyGroups.single().seasons)
         assertEquals(setOf("series:tt5:1:2"), provider.dirtyWatchedKeys)
     }
+
+    @Test
+    fun beta29sTrackerConnectedProgressFileLoadsThroughTheOwnerWithItsTrackerFields() =
+        loadThroughOwner(Beta29Files.progressTracker, Beta29Files.watchedEmpty) {
+            val row = WatchStateOwner.view.value.progress.entries.single()
+            assertEquals("tt5:1:2", row.videoId)
+            assertEquals(675_000L, row.lastPositionMs)
+            assertEquals(25f, row.progressPercent)
+            assertEquals("mdblist_playback", row.source)
+            assertEquals("mdblist", row.trackingProviderId)
+            assertEquals("mdblist:5", row.trackingProviderItemId)
+            assertEquals(Beta29Files.PROGRESS_TRACKER_SOURCE, row.trackingSourceUrl)
+            assertEquals("mdblist:show-5:1:2", row.trackingEpisodeKey)
+            assertEquals(setOf(3), row.excludedNextUpSeasons)
+            assertEquals(setOf("2:4"), row.excludedNextUpEpisodeKeys)
+        }
 
     @Test
     fun beta29sEmptyFilesLoadThroughTheOwnerEmpty() = loadThroughOwner(Beta29Files.progressEmpty, Beta29Files.watchedEmpty) {

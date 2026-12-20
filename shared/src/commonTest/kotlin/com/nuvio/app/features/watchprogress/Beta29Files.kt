@@ -27,6 +27,25 @@ internal object Beta29Files {
             """"progressKey":null,"excludedNextUpSeasons":[],"trackingEpisodeKey":null,"excludedNextUpEpisodeKeys":[]}],""" +
             """"lastSuccessfulPushEpochMs":0,"deltaCursorEventId":0,"deltaInitialized":false,"dirtyProgressKeys":[]}"""
 
+    /**
+     * beta.29's progress file of an MDBList-connected profile: one row as `MdbListProgressProjection.entry` builds it at the
+     * tag (mdblist/MdbListProgressProjection.kt; source "mdblist_playback", provider "mdblist", item id "mdblist:<id>", the
+     * provider's episode key, dropped seasons), plus a partial-season drop in `excludedNextUpEpisodeKeys`. Every tracker
+     * field is non-null or non-empty; the top level is the same five fields as [progress].
+     */
+    val progressTracker =
+        """{"entries":[{"contentType":"series","parentMetaId":"tt5","parentMetaType":"series","videoId":"tt5:1:2","title":"Show",""" +
+            """"logo":null,"poster":null,"background":null,"seasonNumber":1,"episodeNumber":2,"episodeTitle":"Two","episodeThumbnail":null,""" +
+            """"lastPositionMs":675000,"durationMs":2700000,"lastUpdatedEpochMs":1700000002000,"providerName":null,"providerAddonId":null,""" +
+            """"lastStreamTitle":null,"lastStreamSubtitle":null,"pauseDescription":null,"lastSourceUrl":null,"isCompleted":false,""" +
+            """"progressPercent":25.0,"source":"mdblist_playback","trackingProviderId":"mdblist","trackingProviderItemId":"mdblist:5",""" +
+            """"trackingSourceUrl":"https://mdblist.com/show/5","progressKey":null,"excludedNextUpSeasons":[3],"trackingEpisodeKey":"mdblist:show-5:1:2",""" +
+            """"excludedNextUpEpisodeKeys":["2:4"]}],"lastSuccessfulPushEpochMs":7,"deltaCursorEventId":0,"deltaInitialized":false,""" +
+            """"dirtyProgressKeys":[]}"""
+
+    /** [progressTracker]'s `trackingSourceUrl`. */
+    const val PROGRESS_TRACKER_SOURCE = "https://mdblist.com/show/5"
+
     /** beta.29's progress file with no rows: `encodePayload(emptyList(), 0, 0, false)`. */
     val progressEmpty =
         """{"entries":[],"lastSuccessfulPushEpochMs":0,"deltaCursorEventId":0,"deltaInitialized":false,"dirtyProgressKeys":[]}"""
