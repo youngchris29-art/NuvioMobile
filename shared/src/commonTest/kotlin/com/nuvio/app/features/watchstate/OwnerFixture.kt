@@ -63,7 +63,8 @@ internal object OwnerFixture {
     /**
      * Enters barrier mode with [slot] loaded. [file] is what the slot's file holds before the load:
      * by default a file stamped with the row's ref and holding [entries]; pass [stamp] null for an
-     * unstamped file, or a different stamp for one of another profile.
+     * unstamped file, or a different stamp for one of another profile. [progressFile]: the file's literal
+     * text instead (a released build's file, written by hand), [entries] and [stamp] then unused.
      */
     fun enter(
         slot: Int = 1,
@@ -72,6 +73,7 @@ internal object OwnerFixture {
         stamp: StoredOwnerStamp? = ProfileRef.of(account, rows.first { it.profileIndex == slot })?.toStoredStamp(),
         owedPull: suspend (Long) -> Unit = {},
         watchedPull: (suspend (Long, Long?, Boolean) -> PullJobEnd?)? = null,
+        progressFile: String? = null,
     ): ProfileRef {
         resetIdentityForTest(slot = slot, serial = 1, activeSlot = { slot })
         // The caller's own seams (set in its set-up before this call) stay; [exit] restores the defaults.
@@ -92,7 +94,7 @@ internal object OwnerFixture {
         WatchStateOwner.profileState = { profiles }
         WatchStateOwner.launchReload = {}
         val ref = checkNotNull(ProfileRef.of(account, active)) { "fixture row without a server id" }
-        writeFile(slot, entries, stamp)
+        if (progressFile != null) WatchProgressStorage.saveKey(watchProgressPayloadKey(slot), progressFile) else writeFile(slot, entries, stamp)
 
         WatchStateOwner.install(realStores, watchedPull, owedPull)
         // The same list TvOsProviderInstaller registers: Trakt's request-id bump runs at every apply start.
