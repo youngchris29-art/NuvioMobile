@@ -512,17 +512,42 @@ class HeldReloadRealBarrierTest {
 
     /**
      * R11c: the owner's reload scope is cancelled before the launched body runs. The default launch is ATOMIC, so the
-     * body starts anyway, its select is cancelled at its first suspension, and the `finally` reports a refused end: a
-     * backoff. The re-request then runs in a live scope and installs.
+     * body starts anyway; its select is cancelled at its first suspension and the `finally` reports a refused end: a
+     * backoff. Codex code r1 P3: the original select may still have reached the lane before the cancellation, so the
+     * lane's apply is gated: an apply before the backoff fires (the original) waits until the refused end is reported
+     * and is then refused itself; only the re-request, after the backoff fires, may apply. The test then asserts it is
+     * the re-request that installs.
      */
     @Test
     fun r11c_aReloadScopeCancelledBeforeTheBodyRunsIsReportedRefusedAndBacksOff() {
         startWithProductionLaunch()
+        val fired = java.util.concurrent.atomic.AtomicBoolean(false)
+        val originalApplies = AtomicInteger()
+        val reApplies = AtomicInteger()
+        IdentityBarrier.beforeApplyLock = {
+            if (!fired.get()) {
+                originalApplies.incrementAndGet()
+                rig.waitFor(5_000) { rig.backoffs.isNotEmpty() } // the original's refused end is reported first
+                error("R11c: the original select is refused at the gate (test)")
+            }
+            reApplies.incrementAndGet()
+        }
         WatchStateOwner.reloadScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Job().apply { cancel() })
         rig.publish(rowB)
-        awaitBackoffAndInstall("R11c", beforeFire = {
-            WatchStateOwner.reloadScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
-        })
+        assertTrue(rig.waitFor(3_000) { rig.backoffs.isNotEmpty() }, "R11c: the cancelled launch reports Ended(refused): a backoff (got none in 3 s)")
+        assertEquals(listOf(2_000L), rig.delays, "R11c: one backoff of 2000 ms")
+        // The barrier enqueues a select before its first suspension, so the cancelled original is on the lane: it applies
+        // once, is refused at the gate, and the lane settles to Open before the backoff fires.
+        assertTrue(rig.waitFor(5_000) { originalApplies.get() == 1 }, "R11c: the original select reached the lane's apply once")
+        assertTrue(rig.waitFor(5_000) { IdentityRuntime.snapshot().phase is IdentityPhase.Open }, "R11c fixture: the lane settled after the original")
+        assertIs<LoadState.Held>(h.loaded(), "R11c: the original installed nothing")
+
+        WatchStateOwner.reloadScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        fired.set(true)
+        rig.fire(rig.backoffs.single(), 2_000, "R11c")
+        assertTrue(rig.waitFor(10_000) { h.loaded() is LoadState.Loaded }, "R11c: the re-request installs (state ${h.loaded()})")
+        assertEquals(1, reApplies.get(), "R11c: the install is the re-request's apply, the one after the backoff fired")
+        rig.assertInstalled(rig.ref(1, "srv-b"), "R11c")
     }
 
     // ===================================================================== overlapping timers (R12)
