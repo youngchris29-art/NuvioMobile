@@ -64,6 +64,9 @@ class MdbListSyncRepository(
     internal fun currentProjection(): MdbListProgressProjection = mutableProjection.value
         .takeIf { matchesCurrent(it.scope) && auth.state.value.isAuthenticated }?.projection ?: MdbListProgressProjection.Empty
 
+    /** O3a-mdb-min red step: today's read under the new name; the wave replaces it. */
+    internal fun projectionFor(scope: MdbListAuthScope): MdbListProgressProjection? = currentProjection()
+
     suspend fun ensureLoaded() = withContext(dispatcher) { mutex.withLock { loadCurrent() } }
 
     fun refreshAsync(intent: TrackingRefreshIntent) {
