@@ -18,6 +18,7 @@ import com.nuvio.app.core.identity.DrainedStage
 import com.nuvio.app.core.identity.TransitionKind
 import com.nuvio.app.core.identity.SelectOrigin
 import com.nuvio.app.core.identity.SelectRejection
+import com.nuvio.app.core.identity.SelectRequest
 import com.nuvio.app.core.identity.TransitionResult
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -31,6 +32,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -230,6 +233,14 @@ class ListStampedReloadTest {
      * The barrier's profile ops read the harness's list; their fan-out is the owner's load.
      */
     private fun runRequestsUnder(account: AccountKey): List<TransitionResult> {
+        wireBarrierUnder(account)
+        return h.reloads.toList().map(::selectThroughBarrier)
+    }
+
+    private fun selectThroughBarrier(request: SelectRequest): TransitionResult =
+        runBlocking { withTimeout(10_000) { IdentityBarrier.selectProfile(request) } }
+
+    private fun wireBarrierUnder(account: AccountKey) {
         h.setRuntime(openUnder(account))
         savedOps = savedOps ?: IdentityBarrier.profileOps
         IdentityBarrier.profileOps = object : IdentityProfileOps {
@@ -239,7 +250,6 @@ class ListStampedReloadTest {
             override fun applyActiveRemoved() {}
             override fun isListed(slot: Int) = WatchStateOwner.profileState().profiles.any { it.profileIndex == slot }
         }
-        return h.reloads.toList().map { request -> runBlocking { withTimeout(10_000) { IdentityBarrier.selectProfile(request) } } }
     }
 
     /** A StampedOther hold whose slot B's list does not list yet: held, nothing to request. */
@@ -317,27 +327,44 @@ class ListStampedReloadTest {
     }
 
     /**
-     * The accepted cost: a publication of B's list inside B's window queues a reload of B's row from the outgoing hold;
-     * once the window's fan-out loaded B, that request loads the same profile again (the same ref, never quarantined).
+     * The accepted cost, in its reachable form (Codex round 4): a StampedOther hold's reload is queued; before it is
+     * admitted, another select of the same row (here the user's picker tap) loads B; the queued reload is then admitted
+     * and loads the same profile again from its own stamped files (L2), never quarantined. A publication inside an
+     * account window cannot reach the owner: pullProfiles, the guest push and the guest delete publish through
+     * IdentityGate.commitAccount, which refuses while a window is open, and the window's hook only stamps (reload = false).
      */
     @Test
-    fun aReloadQueuedInsideAWindowLoadsTheSameProfileAgainWithoutQuarantine() {
+    fun aQueuedReloadAdmittedAfterAnotherSelectLoadedTheProfileLoadsItAgainFromItsOwnFiles() {
         loadUnstamped()
-        publishB { _ ->
-            IdentityLocks.withCommit { WatchStateOwner.onListPublishedLocked() } // an in-window publication of B's list
-            WatchStateOwner.load()
-            emptyList()
-        }
+        val refB = ProfileRef(accountB, 1, Incarnation.Server("srv-b"))
+        h.store.seedFile(1, refB, listOf("b-p1", "b-p2"))
+        h.watched.seedFile(1, refB, listOf("b-w1"))
+        val progressFile = h.store.files.getValue(1)
+        val watchedFile = h.watched.files.getValue(1)
+        val bList = bRows(b("srv-b"))
+        publish(bList)
+        assertIs<LoadState.Held>(h.loaded(), "StampedOther holds A's load")
+        val queued = h.reloads.single()
+        val tap = assertNotNull(bList.displayedRow(1)?.selectRequest(SelectOrigin.PickerTap), "fixture: B's row is selectable")
+
+        wireBarrierUnder(accountB)
+        assertIs<TransitionResult.Done>(selectThroughBarrier(tap), "the user's select is admitted first")
         val first = assertIs<LoadState.Loaded>(h.loaded())
-        assertEquals(accountB, first.ref.account)
-        assertEquals(listOf("srv-b"), h.reloads.map { it.row?.id }, "the in-window publication queued one reload")
-        assertEquals(tokenB, h.reloads.single().displayedUnder)
-        assertIs<TransitionResult.Done>(runRequestsUnder(accountB).single(), "admitted after the window")
+        assertEquals(refB, first.ref)
+        assertIs<TransitionResult.Done>(selectThroughBarrier(queued), "the queued reload is admitted after it")
         val second = assertIs<LoadState.Loaded>(h.loaded())
-        assertEquals(first.ref, second.ref, "the same profile")
-        assertTrue(second.seq > first.seq)
-        assertTrue(h.store.quarantineAttempts.isEmpty() && h.watched.quarantineAttempts.isEmpty(), "never quarantined")
-        assertEquals(1, h.reloads.size, "its install asked for nothing more")
+        assertEquals(refB, second.ref, "the same profile")
+        assertTrue(second.seq > first.seq, "loaded again")
+
+        assertEquals(listOf("b-p1", "b-p2"), h.store.memory, "the second install keeps B's progress rows")
+        assertEquals(listOf("b-w1"), h.watched.memory, "and B's watched rows")
+        assertSame(progressFile, h.store.files[1], "the progress file is unchanged")
+        assertSame(watchedFile, h.watched.files[1], "the watched file is unchanged")
+        assertEquals(refB.fileStamp(), h.store.files[1]?.stamp, "still stamped for B")
+        assertEquals(refB.fileStamp(), h.watched.files[1]?.stamp, "still stamped for B")
+        assertTrue(h.store.quarantineAttempts.isEmpty() && h.store.quarantined.isEmpty(), "progress never quarantined")
+        assertTrue(h.watched.quarantineAttempts.isEmpty() && h.watched.quarantined.isEmpty(), "watched never quarantined")
+        assertEquals(1, h.reloads.size, "neither install asked for anything more")
     }
 
     // ================================================================================ the account hook
