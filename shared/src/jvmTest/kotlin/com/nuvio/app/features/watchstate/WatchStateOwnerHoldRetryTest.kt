@@ -321,6 +321,8 @@ class WatchStateOwnerHoldRetryTest {
         assertEquals(1, h.reloads.size, "[Codex r8 P2 h] one retry request")
 
         h.loadInApply(1) // the retry, same row srv-b, the copy still fails
+        // BUG-304: the retry's select ran that load and returns Done (O2); the recording seam reports its end as the default does.
+        WatchStateOwner.reportReloadEnded(h.reloadTickets.single(), refused = false)
         assertLeftLive("h exhausted", retries = 1)
         assertEquals(1, h.reloads.size, "[Codex r8 P2 h] exhausted: no new request")
 

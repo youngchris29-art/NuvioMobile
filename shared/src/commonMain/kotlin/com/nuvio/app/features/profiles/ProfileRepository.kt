@@ -219,19 +219,22 @@ object ProfileRepository {
      * session change re-stamps the list too. Stamps only a list that belongs to the token's account
      * (the owner it was loaded for); an atomic update, never carrying a stale list.
      */
-    internal fun stampListForToken(token: AccountToken) {
+    /** BUG-304: true only when the stored token went from one token to a different one. */
+    internal fun stampListForToken(token: AccountToken): Boolean {
         val owner = when (val account = token.account) {
             is AccountKey.Account -> account.userId
             is AccountKey.Guest -> account.guestId
             AccountKey.None -> null
         }
-        if (owner == null || loadedCacheForUserId != owner) return
-        _state.update { s -> if (s.listToken == token) s else s.copy(listToken = token) }
+        if (owner == null || loadedCacheForUserId != owner) return false
+        var changed = false
+        _state.update { s -> changed = s.listToken != null && s.listToken != token; if (s.listToken == token) s else s.copy(listToken = token) }
+        return changed
     }
 
     /** The settle callback: applied only while [token] is still current (a later settle wins). */
     internal fun stampListIfCurrent(token: AccountToken) {
-        IdentityGate.commitAccount(token, "stampList") { stampListForToken(token).also { WatchStateOwner.onListStampedLocked() } }
+        IdentityGate.commitAccount(token, "stampList") { WatchStateOwner.onListStampedLocked(changed = stampListForToken(token)) }
     }
 
     /** Fork (W2, 5.2): the active profile was removed remotely; the slot number stays. */

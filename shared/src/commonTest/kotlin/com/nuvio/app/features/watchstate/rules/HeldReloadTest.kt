@@ -625,8 +625,9 @@ class HeldReloadTest {
         assertEquals(5_000L, b2.delayMs, "second backoff 5000")
         // k': a list change requests the other row before the second backoff fires
         assertEquals(HeldAction.Request(k2), sim.step(HeldEvent.Changed(KeyRead.Key(k2))), "k2 requested")
+        val k2Ticket = sim.lastTicket // the stale Rearm step below takes a ticket of its own
         assertEquals(HeldAction.None, sim.step(HeldEvent.Rearm(b2.key, b2.gen, KeyRead.Key(k), true)), "the stale second backoff does nothing")
-        val b3 = sim.step(HeldEvent.Ended(sim.lastTicket, true, true)) as HeldAction.Backoff
+        val b3 = sim.step(HeldEvent.Ended(k2Ticket, true, true)) as HeldAction.Backoff
         assertEquals(10_000L, b3.delayMs, "third backoff 10000")
         assertEquals(HeldAction.Request(k2), sim.step(HeldEvent.Rearm(b3.key, b3.gen, KeyRead.Key(k2), true)), "fired: k2 again")
         assertEquals(HeldAction.None, sim.step(HeldEvent.Ended(sim.lastTicket, true, true)), "T4: the fourth refusal gives nothing")
@@ -897,7 +898,7 @@ class HeldReloadTest {
             val isT12 = e is HeldEvent.SelfHeal && action is HeldAction.Request
             when {
                 e is HeldEvent.Cleared -> assertEquals(null, next.selfHealAsked, "T1 clears it: [$name] $e")
-                isT12 -> assertEquals((e as HeldEvent.SelfHeal).landed, next.selfHealAsked, "T12 sets it: [$name] $e")
+                e is HeldEvent.SelfHeal && isT12 -> assertEquals(e.landed, next.selfHealAsked, "T12 sets it: [$name] $e")
                 else -> assertEquals(s.selfHealAsked, next.selfHealAsked, "untouched: [$name] $e")
             }
         }

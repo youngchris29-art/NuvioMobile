@@ -334,20 +334,20 @@ class ListStampedReloadTest {
     }
 
     /**
-     * A landed gap, pinned as landed: the dedup key (slot, incarnation) has no PIN state, so a PIN-only change of the
-     * requested row asks nothing new and the rejected request leaves the slot held. The parked held-reload wave
-     * (branch claude/ownership-o1b2-heldreload, BUG-304) closes it.
+     * BUG-304 D1 (it was a landed gap, pinned as landed until this wave): the held request's key carries the PIN state,
+     * so a PIN-only change of the requested row asks for the new row at once. The old row's request is rejected
+     * (RowChanged) and the new one is admitted and loads B.
      */
     @Test
-    fun aPinOnlyChangeOnAStampedOtherHoldStaysHeldWithNoSecondRequest() {
+    fun aPinOnlyChangeOnAStampedOtherHoldRequestsTheNewRowWhichLoads() {
         loadUnstamped()
         publish(bRows(b("srv-b")))
         publish(bRows(b("srv-b", pin = true)))
-        assertEquals(listOf(false), h.reloads.map { it.row?.pinEnabled }, "no request for the PIN-only change")
-        val result = runRequestsUnder(accountB).single()
-        assertEquals(SelectRejection.RowChanged, assertIs<TransitionResult.Preempted>(result).rejection, "the old row's request is rejected")
-        assertIs<LoadState.Held>(h.loaded(), "held (landed gap)")
-        assertEquals(1, h.reloads.size, "no second request (landed gap)")
+        assertEquals(listOf(false, true), h.reloads.map { it.row?.pinEnabled }, "the PIN-only change requests the new row at once")
+        val (old, new) = runRequestsUnder(accountB)
+        assertEquals(SelectRejection.RowChanged, assertIs<TransitionResult.Preempted>(old).rejection, "the old row's request is rejected")
+        assertIs<TransitionResult.Done>(new, "the new row's request is admitted")
+        assertEquals(ProfileRef(accountB, 1, Incarnation.Server("srv-b")), assertIs<LoadState.Loaded>(h.loaded()).ref, "and it loaded B")
     }
 
     /**

@@ -14,6 +14,7 @@ import com.nuvio.app.core.identity.IdentityToken
 import com.nuvio.app.core.identity.RejectReason
 import com.nuvio.app.core.identity.SelectOrigin
 import com.nuvio.app.core.identity.SelectRequest
+import com.nuvio.app.core.identity.TransitionResult
 import com.nuvio.app.features.profiles.DisplayedProfile
 import com.nuvio.app.features.trakt.TraktTokenUnavailableCause
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -28,7 +29,12 @@ import com.nuvio.app.features.watchstate.rules.AdmissionView
 import com.nuvio.app.features.watchstate.rules.DrainTrigger
 import com.nuvio.app.features.watchstate.rules.ApplyContext
 import com.nuvio.app.features.watchstate.rules.FileFound
+import com.nuvio.app.features.watchstate.rules.HeldAction
+import com.nuvio.app.features.watchstate.rules.HeldEvent
+import com.nuvio.app.features.watchstate.rules.HeldReload
 import com.nuvio.app.features.watchstate.rules.HeldRequest
+import com.nuvio.app.features.watchstate.rules.KeyRead
+import com.nuvio.app.features.watchstate.rules.ReloadKey
 import com.nuvio.app.features.watchstate.rules.HoldExit
 import com.nuvio.app.features.watchstate.rules.HoldExitAction
 import com.nuvio.app.features.watchstate.rules.InstallView
@@ -128,11 +134,10 @@ object WatchStateOwner {
 
     /** 4.22: each launched job's handle by token, created at its `Launch` and settled only by its own `JobEnded`. */
     private val handles = mutableMapOf<Long, CompletableDeferred<PullJobEnd?>>()
-    private var reloadRequestedFor: Pair<Int, Incarnation?>? = null
-
-    /** BUG-304: the held episode's reload requests (rules/HeldReload) and its one pending refusal backoff. */
+    /** BUG-304: the held episode's reload requests (rules/HeldReload), its one pending refusal backoff, the tickets (never reset). */
     private var heldRequest = HeldRequest()
     private var backoffJob: Job? = null
+    private var reloadTicket = 0L
 
     private val _view = MutableStateFlow(WatchView.empty(seq = 0, baseMode = true))
 
@@ -154,7 +159,8 @@ object WatchStateOwner {
     // ---- Wiring (set by the tvOS installer; tests replace them).
     internal var stores: OwnedStores? = null
     internal var profileState: () -> ProfileState = { ProfileRepository.state.value }
-    internal var launchReload: (SelectRequest, Long) -> Unit = { request, _ -> scope.launch { IdentityBarrier.selectProfile(request) } }
+    internal var reloadScope: CoroutineScope = scope
+    internal var launchReload: (SelectRequest, Long) -> Unit = ::launchReloadDefault
 
     /** BUG-304: launches a refusal backoff of [Long] ms; tests capture it and fire it themselves. */
     internal var scheduleBackoff: (Long, suspend () -> Unit) -> Job = { delayMs, body -> scope.launch { delay(delayMs); body() } }
@@ -164,8 +170,22 @@ object WatchStateOwner {
     internal val heldRequestForTest: HeldRequest get() = heldRequest
     internal val backoffJobForTest: Job? get() = backoffJob
 
-    /** BUG-304: how the select of reload [ticket] ended (step 1 stub: nothing reads it yet). */
-    internal fun reportReloadEnded(ticket: Long, refused: Boolean) = Unit
+    /** BUG-304: the select of reload [ticket]. ATOMIC: its `finally` reports the end even if cancelled before dispatch; a throw or a cancel is refused. */
+    @OptIn(DelicateCoroutinesApi::class)
+    private fun launchReloadDefault(request: SelectRequest, ticket: Long) {
+        reloadScope.launch(start = CoroutineStart.ATOMIC) {
+            var refused = true
+            try {
+                refused = IdentityBarrier.selectProfile(request)
+                    .let { it is TransitionResult.Preempted || it is TransitionResult.Failed || it is TransitionResult.Requested }
+            } finally { reportReloadEnded(ticket, refused) }
+        }
+    }
+
+    /** BUG-304: how the select of reload [ticket] ended: the end alone decides a refusal's re-request (section 2). */
+    internal fun reportReloadEnded(ticket: Long, refused: Boolean) = IdentityLocks.withCommit {
+        IdentityLocks.inOwnerSection { stepLocked(HeldEvent.Ended(ticket, refused, held = load is LoadState.Held), "request ended") }
+    }
 
     /** Run by the apply-start hook under the commit lock (TPR's request-id bump, 2.6.2); nonblocking. */
     internal var applyStartTargets: List<() -> Unit> = emptyList()
@@ -335,7 +355,10 @@ object WatchStateOwner {
         when (outcome.change) {
             AdmissionChange.None -> Unit
             AdmissionChange.MarkReplaced -> markReplacedLocked("admission $site")
-            AdmissionChange.RequestReload -> requestReloadLocked(token.scope.slot, "settled elsewhere ($site)", defect = true)
+            AdmissionChange.RequestReload -> token.scope.slot.let { s ->
+                val landed = s to profileState().displayedRow(s)?.toIdentity()?.incarnation
+                stepLocked(HeldEvent.SelfHeal(keyReadLocked(s), landed), "settled elsewhere ($site)", defect = true)
+            }
         }
         return when (val verdict = outcome.verdict) {
             AdmissionVerdict.Admit -> {
@@ -618,12 +641,8 @@ object WatchStateOwner {
         setNotLoadedLocked(stores, LoadState.Held(ref.account, ref.slot, seq, cause, used))
         when (HoldExit.decide(cause, used)) {
             HoldExitAction.Stay -> Unit
-            HoldExitAction.Retry -> {
-                reloadRequestedFor = null
-                requestReloadLocked(ref.slot, "the quarantine left the live file: one retry")
-            }
+            HoldExitAction.Retry -> stepLocked(HeldEvent.Retry(keyReadLocked(ref.slot)), "the quarantine left the live file: one retry")
             HoldExitAction.Exhausted -> {
-                reloadRequestedFor = null
                 log.e { "[WatchState] slot ${ref.slot} stays held: the quarantine retry is spent; saves are refused until a select, list event or launch" }
             }
         }
@@ -702,7 +721,7 @@ object WatchStateOwner {
                 val (progress, watched) = try {
                     stagedProgress.installLocked(txn) to stagedWatched.installLocked(txn)
                 } finally { installing = false }
-                reloadRequestedFor = null
+                stepLocked(HeldEvent.Cleared, "installed")
                 for (store in stores.all) {
                     store.persistControl.reopen(ref.account)
                     store.persistControl.open(slot, reservation.seq, ref)
@@ -718,7 +737,7 @@ object WatchStateOwner {
             ReservationOutcome.Retry -> {
                 log.i { "[WatchState] load retry: the row at slot $slot changed" }
                 setNotLoadedLocked(stores, LoadState.Held(ref.account, slot, reservation.seq))
-                requestReloadLocked(slot, "row changed during the load")
+                stepLocked(HeldEvent.Ask(keyReadLocked(slot)), "row changed during the load")
             }
         }
     }
@@ -750,7 +769,7 @@ object WatchStateOwner {
                 }
                 setNotLoadedLocked(stores, LoadState.Unloaded(load.seq + 1))
                 pullsLocked(OwnedStoreId.Watched, PullsEvent.Clear)
-                reloadRequestedFor = null
+                stepLocked(HeldEvent.Cleared, "cleared")
                 accounts
             }
         }
@@ -810,10 +829,7 @@ object WatchStateOwner {
                 log.i { "[WatchState] loaded slot ${loaded.ref.slot} removed from the list: held" }
                 load = LoadState.Held(loaded.ref.account, loaded.ref.slot, loaded.seq)
             }
-            ListChange.None -> if (current is LoadState.Held) {
-                val row = rows.firstOrNull { it.slot == current.slot }
-                if (row?.incarnation != null) requestReloadLocked(current.slot, "held slot gained an id")
-            }
+            ListChange.None -> if (current is LoadState.Held) stepLocked(HeldEvent.Changed(keyReadLocked(current.slot)), "list published")
         }
     }
 
@@ -821,9 +837,14 @@ object WatchStateOwner {
      * O1b2 D11, in a commit section that stamps the list: a load installed under an unstamped list is held once the
      * list is stamped for another account (StampedOther), with a reload after the unlock when [reload]; the account
      * hook passes false, its window's fan-out being the load. A same-account stamp sets the flag only. True when held.
+     * BUG-304: a held load asks again on a stamp that changed the list's token ([changed]), never on a first or unchanged one.
      */
-    internal fun onListStampedLocked(reload: Boolean = true): Boolean {
+    internal fun onListStampedLocked(reload: Boolean = true, changed: Boolean = true): Boolean {
         if (!IdentityGate.barrierMode || stores == null) return false
+        (load as? LoadState.Held)?.let { held ->
+            if (reload && changed) stepLocked(HeldEvent.Changed(keyReadLocked(held.slot)), "list stamped")
+            return false
+        }
         val current = load as? LoadState.Loaded ?: return false
         val listAccount = profileState().listToken?.account ?: return false
         if (listAccount == current.ref.account) {
@@ -831,9 +852,7 @@ object WatchStateOwner {
             return false
         }
         if (ListChangeDecision.decide(current, emptyList(), listAccount) != ListChange.StampedOther) return false
-        // The reload below always finds reloadRequestedFor null, so it is never deduped: every install clears the key,
-        // an unstamped list requests nothing (selectRequest needs a token), and a same-account stamp sets listStamped
-        // before StampedOther could fire. A change to either fact needs the account in the key (ListStampedReloadTest).
+        // The reload below is never deduped: every install clears the held request (Cleared), so nothing is in flight.
         markReplacedLocked("list stamped for another account", reload)
         return true
     }
@@ -842,24 +861,48 @@ object WatchStateOwner {
         val loaded = load as? LoadState.Loaded ?: return
         log.i { "[WatchState] profile replaced ($why): ${loaded.ref} held" }
         load = LoadState.Held(loaded.ref.account, loaded.ref.slot, loaded.seq)
-        if (reload) requestReloadLocked(loaded.ref.slot, why)
+        if (reload) stepLocked(HeldEvent.Ask(keyReadLocked(loaded.ref.slot)), why)
     }
 
-    /** Y: a select of [slot]'s current row, origin IncarnationChanged, launched after the outermost unlock; once per row. */
-    /** [defect]: the NotLoaded self-heal, a defect signal after a clean publication (note 1b): logged at warning. */
-    private fun requestReloadLocked(slot: Int, why: String, defect: Boolean = false) {
+    /** BUG-304 (section 4): [slot]'s row as a reload reads it, account-sensitive: a signed-in row with a blank id has no ref. */
+    private fun keyReadLocked(slot: Int): KeyRead {
         val state = profileState()
-        val displayed = state.displayedRow(slot)
-        val key = slot to displayed?.toIdentity()?.incarnation
-        if (reloadRequestedFor == key) return
-        val request = displayed?.selectRequest(SelectOrigin.IncarnationChanged)
-        if (request == null) {
-            log.i { "[WatchState] reload of slot $slot not requested ($why): no stamped row" }
-            return
+        val row = state.profiles.firstOrNull { it.profileIndex == slot } ?: return KeyRead.Absent
+        val token = state.listToken ?: return KeyRead.Unstamped
+        if (ProfileRef.of(token.account, row) == null) return KeyRead.Absent
+        return KeyRead.Key(ReloadKey(token, slot, row.id, row.pinEnabled))
+    }
+
+    /**
+     * BUG-304: one HeldReload decision, under the commit lock. A new gen cancels the pending backoff (the gen check in
+     * T6 is what decides; the cancel only keeps stale jobs asleep). A request is launched after the outermost unlock.
+     * [defect]: the A2 self-heal, a defect signal after a clean publication: logged at warning.
+     */
+    private fun stepLocked(event: HeldEvent, why: String, defect: Boolean = false) {
+        val prev = heldRequest
+        val (next, action) = HeldReload.next(prev, event, reloadTicket + 1)
+        heldRequest = next
+        if (next.gen != prev.gen) backoffJob?.also { if (cancelBackoffOnBump) it.cancel() }.also { backoffJob = null }
+        when (action) {
+            HeldAction.None -> if (event is HeldEvent.Ended && event.ticket == prev.ticket && event.refused && event.held && prev.retriesLeft == 0) {
+                log.w { "[WatchState] reload of slot ${prev.asked?.slot} refused; retries spent, waiting for a list change, a select or a launch" }
+            }
+            is HeldAction.Request -> {
+                val ticket = ++reloadTicket
+                val request = profileState().displayedRow(action.key.slot)?.selectRequest(SelectOrigin.IncarnationChanged) ?: return
+                if (defect) log.w { "[WatchState] reload requested slot=${action.key.slot} ($why)" } else log.i { "[WatchState] reload requested slot=${action.key.slot} ($why)" }
+                IdentityLocks.afterCommitUnlock {
+                    try { launchReload(request, ticket) } catch (e: Throwable) { if (e is CancellationException) throw e; reportReloadEnded(ticket, refused = true) }
+                }
+            }
+            is HeldAction.Backoff -> backoffJob = scheduleBackoff(action.delayMs) {
+                IdentityLocks.withCommit {
+                    IdentityLocks.inOwnerSection {
+                        stepLocked(HeldEvent.Rearm(action.key, action.gen, keyReadLocked(action.key.slot), load is LoadState.Held), "refused: backoff")
+                    }
+                }
+            }
         }
-        reloadRequestedFor = key
-        if (defect) log.w { "[WatchState] reload requested slot=$slot ($why)" } else log.i { "[WatchState] reload requested slot=$slot ($why)" }
-        IdentityLocks.afterCommitUnlock { launchReload(request, 0L) }
     }
 
     // =========================================================================== apply-start hook
@@ -989,7 +1032,7 @@ object WatchStateOwner {
             handles.clear()
             load = LoadState.Unloaded((load.seq / SEQ_STRIDE_FOR_TEST + 1) * SEQ_STRIDE_FOR_TEST)
             pulls = OwedPullsState(counter = pulls.counter)
-            reloadRequestedFor = null
+            stepLocked(HeldEvent.Cleared, "reset")
             _view.value = WatchView.empty(0, baseMode = true)
             _installedSeq.value = 0
             owed = emptySet()
@@ -1004,7 +1047,8 @@ object WatchStateOwner {
         stores = null
         owedPullRunners = emptyMap()
         profileState = { ProfileRepository.state.value }
-        launchReload = { request, _ -> scope.launch { IdentityBarrier.selectProfile(request) } }
+        reloadScope = scope
+        launchReload = ::launchReloadDefault
         scheduleBackoff = { delayMs, body -> scope.launch { delay(delayMs); body() } }
         cancelBackoffOnBump = true
         applyStartTargets = emptyList()

@@ -8,7 +8,7 @@ internal sealed interface ReloadKeyRead {
 }
 
 /**
- * `WatchStateOwner.reloadRequestedFor`, which has no production seam. The JVM reads it reflectively; Kotlin/Native
+ * `WatchStateOwner.heldRequest.asked` (BUG-304; it was `reloadRequestedFor`), which has no production seam. The JVM reads it reflectively; Kotlin/Native
  * has no reflection over private fields, so the Apple targets answer [ReloadKeyRead.Unreadable] and a test skips
  * that one assertion there (Codex round 5 finding 3: the scenarios themselves run on both).
  */

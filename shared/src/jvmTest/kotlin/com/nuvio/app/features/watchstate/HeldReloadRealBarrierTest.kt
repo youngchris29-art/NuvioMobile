@@ -494,19 +494,18 @@ class HeldReloadRealBarrierTest {
     }
 
     /**
-     * R11c as specified needs the owner's scope cancelled before the launched body runs (ATOMIC, then the finally's
-     * report). The scope is private (WSO:118) and only `resetForTest` cancels its children, which also resets the owner,
-     * so no test can do that today. Seam needed: the scope (or dispatcher) the default `launchReload` launches into,
-     * replaceable by a test (e.g. `internal var reloadScopeForTest`), so it can pass a cancelled scope or one on a paused
-     * StandardTestDispatcher and cancel it before dispatch. Until then this row checks the default launch's report of a
-     * refused (Failed) end: the select gives up at the deadline while a window stays open.
+     * R11c: the owner's reload scope is cancelled before the launched body runs. The default launch is ATOMIC, so the
+     * body starts anyway, its select is cancelled at its first suspension, and the `finally` reports a refused end: a
+     * backoff. The re-request then runs in a live scope and installs.
      */
     @Test
-    fun r11c_theDefaultLaunchReportsADeadlineRefusalAndBacksOff() {
+    fun r11c_aReloadScopeCancelledBeforeTheBodyRunsIsReportedRefusedAndBacksOff() {
         startWithProductionLaunch()
-        rig.holdWindow()
+        WatchStateOwner.reloadScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Job().apply { cancel() })
         rig.publish(rowB)
-        awaitBackoffAndInstall("R11c", beforeFire = { rig.releaseWindow() })
+        awaitBackoffAndInstall("R11c", beforeFire = {
+            WatchStateOwner.reloadScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        })
     }
 
     // ===================================================================== overlapping timers (R12)

@@ -68,6 +68,43 @@ internal object HeldReload {
     const val MAX_REFUSAL_RETRIES = 3
     val BACKOFF_MS = listOf(2_000L, 5_000L, 10_000L)
 
-    /** BUG-304 step 1 stub: decides nothing until step 2. */
-    fun next(state: HeldRequest, event: HeldEvent, ticket: Long): Pair<HeldRequest, HeldAction> = state to HeldAction.None
+    /** First match, top to bottom: section 3's T1 to T14 (T3b included). Every row that changes the state bumps [HeldRequest.gen]. */
+    fun next(state: HeldRequest, event: HeldEvent, ticket: Long): Pair<HeldRequest, HeldAction> {
+        val bumped = state.gen + 1
+        fun request(k: ReloadKey, s: HeldRequest = state) = s.copy(asked = k, ticket = ticket, gen = bumped) to HeldAction.Request(k)
+        val unchanged = state to HeldAction.None
+        return when (event) {
+            HeldEvent.Cleared -> HeldRequest(gen = bumped) to HeldAction.None // T1
+            is HeldEvent.Ended -> when {
+                event.ticket != state.ticket -> unchanged // T2
+                !event.refused || !event.held -> state.copy(ticket = null, gen = bumped) to HeldAction.None // T3, T3b
+                state.retriesLeft == 0 -> state.copy(ticket = null, gen = bumped) to HeldAction.None // T4
+                else -> state.copy(ticket = null, retriesLeft = state.retriesLeft - 1, gen = bumped).let { // T5
+                    it to HeldAction.Backoff(checkNotNull(state.asked), bumped, BACKOFF_MS[MAX_REFUSAL_RETRIES - state.retriesLeft])
+                }
+            }
+            is HeldEvent.Rearm -> when {
+                event.gen != state.gen || !event.held || state.ticket != null || state.asked != event.key ||
+                    event.read != KeyRead.Key(event.key) -> unchanged // T6
+                else -> request(event.key) // T7
+            }
+            is HeldEvent.SelfHeal -> when (val read = event.read) {
+                KeyRead.Absent, KeyRead.Unstamped -> unchanged // T9
+                is KeyRead.Key -> if (state.selfHealAsked == event.landed) unchanged else request(read.key, state.copy(selfHealAsked = event.landed)) // T11, T12
+            }
+            is HeldEvent.Changed, is HeldEvent.Ask, is HeldEvent.Retry -> {
+                val read = when (event) { is HeldEvent.Changed -> event.read; is HeldEvent.Ask -> event.read; else -> (event as HeldEvent.Retry).read }
+                when (read) {
+                    // T8: always a decision (gen bumps, a pending backoff is cancelled); the row's return requests.
+                    KeyRead.Absent -> state.copy(ticket = null, gen = bumped) to HeldAction.None
+                    KeyRead.Unstamped -> unchanged // T9
+                    is KeyRead.Key -> when {
+                        event is HeldEvent.Retry -> request(read.key) // T10
+                        state.ticket != null && state.asked == read.key -> unchanged // T13
+                        else -> request(read.key) // T14
+                    }
+                }
+            }
+        }
+    }
 }

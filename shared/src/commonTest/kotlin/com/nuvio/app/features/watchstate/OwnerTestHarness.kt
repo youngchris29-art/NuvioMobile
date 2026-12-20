@@ -257,6 +257,10 @@ internal class OwnerHarness(
     /** The select requests the owner asked for (launchReload), in order. */
     val reloads: List<SelectRequest> get() = synchronized(reloadLock) { reloadList.toList() }
 
+    /** BUG-304: each request's ticket, beside [reloads]; a test that plays a request's select reports its end with it. */
+    private val reloadTicketList = mutableListOf<Long>()
+    val reloadTickets: List<Long> get() = synchronized(reloadLock) { reloadTicketList.toList() }
+
     fun row(slot: Int, id: String = "srv-h-$slot", name: String = "P$slot") = NuvioProfile(id = id, profileIndex = slot, name = name)
 
     fun setRows(rows: List<NuvioProfile>, active: Int = activeSlot, token: AccountToken? = AccountToken(account, 1)) {
@@ -297,7 +301,7 @@ internal class OwnerHarness(
         seqBase = WatchStateOwner.loadStateForTest().seq
         setRows(rows, slot)
         WatchStateOwner.profileState = { profiles }
-        WatchStateOwner.launchReload = { request, _ -> synchronized(reloadLock) { reloadList += request } }
+        WatchStateOwner.launchReload = { request, ticket -> synchronized(reloadLock) { reloadList += request; reloadTicketList += ticket } }
         WatchStateOwner.install(OwnedStores(store, watched), owedPull = owedPull)
         IdentityGate.barrierMode = true
         IdentityLocks.strictLockOrder = true
