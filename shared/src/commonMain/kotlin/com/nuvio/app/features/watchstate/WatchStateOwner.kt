@@ -28,6 +28,7 @@ import com.nuvio.app.features.watchstate.rules.AdmissionView
 import com.nuvio.app.features.watchstate.rules.DrainTrigger
 import com.nuvio.app.features.watchstate.rules.ApplyContext
 import com.nuvio.app.features.watchstate.rules.FileFound
+import com.nuvio.app.features.watchstate.rules.HeldRequest
 import com.nuvio.app.features.watchstate.rules.HoldExit
 import com.nuvio.app.features.watchstate.rules.HoldExitAction
 import com.nuvio.app.features.watchstate.rules.InstallView
@@ -59,6 +60,7 @@ import com.nuvio.app.features.watchstate.rules.ReservationOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -128,6 +130,10 @@ object WatchStateOwner {
     private val handles = mutableMapOf<Long, CompletableDeferred<PullJobEnd?>>()
     private var reloadRequestedFor: Pair<Int, Incarnation?>? = null
 
+    /** BUG-304: the held episode's reload requests (rules/HeldReload) and its one pending refusal backoff. */
+    private var heldRequest = HeldRequest()
+    private var backoffJob: Job? = null
+
     private val _view = MutableStateFlow(WatchView.empty(seq = 0, baseMode = true))
 
     /**
@@ -148,7 +154,18 @@ object WatchStateOwner {
     // ---- Wiring (set by the tvOS installer; tests replace them).
     internal var stores: OwnedStores? = null
     internal var profileState: () -> ProfileState = { ProfileRepository.state.value }
-    internal var launchReload: (SelectRequest) -> Unit = { request -> scope.launch { IdentityBarrier.selectProfile(request) } }
+    internal var launchReload: (SelectRequest, Long) -> Unit = { request, _ -> scope.launch { IdentityBarrier.selectProfile(request) } }
+
+    /** BUG-304: launches a refusal backoff of [Long] ms; tests capture it and fire it themselves. */
+    internal var scheduleBackoff: (Long, suspend () -> Unit) -> Job = { delayMs, body -> scope.launch { delay(delayMs); body() } }
+
+    /** BUG-304 test seam (R12, R13): false leaves a superseded backoff job pending, so only the gen check decides. */
+    internal var cancelBackoffOnBump = true
+    internal val heldRequestForTest: HeldRequest get() = heldRequest
+    internal val backoffJobForTest: Job? get() = backoffJob
+
+    /** BUG-304: how the select of reload [ticket] ended (step 1 stub: nothing reads it yet). */
+    internal fun reportReloadEnded(ticket: Long, refused: Boolean) = Unit
 
     /** Run by the apply-start hook under the commit lock (TPR's request-id bump, 2.6.2); nonblocking. */
     internal var applyStartTargets: List<() -> Unit> = emptyList()
@@ -842,7 +859,7 @@ object WatchStateOwner {
         }
         reloadRequestedFor = key
         if (defect) log.w { "[WatchState] reload requested slot=$slot ($why)" } else log.i { "[WatchState] reload requested slot=$slot ($why)" }
-        IdentityLocks.afterCommitUnlock { launchReload(request) }
+        IdentityLocks.afterCommitUnlock { launchReload(request, 0L) }
     }
 
     // =========================================================================== apply-start hook
@@ -987,7 +1004,9 @@ object WatchStateOwner {
         stores = null
         owedPullRunners = emptyMap()
         profileState = { ProfileRepository.state.value }
-        launchReload = { request -> scope.launch { IdentityBarrier.selectProfile(request) } }
+        launchReload = { request, _ -> scope.launch { IdentityBarrier.selectProfile(request) } }
+        scheduleBackoff = { delayMs, body -> scope.launch { delay(delayMs); body() } }
+        cancelBackoffOnBump = true
         applyStartTargets = emptyList()
         beforeInstallForTest = {}
         betweenReadThroughAndReadSlotForTest = null

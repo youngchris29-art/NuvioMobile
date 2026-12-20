@@ -217,7 +217,7 @@ class AuthDriverOrderOwnerTest {
         watcher.attach()
         profiles = ProfileState()
         WatchStateOwner.profileState = { profiles }
-        WatchStateOwner.launchReload = { reloadPending = true }
+        WatchStateOwner.launchReload = { _, _ -> reloadPending = true }
         WatchStateOwner.install(OwnerFixture.realStores) {}
         WatchStateOwner.applyStartTargets = progressApplyStartTargets
         IdentityGate.barrierMode = true

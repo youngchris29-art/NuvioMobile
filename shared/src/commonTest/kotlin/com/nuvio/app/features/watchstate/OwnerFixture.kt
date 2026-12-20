@@ -92,7 +92,7 @@ internal object OwnerFixture {
             listToken = AccountToken(account, 1),
         )
         WatchStateOwner.profileState = { profiles }
-        WatchStateOwner.launchReload = {}
+        WatchStateOwner.launchReload = { _, _ -> }
         val ref = checkNotNull(ProfileRef.of(account, active)) { "fixture row without a server id" }
         if (progressFile != null) WatchProgressStorage.saveKey(watchProgressPayloadKey(slot), progressFile) else writeFile(slot, entries, stamp)
 

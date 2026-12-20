@@ -89,7 +89,7 @@ internal class ProviderOwnerRig {
         WatchedRepository.ownedWatchedQueue.resetForTest()
         OwnerFixture.profiles = stateFor(1)
         WatchStateOwner.profileState = { OwnerFixture.profiles }
-        WatchStateOwner.launchReload = {}
+        WatchStateOwner.launchReload = { _, _ -> }
         for (slot in 1..2) {
             val ref = ProfileRef.of(OwnerFixture.account, rows.first { it.profileIndex == slot })!!
             OwnerFixture.writeFile(slot, emptyList(), ref.toStoredStamp())

@@ -141,7 +141,7 @@ class WatchStateOwnerHoldRetryTest {
             val results = mutableListOf<TransitionResult>()
             var requests = 0
             startWithStaleFile()
-            WatchStateOwner.launchReload = { request -> requests++; lane.launch { results += IdentityBarrier.selectProfile(request) } }
+            WatchStateOwner.launchReload = { request, _ -> requests++; lane.launch { results += IdentityBarrier.selectProfile(request) } }
             store.quarantineFails = true
             h.loadInApply(1)
             assertLeftLive("b3 hold", retries = 0)
@@ -207,7 +207,7 @@ class WatchStateOwnerHoldRetryTest {
         class Seen(val request: SelectRequest, val commitDepth: Int, val applyDepth: Int, val state: LoadState)
         val lock = SynchronizedObject()
         val seen = mutableListOf<Seen>()
-        WatchStateOwner.launchReload = { request ->
+        WatchStateOwner.launchReload = { request, _ ->
             val s = Seen(request, IdentityLocks.commitDepth, IdentityLocks.applyDepth, h.loaded())
             synchronized(lock) { seen += s }
         }

@@ -297,7 +297,7 @@ internal class OwnerHarness(
         seqBase = WatchStateOwner.loadStateForTest().seq
         setRows(rows, slot)
         WatchStateOwner.profileState = { profiles }
-        WatchStateOwner.launchReload = { request -> synchronized(reloadLock) { reloadList += request } }
+        WatchStateOwner.launchReload = { request, _ -> synchronized(reloadLock) { reloadList += request } }
         WatchStateOwner.install(OwnedStores(store, watched), owedPull = owedPull)
         IdentityGate.barrierMode = true
         IdentityLocks.strictLockOrder = true

@@ -233,7 +233,7 @@ class BootPublishLoadOrderTest {
         // Production reloads a section-refused slot through IdentityBarrier.selectProfile on a scope
         // (WatchStateOwner.kt:104, requestReloadLocked :540). The test records the request and runs the
         // same apply (restoreSelect) once the refused call has returned, so the reload is deterministic.
-        WatchStateOwner.launchReload = { reloadPending = true }
+        WatchStateOwner.launchReload = { _, _ -> reloadPending = true }
         WatchStateOwner.install(OwnerFixture.realStores) {}
         WatchStateOwner.applyStartTargets = progressApplyStartTargets
         IdentityGate.barrierMode = true
@@ -562,7 +562,7 @@ class BootPublishLoadOrderTest {
         watcher.attach()
         profiles = profileStateFor(signedIn)
         WatchStateOwner.profileState = { profiles }
-        WatchStateOwner.launchReload = { reloadPending = true }
+        WatchStateOwner.launchReload = { _, _ -> reloadPending = true }
         WatchStateOwner.install(OwnerFixture.realStores) {}
         WatchStateOwner.applyStartTargets = progressApplyStartTargets
         IdentityGate.barrierMode = true
@@ -800,7 +800,7 @@ class BootPublishLoadOrderTest {
         seedStampedFor(guest, "tt-g1", "tt-g2")
         prepareLaunch(signedIn)
         val requests = mutableListOf<Any>()
-        WatchStateOwner.launchReload = { request -> synchronized(traceLock) { requests += request } }
+        WatchStateOwner.launchReload = { request, _ -> synchronized(traceLock) { requests += request } }
         var landed = false
         WatchProgressQuarantine.faultForTest = { step ->
             if (step == "beforeRemove" && !landed) {
