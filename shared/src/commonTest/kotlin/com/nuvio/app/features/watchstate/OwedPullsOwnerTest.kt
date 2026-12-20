@@ -21,7 +21,6 @@ import com.nuvio.app.features.tracking.TrackingProgressProvider
 import com.nuvio.app.features.tracking.TrackingProgressSnapshot
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tracking.WatchProgressSource
-import com.nuvio.app.features.trakt.TraktAuthRepository
 import com.nuvio.app.features.trakt.TraktProgressRepository
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
@@ -123,6 +122,9 @@ class OwedPullsOwnerTest {
     /**
      * Round 6 hardening: no test here may reach Trakt. Both of Trakt's transport seams fail loudly for the whole class
      * (each attempt is recorded by path, no query, and tearDown fails the test on any); tearDown puts the real ones back.
+     * Every test also starts with the stored and in-memory Trakt sign-in blanked and Trakt's repository handed no
+     * headers, so a sign-in a killed run left behind (on the tvOS simulator that storage outlives the process) cannot
+     * drive a token refresh through Trakt's own client, which neither seam covers. No test here needs real headers.
      */
     private val traktAttempts = mutableListOf<String>()
 
@@ -133,6 +135,8 @@ class OwedPullsOwnerTest {
             synchronized(lock) { traktAttempts += path }
             throw AssertionError("OwedPullsOwnerTest: a Trakt request was attempted (/$path)")
         }
+        PersistedSignInKeys.blank("OwedPullsOwnerTest")
+        TraktProgressRepository.headersProvider = { null }
         TraktProgressRepository.getHook = { url, _ -> refused(url) }
         TraktProgressRepository.rawHook = { _, url, _, _ -> refused(url) }
     }
@@ -155,10 +159,15 @@ class OwedPullsOwnerTest {
                 traktRestore?.invoke()
             } finally {
                 traktRestore = null
-                TraktProgressRepository.resetSeamsForTest()
-                OwnerFixture.exit(slot = 1)
-                originalAdapter?.let { WatchProgressRepository.syncAdapter = it }
-                originalMetaFetcher?.let { WatchProgressRepository.metaFetcher = it }
+                try {
+                    OwnerFixture.exit(slot = 1)
+                } finally {
+                    // After the exit: a job still running until then keeps the refusing seams and no headers.
+                    TraktProgressRepository.resetSeamsForTest()
+                    PersistedSignInKeys.blank("OwedPullsOwnerTest")
+                    originalAdapter?.let { WatchProgressRepository.syncAdapter = it }
+                    originalMetaFetcher?.let { WatchProgressRepository.metaFetcher = it }
+                }
             }
         }
         assertEquals(emptyList(), synchronized(lock) { traktAttempts.toList() }, "Trakt requests attempted")
@@ -1129,8 +1138,6 @@ class OwedPullsOwnerTest {
             progress = null
             signedIn.value = false
         }
-
-        fun retired(): Boolean = progress == null && !signedIn.value
     }
 
     @Volatile
@@ -1144,13 +1151,10 @@ class OwedPullsOwnerTest {
     private fun traktRefreshes() = synchronized(lock) { traktRefreshes }
 
     /**
-     * Trakt switchable and offline (see above), requested; tearDown restores the auth, the providers and the seams. The
-     * stored and in-memory Trakt sign-in is blanked first (and again on the way out), so no real sign-in can hand Trakt's
-     * own code headers while the fake is registered.
+     * Trakt switchable and offline (see above), requested; tearDown restores the auth and the providers (the class's
+     * setup has blanked the real sign-in and nulled Trakt's headers; its tearDown restores the seams).
      */
     private fun installTrakt(signedIn: Boolean): SwitchableTraktAuth {
-        PersistedSignInKeys.blank("OwedPullsOwnerTest")
-        assertFalse(TraktAuthRepository.isAuthenticated.value, "no real Trakt sign-in under the fake")
         ensureTrackingProvidersRegistered()
         val original = checkNotNull(TrackingProviderRegistry.authProvider(TrackingProviderId.TRAKT))
         val progress = OfflineTraktProgress(checkNotNull(TrackingProviderRegistry.progressProvider(TrackingProviderId.TRAKT))) {
@@ -1160,25 +1164,25 @@ class OwedPullsOwnerTest {
         }
         val fake = SwitchableTraktAuth(signedIn, progress)
         traktRestore = {
+            // Retired first: a caller still holding the fake can no longer put the offline provider back over the real one.
+            fake.retire()
             try {
                 TraktProgressRepository.resetStateForTest()
             } finally {
-                try {
-                    TrackingProviderRegistry.register(original)
-                    ensureTrackingProvidersRegistered() // Trakt's real progress provider back
-                } finally {
-                    fake.retire()
-                    PersistedSignInKeys.blank("OwedPullsOwnerTest")
-                }
+                TrackingProviderRegistry.register(original)
+                ensureTrackingProvidersRegistered() // Trakt's real progress provider back
             }
             assertSame(original, TrackingProviderRegistry.authProvider(TrackingProviderId.TRAKT), "the registry's Trakt lookup is the original again")
-            assertTrue(TrackingProviderRegistry.progressProvider(TrackingProviderId.TRAKT) !is OfflineTraktProgress, "Trakt's real progress provider is back")
-            assertTrue(fake.retired(), "the fake left in the registry's profile-store set is inert")
+            fake.ensureLoaded() // what a caller still holding the fake would do
+            assertTrue(TrackingProviderRegistry.progressProvider(TrackingProviderId.TRAKT) !is OfflineTraktProgress, "Trakt's real progress provider is back, and the retired fake cannot replace it")
+            assertEquals(false, fake.isAuthenticated.value, "the retired fake is signed out")
         }
-        TraktProgressRepository.headersProvider = { null }
         TrackingProviderRegistry.register(fake)
         fake.ensureLoaded()
         if (TrackingSettingsRepository.uiState.value.watchProgressSource != WatchProgressSource.TRAKT) setSource(WatchProgressSource.TRAKT)
+        // Where it can fail: the real Trakt sign-in, loaded from its storage now, is signed out before any job runs.
+        original.ensureLoaded()
+        assertFalse(original.isAuthenticated.value, "no real Trakt sign-in under the fake")
         return fake
     }
 

@@ -58,11 +58,15 @@ import kotlin.test.assertTrue
  * ([readReloadKey]); the five tests that check it (the stamp, the published list, the replacement, the install that
  * clears the key and the account hook) check it on the JVM and run the rest of their scenario on both.
  *
- * Codex round 6 finding 1: where the key check was the only thing that would catch a regression on Apple, the test
- * now shows it through the reload count. The two that clear a key (the install, the replacement) end on a B row with
- * the very key an uncleared request would hold, so the reload count fails on both targets. The other three request
- * nothing before their check (the harness starts with the owner reset, so the key is null by construction) and
- * already count the reload the check guards: one request for srv-b, which only an equal key could suppress.
+ * Codex round 6 finding 1: the reload count carries the key checks to Apple where it can. What each test proves:
+ * - the install test alone proves an install clears the key: its first request (stamped, srv-a2) sets it, and B's row
+ *   on the same slot and incarnation then has that very key, so an uncleared key suppresses B's reload and the count
+ *   fails on both targets;
+ * - the replacement test proves a request after an unstamped replacement is not deduped: the replacement carries no
+ *   token, so it requests nothing and never sets the key (the test would pass if installs stopped clearing it);
+ * - the stamp and the published-list tests make no request before their check (the harness starts with the owner
+ *   reset, so the key is null by construction) and count exactly one request, for srv-b;
+ * - the hook test makes no request before its check either, and asserts zero requests.
  */
 class ListStampedReloadTest {
     private val h = OwnerHarness()
@@ -192,13 +196,13 @@ class ListStampedReloadTest {
         assertIs<LoadState.Held>(h.loaded())
         h.load()
         assertEquals(false, (h.loaded() as LoadState.Loaded).listStamped, "no stale flag from the load before")
-        assertTrue(h.reloads.isEmpty(), "the unstamped replacement requested nothing: ${h.reloads}")
+        assertTrue(h.reloads.isEmpty(), "the unstamped replacement requested nothing (no token), so it set no key: ${h.reloads}")
         IdentityLocks.withCommit {
-            h.profiles = bList(rowId = "srv-a2")
-            assertNullKey("after a replacement's reload (every install clears the key)")
+            h.profiles = bList()
+            assertNullKey("after an unstamped replacement and its install")
             assertEquals(true, WatchStateOwner.onListStampedLocked(), "StampedOther holds the new load")
         }
-        assertEquals(listOf("srv-a2"), h.reloads.map { it.row?.id }, "StampedOther's reload for the replacement's key is requested, not deduped")
+        assertEquals(listOf("srv-b"), h.reloads.map { it.row?.id }, "StampedOther's reload after an unstamped replacement is requested, not deduped")
     }
 
     /** The fact the null key rests on: an install clears a key an earlier (stamped) reload request set. */
