@@ -767,6 +767,9 @@ object WatchStateOwner {
      * 2.10: inside every commit section that publishes the profile list. Replaced or gone: `Held`
      * at once, so no later section writes into the old profile's memory; a replacement requests a
      * reload after the unlock. A held slot whose row gains an id requests its reload too.
+     * O1b2 option D (decision DL): a held slot takes these landed exits under any account's list, its rows read under the
+     * list's account; a stamp never decides it. The landed gaps (a PIN-only change, a serial bump, a guest row replaced, a
+     * row gone and back, a refused select with an equal key) are BUG-304, the parked held-reload wave.
      */
     internal fun onListPublishedLocked() {
         if (!IdentityGate.barrierMode || stores == null) return
@@ -780,8 +783,8 @@ object WatchStateOwner {
             is LoadState.Unloaded -> return
         }
         val listAccount = state.listToken?.account
-        if (listAccount != null && listAccount != loadAccount) return // another account's list: its window loads it
-        val rows = state.profiles.map { ListedRow.of(loadAccount, it) }
+        if (current is LoadState.Loaded && listAccount != null && listAccount != loadAccount) return // its window loads it
+        val rows = state.profiles.map { ListedRow.of(listAccount ?: loadAccount, it) }
         when (ListChangeDecision.decide(current, rows)) {
             ListChange.Replaced -> markReplacedLocked("list published")
             ListChange.StampedOther -> Unit // decided by onListStampedLocked above (no list account passed here)

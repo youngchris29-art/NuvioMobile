@@ -11,6 +11,16 @@ import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityImmediate
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.identity.IdentityScope
+import com.nuvio.app.core.identity.IdentityBarrier
+import com.nuvio.app.core.identity.IdentityProfileOps
+import com.nuvio.app.core.identity.DrainedOp
+import com.nuvio.app.core.identity.DrainedStage
+import com.nuvio.app.core.identity.TransitionKind
+import com.nuvio.app.core.identity.SelectOrigin
+import com.nuvio.app.core.identity.SelectRejection
+import com.nuvio.app.core.identity.TransitionResult
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import com.nuvio.app.core.identity.resetProfilesForTest
 import com.nuvio.app.features.profiles.NuvioProfile
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -34,6 +44,11 @@ import kotlin.test.assertTrue
  * The coordinator's ruling on the dedup key (O1b2 W3): it stays (slot, incarnation), because StampedOther's reload
  * always finds the key null. Each stamp below asserts that, so a change that breaks it (an install that no longer
  * clears the key, a same-account stamp that no longer sets `listStamped`) fails here.
+ *
+ * O1b2 option D (decision DL): a held slot takes the landed publication exits under any account's list, its rows read
+ * under the list's account; a stamp never decides it. The "option D" tests run every request the owner asked for
+ * through the real `IdentityBarrier.selectProfile` ([runRequestsUnder]). The landed gaps (a PIN-only change and the
+ * others) are pinned as landed and belong to the parked held-reload wave (BUG-304).
  */
 class ListStampedReloadTest {
     private val h = OwnerHarness()
@@ -44,6 +59,7 @@ class ListStampedReloadTest {
     fun tearDown() {
         try {
             WatchStateOwner.beforeInstallForTest = {}
+            savedOps?.let { IdentityBarrier.profileOps = it }
             IdentityAccountHooks.resetForTest()
             resetProfilesForTest()
         } finally {
@@ -184,6 +200,144 @@ class ListStampedReloadTest {
             assertEquals(true, WatchStateOwner.onListStampedLocked())
         }
         assertEquals(2, h.reloads.size, "StampedOther's reload is requested, not deduped")
+    }
+
+    // ================================================================================ option D (decision DL)
+
+    private val guest = AccountKey.Guest("guest-held")
+
+    /** B's stamped list of [rows] (slot 1 active when listed). */
+    private fun bRows(vararg rows: NuvioProfile, token: AccountToken = tokenB) = ProfileState(
+        profiles = rows.toList(),
+        activeProfile = rows.firstOrNull { it.profileIndex == 1 },
+        isLoaded = true,
+        hasEverSelectedProfile = true,
+        listToken = token,
+    )
+
+    private fun b(id: String, slot: Int = 1, pin: Boolean = false) = NuvioProfile(id = id, profileIndex = slot, name = "B$slot", pinEnabled = pin)
+
+    private fun publish(state: ProfileState) = IdentityLocks.withCommit {
+        h.profiles = state
+        WatchStateOwner.onListPublishedLocked()
+    }
+
+    private var savedOps: IdentityProfileOps? = null
+
+    /**
+     * The captured requests, in the order the owner asked for them, through the real `IdentityBarrier.selectProfile`
+     * (admission against the current list and token, the apply, its load, the settle) under [account]'s Open state.
+     * The barrier's profile ops read the harness's list; their fan-out is the owner's load.
+     */
+    private fun runRequestsUnder(account: AccountKey): List<TransitionResult> {
+        h.setRuntime(openUnder(account))
+        savedOps = savedOps ?: IdentityBarrier.profileOps
+        IdentityBarrier.profileOps = object : IdentityProfileOps {
+            override fun listedRows() = WatchStateOwner.profileState().profiles
+            override fun writeSelection(slot: Int) {}
+            override fun fanOut(slot: Int) = WatchStateOwner.load()
+            override fun applyActiveRemoved() {}
+            override fun isListed(slot: Int) = WatchStateOwner.profileState().profiles.any { it.profileIndex == slot }
+        }
+        return h.reloads.toList().map { request -> runBlocking { withTimeout(10_000) { IdentityBarrier.selectProfile(request) } } }
+    }
+
+    /** A StampedOther hold whose slot B's list does not list yet: held, nothing to request. */
+    private fun holdWithSlotUnlisted() {
+        loadUnstamped()
+        h.setRuntime(openUnder(accountB))
+        publish(bRows(b("srv-b-2", slot = 2)))
+        assertIs<LoadState.Held>(h.loaded(), "StampedOther holds the load")
+        assertTrue(h.reloads.isEmpty(), "no row in slot 1 yet, no request: ${h.reloads}")
+    }
+
+    @Test
+    fun aStampedOtherHoldLeavesOnAPublicationOfBsListAndInstallsAsB() {
+        holdWithSlotUnlisted()
+        publish(bRows(b("srv-b"), b("srv-b-2", slot = 2)))
+        val request = h.reloads.single()
+        assertEquals(SelectOrigin.IncarnationChanged, request.origin)
+        assertEquals(tokenB, request.displayedUnder)
+        assertEquals("srv-b", request.row?.id)
+        publish(bRows(b("srv-b"), b("srv-b-2", slot = 2))) // the same list again: deduped
+        assertEquals(1, h.reloads.size, "the same row is requested once")
+        assertIs<TransitionResult.Done>(runRequestsUnder(accountB).single(), "admitted")
+        val loaded = assertIs<LoadState.Loaded>(h.loaded())
+        assertEquals(ProfileRef(accountB, 1, Incarnation.Server("srv-b")), loaded.ref)
+        assertEquals(1, h.reloads.size, "the install asked for nothing more")
+    }
+
+    @Test
+    fun aStampedOtherHoldsRowReplacedWhileTheFirstRequestIsQueuedIsRequestedAgainAndThatOneInstalls() {
+        loadUnstamped()
+        publish(bRows(b("srv-b")))
+        assertIs<LoadState.Held>(h.loaded())
+        publish(bRows(b("srv-b2")))
+        assertEquals(listOf("srv-b", "srv-b2"), h.reloads.map { it.row?.id })
+        val results = runRequestsUnder(accountB)
+        assertEquals(SelectRejection.RowChanged, assertIs<TransitionResult.Preempted>(results[0]).rejection, "srv-b was replaced")
+        assertIs<TransitionResult.Done>(results[1], "srv-b2 is admitted")
+        val loaded = assertIs<LoadState.Loaded>(h.loaded())
+        assertEquals(ProfileRef(accountB, 1, Incarnation.Server("srv-b2")), loaded.ref)
+        assertEquals(2, h.reloads.size, "the rejection and the install asked for nothing more")
+    }
+
+    /** The rows are read under the list's account: a signed-in row with a blank id cannot load, so nothing is asked. */
+    @Test
+    fun aGuestHoldMeetingASignedInListRequestsNothingForABlankIdRow() {
+        h.start(rows = listOf(NuvioProfile(id = "", profileIndex = 1, name = "G1")))
+        h.setRows(listOf(NuvioProfile(id = "", profileIndex = 1, name = "G1")), 1, token = null)
+        val openGuest = openUnder(guest)
+        h.setRuntime(openGuest.copy(drained = DrainedOp(TransitionKind.ProfileSelect, DrainedStage.Applying, windowsAtBegin = 0, transitionId = 91)))
+        IdentityLocks.withApply { WatchStateOwner.load() }
+        assertEquals(guest, assertIs<LoadState.Loaded>(h.loaded()).ref.account, "fixture: a guest load under an unstamped list")
+        h.setRuntime(openUnder(accountB))
+        publish(bRows(b("srv-b-2", slot = 2)))
+        assertEquals(guest, assertIs<LoadState.Held>(h.loaded()).account, "StampedOther holds the guest load")
+        publish(bRows(b(""), b("srv-b-2", slot = 2)))
+        assertTrue(h.reloads.isEmpty(), "a blank-id signed-in row is not requested: ${h.reloads}")
+        assertIs<LoadState.Held>(h.loaded())
+    }
+
+    /**
+     * A landed gap, pinned as landed: the dedup key (slot, incarnation) has no PIN state, so a PIN-only change of the
+     * requested row asks nothing new and the rejected request leaves the slot held. The parked held-reload wave
+     * (branch claude/ownership-o1b2-heldreload, BUG-304) closes it.
+     */
+    @Test
+    fun aPinOnlyChangeOnAStampedOtherHoldStaysHeldWithNoSecondRequest() {
+        loadUnstamped()
+        publish(bRows(b("srv-b")))
+        publish(bRows(b("srv-b", pin = true)))
+        assertEquals(listOf(false), h.reloads.map { it.row?.pinEnabled }, "no request for the PIN-only change")
+        val result = runRequestsUnder(accountB).single()
+        assertEquals(SelectRejection.RowChanged, assertIs<TransitionResult.Preempted>(result).rejection, "the old row's request is rejected")
+        assertIs<LoadState.Held>(h.loaded(), "held (landed gap)")
+        assertEquals(1, h.reloads.size, "no second request (landed gap)")
+    }
+
+    /**
+     * The accepted cost: a publication of B's list inside B's window queues a reload of B's row from the outgoing hold;
+     * once the window's fan-out loaded B, that request loads the same profile again (the same ref, never quarantined).
+     */
+    @Test
+    fun aReloadQueuedInsideAWindowLoadsTheSameProfileAgainWithoutQuarantine() {
+        loadUnstamped()
+        publishB { _ ->
+            IdentityLocks.withCommit { WatchStateOwner.onListPublishedLocked() } // an in-window publication of B's list
+            WatchStateOwner.load()
+            emptyList()
+        }
+        val first = assertIs<LoadState.Loaded>(h.loaded())
+        assertEquals(accountB, first.ref.account)
+        assertEquals(listOf("srv-b"), h.reloads.map { it.row?.id }, "the in-window publication queued one reload")
+        assertEquals(tokenB, h.reloads.single().displayedUnder)
+        assertIs<TransitionResult.Done>(runRequestsUnder(accountB).single(), "admitted after the window")
+        val second = assertIs<LoadState.Loaded>(h.loaded())
+        assertEquals(first.ref, second.ref, "the same profile")
+        assertTrue(second.seq > first.seq)
+        assertTrue(h.store.quarantineAttempts.isEmpty() && h.watched.quarantineAttempts.isEmpty(), "never quarantined")
+        assertEquals(1, h.reloads.size, "its install asked for nothing more")
     }
 
     // ================================================================================ the account hook
