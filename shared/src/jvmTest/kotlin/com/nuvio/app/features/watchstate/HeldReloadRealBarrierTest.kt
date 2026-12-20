@@ -462,6 +462,29 @@ class HeldReloadRealBarrierTest {
         rig.assertInstalled(rig.ref(3, "srv-h-3"), "R10e")
     }
 
+    /**
+     * R10f (Codex code r2, P3): the chain round 1's P2 was about, run end to end. A2 on a blank signed-in row requests it
+     * (the landed rule); the select is admitted and B is held (a blank id has nothing to load); B's completed row is then
+     * published, the held slot requests it, and that select installs B.
+     */
+    @Test
+    fun r10f_a2OnABlankSignedInRowHoldsBThenItsCompletedRowIsRequestedAndInstalls() {
+        rig.startSignedIn(listed = listOf(h.row(1), h.row(2, id = "")))
+        settleScopeAt(2) // slot 1 stays loaded
+        ownerSection()
+        assertEquals(1, rig.requests, "R10f: A2 requests B's blank row")
+        assertEquals("", rig.launched.single().request.row?.id, "R10f: the request carries the blank row")
+        val first = rig.runNext()
+        val held = assertIs<LoadState.Held>(h.loaded(), "R10f: B's blank select leaves B held (result $first)")
+        assertEquals(2, held.slot, "R10f: the held slot is B's")
+
+        rig.publish(h.row(1), h.row(2, id = "srv-b"))
+        assertEquals(2, rig.requests, "R10f: B's completed row is requested by the held slot")
+        assertEquals("srv-b", rig.launched.last().request.row?.id, "R10f: for the completed row")
+        assertIs<TransitionResult.Done>(rig.runNext(), "R10f: admitted")
+        rig.assertInstalled(rig.ref(2, "srv-b"), "R10f")
+    }
+
     // ===================================================================== the end report (R11a to R11c)
 
     @Test
