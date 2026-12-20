@@ -164,7 +164,7 @@ internal class PayloadQuarantine(private val store: QuarantineStore) {
             return false
         }
         store.remove(liveKey)
-        log.i { "[WatchState] quarantined slot=${copy.slot} (${copy.rule}, stamp ${copy.stamp})" }
+        log.i { "[WatchState] quarantined slot=${copy.slot} (rule ${ruleWord(copy.rule)})" }
         return true
     }
 
@@ -182,7 +182,7 @@ internal class PayloadQuarantine(private val store: QuarantineStore) {
             log.e { "[WatchState] quarantine bound: slot $slot's oldest copy could not be removed; it stays indexed" }
             return
         }
-        log.e { "[WatchState] quarantine bound: slot $slot's oldest copy evicted (stamp ${old.stamp}, ${(nowEpochMs - old.writtenAt) / 86_400_000} d, ${old.entries} entries)" }
+        log.e { "[WatchState] quarantine bound: slot $slot's oldest copy evicted (rule ${ruleWord(old.rule)}, ${(nowEpochMs - old.writtenAt) / 86_400_000} d, ${old.entries} entries)" }
         val rest = index - oldKey
         if (!write("evictIndex", store.indexKey, json.encodeToString(rest))) {
             log.e { "[WatchState] quarantine bound: slot $slot's index save failed; eviction stops (a stale entry stays)" }
@@ -222,6 +222,9 @@ internal class PayloadQuarantine(private val store: QuarantineStore) {
     private fun write(step: String, key: String, raw: String): Boolean = !faultForTest(step) && store.save(key, raw)
 
     private fun readBack(step: String, key: String): String? = if (faultForTest(step)) null else store.load(key)
+
+    /** O3a-log I4: a stored rule string through a closed list; no stored string is printed. */
+    private fun ruleWord(rule: String): String = if (rule == "L1" || rule == "L3") rule else "other"
 
     private fun FileStamp.kind(): String = "${account.kind()}/${if (incarnation is Incarnation.Server) "server" else "guest"}"
 

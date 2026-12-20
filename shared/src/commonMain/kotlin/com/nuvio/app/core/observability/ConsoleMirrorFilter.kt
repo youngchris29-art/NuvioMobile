@@ -8,7 +8,7 @@ package com.nuvio.app.core.observability
  * result is mirrored only as [streamSourceLine], which holds positions and counts. Pure.
  */
 object ConsoleMirrorFilter {
-    private val prefixes = listOf("[Identity]", "[CloudLib]", "[AddonOwner]", "[AddonSettle]", "[SettingsSync]", "[Simkl]")
+    private val prefixes = listOf("[Identity]", "[CloudLib]", "[AddonOwner]", "[AddonSettle]", "[SettingsSync]", "[Simkl]", "[WatchState]")
 
     fun shouldMirror(tag: String, message: String): Boolean =
         prefixes.any { message.startsWith(it) }

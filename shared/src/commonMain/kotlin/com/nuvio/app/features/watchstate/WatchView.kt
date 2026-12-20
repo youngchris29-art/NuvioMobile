@@ -126,5 +126,5 @@ fun DisplayedProfile.toIdentity(): DisplayedIdentity {
     return DisplayedIdentity(account, profile.profileIndex, incarnation)
 }
 
-/** The account a stamp or a key names, for logs. */
-internal fun AccountKey.logName(): String = storageKey() ?: "none"
+/** The kind of account a stamp or a key names, for logs (O3a-log I3: never the id). */
+internal fun AccountKey.logName(): String = toString().lowercase()

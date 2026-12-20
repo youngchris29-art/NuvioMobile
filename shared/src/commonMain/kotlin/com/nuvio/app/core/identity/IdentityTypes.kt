@@ -11,8 +11,9 @@ import com.nuvio.app.core.auth.AuthState
 
 /** The account the published auth state names. */
 sealed interface AccountKey {
-    data class Account(val userId: String) : AccountKey
-    data class Guest(val guestId: String) : AccountKey
+    /** O3a-log I3: the kind only, never the id, in any log line. */
+    data class Account(val userId: String) : AccountKey { override fun toString() = "acct" }
+    data class Guest(val guestId: String) : AccountKey { override fun toString() = "guest" }
     data object None : AccountKey
 
     /** "account:<id>" / "guest:<id>"; None has no storage key. Used by persisted deferred work. */

@@ -409,7 +409,7 @@ internal class AuthSessionDriver(
                     if (output is AuthOutput.Publish) failedPublish = output.state
                     // I3: a failing output never skips the ones after it. A gate is always the
                     // step's last output (the reducer guarantees it), so nothing follows it here.
-                    effects.log("Auth output $output failed: $e")
+                    effects.log("Auth output ${output::class.simpleName} failed: ${e::class.simpleName}")
                     if (output == AuthOutput.WipeAccountData) wipeOk = false
                     if (output.isGate) gateOk = false
                     if (failure == null) failure = e
@@ -462,7 +462,7 @@ internal class AuthSessionDriver(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                e.validationVerdict().also { effects.log("Session validation for serial ${ticket.serial}: $it ($e)") }
+                e.validationVerdict().also { effects.log("Session validation for serial ${ticket.serial}: $it (${e::class.simpleName})") }
             }
             lane.withLock {
                 // r1-3: a session started while this verdict queued is observed first.

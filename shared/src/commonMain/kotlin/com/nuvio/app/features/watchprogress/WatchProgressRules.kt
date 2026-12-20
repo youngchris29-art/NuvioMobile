@@ -32,7 +32,11 @@ data class StoredWatchProgressPayload(
 
 /** Ownership spec 2.10: `owner: {account, incarnation}` ("account:<id>" / "guest:<id>"; "server:<id>" / "guest"). */
 @Serializable
-data class StoredOwnerStamp(val account: String, val incarnation: String)
+data class StoredOwnerStamp(val account: String, val incarnation: String) {
+    /** O3a-log I3: each stored string through a closed word list, never the id. */
+    override fun toString(): String = "StoredOwnerStamp(${when { account.startsWith("account:") -> "acct"; account.startsWith("guest:") -> "guest"; else -> "other" }}, " +
+        "${when { incarnation.startsWith("server:") -> "srv"; incarnation == "guest" -> "guest"; else -> "other" }})"
+}
 
 object WatchProgressCodec {
     private val json = Json {

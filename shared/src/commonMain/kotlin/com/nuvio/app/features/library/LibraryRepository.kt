@@ -683,7 +683,7 @@ object LibraryRepository {
             return
         }
         if (authState.isAnonymous) {
-            log.w { "Skipping library push: anonymous auth user=${authState.userId} profile=$profileId" }
+            log.w { "Skipping library push: anonymous auth profile=$profileId" }
             return
         }
         val pushJob = syncScope.launch(start = CoroutineStart.LAZY) {

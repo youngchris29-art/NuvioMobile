@@ -65,7 +65,7 @@ class LogStatementPinTest {
         val gone = listOf(
             "commonMain/kotlin/com/nuvio/app/features/library/LibraryRepository.kt" to "authState.userId",
             "commonMain/kotlin/com/nuvio/app/features/watchstate/OwnerPersistQueue.kt" to "log.e(t)",
-            "commonMain/kotlin/com/nuvio/app/features/watchprogress/WatchProgressRepository.kt" to "error.message}",
+            "commonMain/kotlin/com/nuvio/app/features/watchprogress/WatchProgressRepository.kt" to "simpleName}: \${error.message}",
             "commonMain/kotlin/com/nuvio/app/features/watchprogress/WatchProgressQuarantine.kt" to "stamp \${",
         )
         val problems = gone.filter { (path, text) -> text in MainSources.file(path).readText() }

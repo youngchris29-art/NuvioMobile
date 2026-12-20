@@ -285,8 +285,12 @@ private fun installIdentityBarrier() {
     }
 }
 
-/** DEBUG only (see the knob above): [ConsoleMirrorFilter]'s lines, `HH:mm:ss.SSS <message>`, to stdout. */
-private fun installConsoleMirror() {
+private var consoleMirrorInstalled = false
+
+/** DEBUG only (see the knob above): [ConsoleMirrorFilter]'s lines, `HH:mm:ss.SSS <message>`, to stdout; once per process (O3a-log). */
+internal fun installConsoleMirror() {
+    if (consoleMirrorInstalled) return
+    consoleMirrorInstalled = true
     val clock = platform.Foundation.NSDateFormatter().apply { dateFormat = "HH:mm:ss.SSS" }
     Logger.addLogWriter(object : co.touchlab.kermit.LogWriter() {
         override fun log(severity: co.touchlab.kermit.Severity, message: String, tag: String, throwable: Throwable?) {

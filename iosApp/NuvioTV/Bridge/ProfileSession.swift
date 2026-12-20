@@ -77,10 +77,10 @@ enum ProfileSessionRule {
 }
 
 /// O1s logging: the `[Identity] session …` lines (Swift stdout, visible on the box's console in
-/// Debug). No title, URL or name; a profile id and slot at most.
+/// Debug). No title, URL, name or id; a slot and the profile's kind at most (O3a-log).
 enum SessionLog {
     static func start(_ session: ProfileSession, via: String) {
-        emit("start key=\(session.key.slot):\(session.key.profileId ?? "guest") gen=\(session.generation) via=\(via)")
+        emit("start slot=\(session.key.slot) kind=\(session.key.profileId == nil ? "guest" : "server") gen=\(session.generation) via=\(via)")
     }
     static func end(_ session: ProfileSession, reason: SessionEndReason) { emit("end gen=\(session.generation) reason=\(reason.rawValue)") }
     static func mountRefused(_ reason: EntryAdmission.Reason) { emit("mount refused reason=\(reason.rawValue)") }

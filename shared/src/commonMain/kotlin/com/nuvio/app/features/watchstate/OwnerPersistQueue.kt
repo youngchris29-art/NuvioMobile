@@ -254,7 +254,7 @@ internal class OwnerPersistQueue<K, P>(
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                log.e(t) { "[WatchState] $name write ${write.writeId} threw" }
+                log.e { "[WatchState] $name write ${write.writeId} threw ${t::class.simpleName ?: "unknown"}" }
             } finally {
                 if (ends) {
                     val next = synchronized(lock) { stepLocked(PersistEvent.WriteEnd(write.writeId, ok)) }

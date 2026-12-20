@@ -13,13 +13,13 @@ import kotlin.native.ObjCName
 /** The server identity of a profile row: its server id, or `Guest` for a profile with no server id. */
 sealed interface Incarnation {
     /** `NuvioProfile.id` of a signed-in row: new on delete-and-recreate, unchanged by a rename. */
-    data class Server(val id: String) : Incarnation
+    data class Server(val id: String) : Incarnation { override fun toString() = "srv" } // O3a-log I3
 
     /**
      * A guest account's profile (blank ids, `ProfileRepository:740`), and a signed-out state's
      * (inventory reading 1). Any guest row of a slot matches any other (decision AJ, X-AJ).
      */
-    data object Guest : Incarnation
+    data object Guest : Incarnation { override fun toString() = "guest" }
 
     companion object {
         /**
@@ -35,7 +35,7 @@ sealed interface Incarnation {
 
 /** A profile: account, slot and server identity (2.2). */
 data class ProfileRef(val account: AccountKey, val slot: Int, val incarnation: Incarnation) {
-    override fun toString(): String = "ProfileRef(${account.storageKey() ?: "none"}, slot=$slot, $incarnation)"
+    override fun toString(): String = "ProfileRef($account, slot=$slot, $incarnation)"
 
     companion object {
         /** The ref of [row] under [account], or null when the row has no incarnation (2.10, Held). */

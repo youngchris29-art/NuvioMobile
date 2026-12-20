@@ -728,7 +728,7 @@ object WatchProgressRepository {
                 action(value)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                log.e { "[WatchState] collector emission failed provider=$provider site=$site ${error::class.simpleName}: ${error.message}" }
+                log.e { "[WatchState] collector emission failed provider=$provider site=$site ${error::class.simpleName}" }
             }
         }
 

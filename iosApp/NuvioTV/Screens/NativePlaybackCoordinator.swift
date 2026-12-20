@@ -1236,12 +1236,12 @@ final class NativePlaybackCoordinator: ObservableObject {
                 return
             }
             if let token = startToken {
-                if let url { self.servedURL = url; print("[NativePlayer] serving \(url.absoluteString) (restart)") }
+                if let url { self.servedURL = url; print("[NativePlayer] serving local port=\(url.port ?? 0) (restart)") }
                 self.returnRunner?.bindCompleted(token: token, url: url, stopStale: { server.stop() })
                 return
             }
             guard let url else { self.failIfPreplayback("server bind failed"); return }
-            print("[NativePlayer] serving \(url.absoluteString)")
+            print("[NativePlayer] serving local port=\(url.port ?? 0)")
             self.servedURL = url
             let item = AVPlayerItem(url: url)
             self.decorate(item)
@@ -2162,10 +2162,10 @@ final class NativePlaybackCoordinator: ObservableObject {
     /// Error + access logs from the item — names the exact URI/status/comment AVPlayer choked on.
     private static func dumpItemLogs(_ item: AVPlayerItem) {
         for event in item.errorLog()?.events ?? [] {
-            print("[NativePlayer] errorLog: status=\(event.errorStatusCode) \(event.errorComment ?? "") uri=\(event.uri ?? "")")
+            print("[NativePlayer] errorLog: status=\(event.errorStatusCode) scheme=\(SafeLog.scheme(event.uri))")
         }
         if let access = item.accessLog()?.events.last {
-            print("[NativePlayer] accessLog: uri=\(access.uri ?? "?") bytes=\(access.numberOfBytesTransferred) stalls=\(access.numberOfStalls)")
+            print("[NativePlayer] accessLog: scheme=\(SafeLog.scheme(access.uri)) bytes=\(access.numberOfBytesTransferred) stalls=\(access.numberOfStalls)")
         }
     }
 

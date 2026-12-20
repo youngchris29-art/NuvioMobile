@@ -184,6 +184,15 @@ internal sealed interface PendingGate {
 
 }
 
+/** O3a-log I1: a pending gate's kind for a Drop reason, never the id it carries. */
+private fun PendingGate?.word(): String = when (this) {
+    null -> "none"
+    PendingGate.Marker -> "marker"
+    is PendingGate.MarkerClear -> "marker clear"
+    is PendingGate.Owner -> "owner"
+    is PendingGate.GuestId -> "guest id"
+}
+
 /** What a wipe in progress continues with once its outcome is known. */
 internal sealed interface AfterWipe {
     /** A lost session (with the notice) or an unknown owner's leftovers at launch (without). */
@@ -327,7 +336,7 @@ private class StepBuilder(var state: AuthModelState) {
     private fun emit(output: AuthOutput) {
         // Round 4: a gate ends its step. Anything planned after it would be state for an output
         // the driver may never run.
-        check(outputs.none { it.isGate }) { "output $output emitted after a gate in the same step" }
+        check(outputs.none { it.isGate }) { "output ${output::class.simpleName} emitted after a gate in the same step" }
         outputs += output
     }
 
@@ -464,14 +473,14 @@ private class StepBuilder(var state: AuthModelState) {
                 state = state.copy(owner = pending.userId, ownerUnknown = false)
                 ownerConfirmed(pending.then)
             }
-            else -> emit(AuthOutput.Drop("gate outcome $output does not match the pending gate $pending"))
+            else -> emit(AuthOutput.Drop("gate outcome ${output::class.simpleName} does not match the pending gate ${pending.word()}"))
         }
     }
 
     private fun gateFailed(output: AuthOutput) {
         val pending = state.pendingGate
         state = state.copy(pendingGate = null)
-        emit(AuthOutput.Drop("durable write failed: $output"))
+        emit(AuthOutput.Drop("durable write failed: ${output::class.simpleName}"))
         when {
             pending == PendingGate.Marker && output is AuthOutput.PersistWipePending && output.pending -> {
                 // The marker is not on disk, so the wipe never started; local data and the
@@ -499,7 +508,7 @@ private class StepBuilder(var state: AuthModelState) {
                 state = state.copy(owner = null, ownerUnknown = true)
                 ownerGateFailed(pending.then)
             }
-            else -> emit(AuthOutput.Drop("gate outcome $output does not match the pending gate $pending"))
+            else -> emit(AuthOutput.Drop("gate outcome ${output::class.simpleName} does not match the pending gate ${pending.word()}"))
         }
     }
 
@@ -574,7 +583,7 @@ private class StepBuilder(var state: AuthModelState) {
             finishAccept(live, userId)
             return
         }
-        startWipe(AfterWipe.Accept(live.serial), "account $userId replaces the previous local data")
+        startWipe(AfterWipe.Accept(live.serial), "an account replaces the previous local data")
     }
 
     private fun finishAccept(live: Account, userId: String) {
@@ -622,7 +631,7 @@ private class StepBuilder(var state: AuthModelState) {
                 )
                 if (event.notice) emit(AuthOutput.ShowNotice)
                 if (boot.clearStaleGuestId) {
-                    emit(AuthOutput.Drop("boot: guest id ${event.guestId} is stale, account ${event.owner} owns the data"))
+                    emit(AuthOutput.Drop("boot: guest id is stale, an account owns the data"))
                     // Best-effort; if it fails the next boot decides the same way again.
                     emit(AuthOutput.ClearGuestId)
                 }
@@ -779,7 +788,7 @@ private class StepBuilder(var state: AuthModelState) {
                 // data: see Boot.) An account session the library may still be restoring is ignored
                 // while the guest is live (limit 2) and cleared by the guest's sign-out.
                 if (state.wipePending || state.ownerUnknown || state.owner != null) {
-                    startWipe(AfterWipe.GuestStart(event.guestId), "before guest ${event.guestId}")
+                    startWipe(AfterWipe.GuestStart(event.guestId), "before a guest start")
                 } else {
                     showGuest(event.guestId)
                 }
