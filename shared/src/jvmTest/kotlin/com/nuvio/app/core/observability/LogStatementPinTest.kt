@@ -72,31 +72,40 @@ class LogStatementPinTest {
         assertEquals(emptyList(), problems)
     }
 
-    /** Every `collectSurviving(` call: a literal or `providerId.storageId` provider, a literal site. */
+    /**
+     * Every `collectSurviving` call: a literal or `providerId.storageId` provider, a literal site.
+     * The count rule (Codex r1): every mention of the name in main sources, outside backticks and
+     * less its one declaration, must be one of the validated calls, so a call the pattern cannot
+     * parse (a nested expression, a function reference) fails instead of slipping past.
+     */
     @Test
     fun everyCollectorCallerPassesClosedStrings() {
-        val call = Regex("""\.collectSurviving\(\s*([^,]+?)\s*,\s*([^,)]+?)\s*[,)]""")
-        val calls = MainSources.files().flatMap { file ->
-            call.findAll(file.readText()).filterNot { ':' in it.groupValues[1] } // the helper's own definition
-                .map { file.name to (it.groupValues[1] to it.groupValues[2]) }.toList()
-        }
-        val literal = Regex(""""[a-zA-Z]+"""")
-        val provider = Regex("""(?:[a-z]+\.)?providerId\.storageId""")
-        assertEquals(3, calls.size, "collectSurviving callers: ${calls.map { it.first }}")
-        val bad = calls.filterNot { (_, args) ->
-            (args.first.matches(literal) || args.first.matches(provider)) && args.second.matches(literal)
-        }
-        assertEquals(emptyList(), bad, "a collector caller passes a free string")
-        assertEquals(setOf("WatchProgressRepository.kt"), calls.map { it.first }.toSet())
+        val provider = """(?:"[a-zA-Z]+"|(?:[a-z]+\.)?providerId\.storageId)"""
+        val call = Regex("""\.collectSurviving\(\s*$provider\s*,\s*"[a-zA-Z]+"\s*\)\s*\{""")
+        val declaration = Regex("""\bfun\b[^\n(]*\.collectSurviving\(""")
+        val texts = MainSources.files().map { it.name to it.readText() }
+        val mentions = texts.sumOf { (_, text) -> mention("collectSurviving").findAll(text).count() }
+        val declarations = texts.sumOf { (_, text) -> declaration.findAll(text).count() }
+        val calls = texts.flatMap { (name, text) -> call.findAll(text).map { name }.toList() }
+        assertEquals(1, declarations, "the helper is declared once")
+        assertEquals(mentions - declarations, calls.size, "a collectSurviving mention is not a validated call")
+        assertEquals(3, calls.size, "collectSurviving callers: $calls")
+        assertEquals(setOf("WatchProgressRepository.kt"), calls.toSet())
     }
 
-    /** Every production `OwnerPersistQueue` construction names its queue with a string literal. */
+    /**
+     * Every production `OwnerPersistQueue` construction names its queue with a string literal. The
+     * count rule: every mention outside its own file, its imports and backticks must be a validated
+     * construction (non-nested type arguments, a literal name), so an unparsed one fails.
+     */
     @Test
     fun everyPersistQueueIsNamedByALiteral() {
-        val construction = Regex("""OwnerPersistQueue(?:<[^>]*>)?\(\s*(?:name\s*=\s*)?([^,]+?)\s*,""")
-        val names = MainSources.files()
-            .filter { it.name != "OwnerPersistQueue.kt" }
-            .flatMap { file -> construction.findAll(file.readText()).map { file.name to it.groupValues[1] }.toList() }
+        val construction = Regex("""\bOwnerPersistQueue(?:<[^<>()]*>)?\(\s*(?:name\s*=\s*)?("[a-z]+")\s*,""")
+        val import = Regex("""^import [\w.]+\.OwnerPersistQueue$""", RegexOption.MULTILINE)
+        val texts = MainSources.files().filter { it.name != "OwnerPersistQueue.kt" }.map { it.name to it.readText() }
+        val mentions = texts.sumOf { (_, text) -> mention("OwnerPersistQueue").findAll(text).count() - import.findAll(text).count() }
+        val names = texts.flatMap { (file, text) -> construction.findAll(text).map { file to it.groupValues[1] }.toList() }
+        assertEquals(mentions, names.size, "an OwnerPersistQueue mention is not a validated construction")
         assertEquals(
             setOf("WatchProgressRepository.kt" to "\"progress\"", "WatchedRepository.kt" to "\"watched\""),
             names.toSet(),
@@ -104,6 +113,9 @@ class LogStatementPinTest {
         )
         assertEquals(2, names.size)
     }
+
+    /** A whole-word mention of [name] that is not wrapped in backticks (a doc reference). */
+    private fun mention(name: String) = Regex("""(?<!`)\b$name\b(?!`)""")
 }
 
 /** O3a-log I4: the provider values a collector line can print are this closed list. */

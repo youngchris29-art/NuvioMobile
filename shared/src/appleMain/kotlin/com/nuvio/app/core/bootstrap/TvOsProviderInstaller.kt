@@ -285,7 +285,8 @@ private fun installIdentityBarrier() {
     }
 }
 
-private var consoleMirrorInstalled = false
+/** Internal for ConsoleMirrorInstallTest only, which clears and restores it (Codex r1). */
+internal var consoleMirrorInstalled = false
 
 /** DEBUG only (see the knob above): [ConsoleMirrorFilter]'s lines, `HH:mm:ss.SSS <message>`, to stdout; once per process (O3a-log). */
 internal fun installConsoleMirror() {

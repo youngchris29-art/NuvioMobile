@@ -59,30 +59,37 @@ final class LogStatementPinTests: XCTestCase {
         XCTAssertEqual(count(pinned, in: session), 1, "the SessionLog enum is pinned whole")
     }
 
+    /// The count rule (Codex r1): every mention of a scanned name outside backticks, less its one
+    /// declaration, must be a validated call, so a call the pattern cannot parse (a nested argument,
+    /// a function reference) fails the test instead of slipping past.
     func testTheSessionLogInputsAreClosed() throws {
         let files = try allSources()
-        var starts: [String] = []
-        var drops: [String] = []
-        var enters: [String] = []
-        let dropLate = try NSRegularExpression(pattern: #"SessionLog\.dropLate\(([^)]*)\)"#)
-        let enter = try NSRegularExpression(pattern: #"enterProfile\([^)]*via: ([^)]*)\)"#)
-        for (name, text) in files {
-            let range = NSRange(text.startIndex..., in: text)
-            starts += Array(repeating: name, count: count("SessionLog.start(", in: text))
-            for match in dropLate.matches(in: text, range: range) {
-                drops.append(String(text[Range(match.range(at: 1), in: text)!]))
-            }
-            for match in enter.matches(in: text, range: range) {
-                let via = String(text[Range(match.range(at: 1), in: text)!])
-                if via != "String" { enters.append(via) } // the function's own declaration
+        func captures(_ pattern: String) throws -> [(name: String, groups: [String])] {
+            let regex = try NSRegularExpression(pattern: pattern)
+            return files.flatMap { file in
+                regex.matches(in: file.text, range: NSRange(file.text.startIndex..., in: file.text)).map { match in
+                    (file.name, (0..<match.numberOfRanges).map { String(file.text[Range(match.range(at: $0), in: file.text)!]) })
+                }
             }
         }
-        XCTAssertEqual(starts, ["ContentView.swift"], "SessionLog.start is called once, from enterProfile")
-        let content = try source("ContentView.swift")
-        XCTAssertEqual(count("SessionLog.start(next, via: via)", in: content), 1)
-        XCTAssertEqual(enters.sorted(), [#""autoenter""#, #""picker""#], "enterProfile's via is one of two literals")
+        func mentions(_ name: String) throws -> Int { try captures(#"(?<!`)\b"# + name + #"\b(?!`)"#).count }
+
+        let enterDeclarations = try captures(#"\bfunc enterProfile\("#).count
+        let enters = try captures(#"\benterProfile\(\w+, \w+, via: ("[a-z]+")\)"#)
+        XCTAssertEqual(enterDeclarations, 1, "enterProfile is declared once")
+        XCTAssertEqual(try mentions("enterProfile") - enterDeclarations, enters.count, "an enterProfile mention is not a validated call")
+        XCTAssertEqual(enters.map { $0.groups[1] }.sorted(), [#""autoenter""#, #""picker""#], "enterProfile's via is one of two literals")
+
+        let starts = try captures(#"\bSessionLog\.start\(next, via: via\)"#)
+        XCTAssertEqual(try mentions(#"SessionLog\.start"#), starts.count, "a SessionLog.start mention is not the validated call")
+        XCTAssertEqual(starts.map(\.name), ["ContentView.swift"], "SessionLog.start is called once, from enterProfile")
+
+        let dropDeclarations = try captures(#"\bstatic func dropLate\("#).count
+        let drops = try captures(#"\bSessionLog\.dropLate\(("[A-Za-z]+")\)"#)
+        XCTAssertEqual(dropDeclarations, 1, "dropLate is declared once")
+        XCTAssertEqual(try mentions("dropLate") - dropDeclarations, drops.count, "a dropLate mention is not a validated call")
         XCTAssertEqual(
-            drops.sorted(),
+            drops.map { $0.groups[1] }.sorted(),
             [#""addonHealth""#, #""topShelf""#, #""trailerResolutionCache""#, #""watchedBadgeIndex""#],
             "dropLate is called with four literals",
         )
