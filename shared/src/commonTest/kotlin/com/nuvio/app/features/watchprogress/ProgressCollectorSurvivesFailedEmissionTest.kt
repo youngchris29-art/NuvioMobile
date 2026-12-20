@@ -30,6 +30,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -189,10 +190,10 @@ class ProgressCollectorSurvivesFailedEmissionTest {
         // 3. The failure was logged exactly once, with the class and site.
         assertEquals(1, lines.size, "exactly one failed-emission line: $lines")
         assertTrue(
-            lines.single().contains("collector emission failed provider=trakt site=providerChanged") &&
-                lines.single().contains("IllegalStateException: test: one failed emission"),
+            lines.single().contains("collector emission failed provider=trakt site=providerChanged IllegalStateException"),
             "line names provider, site and class: ${lines.single()}",
         )
+        assertFalse(lines.single().contains("one failed emission"), "O3a-log: the line carries no exception message")
     }
 
     private companion object {

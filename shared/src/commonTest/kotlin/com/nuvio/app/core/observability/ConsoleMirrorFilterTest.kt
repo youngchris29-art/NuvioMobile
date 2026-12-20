@@ -37,6 +37,14 @@ class ConsoleMirrorFilterTest {
         assertFalse(ConsoleMirrorFilter.shouldMirror("ProfileSettingsSync", "pull(profileId=3) — applied remote settings blob"))
     }
 
+    /** O3a-log (brief 4.2, P1): the owner's own lines are mirrored; ConsoleMirrorPrefixPinTest names the guards. */
+    @Test
+    fun mirrorsTheWatchStateLines() {
+        assertTrue(ConsoleMirrorFilter.shouldMirror("WatchState", "[WatchState] installed ProfileRef(acct, slot=2, srv) seq=4"))
+        assertTrue(ConsoleMirrorFilter.shouldMirror("WatchProgress", "[WatchState] quarantined slot=2 (rule L1)"))
+        assertFalse(ConsoleMirrorFilter.shouldMirror("WatchState", "Installed watch progress for slot 2"))
+    }
+
     @Test
     fun streamSourceLineHoldsPositionsAndCountsOnly() {
         assertEquals("[AddonOwner] stream source index=2 got=12", ConsoleMirrorFilter.streamSourceLine(2, 12))

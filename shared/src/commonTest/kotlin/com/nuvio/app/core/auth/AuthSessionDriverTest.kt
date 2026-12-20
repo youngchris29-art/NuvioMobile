@@ -35,8 +35,13 @@ import kotlinx.coroutines.yield
 @OptIn(ExperimentalCoroutinesApi::class)
 class AuthSessionDriverTest {
 
-    private class FakeEffects(val flow: MutableStateFlow<SessionStatus>) : AuthEffects {
+    internal class FakeEffects(val flow: MutableStateFlow<SessionStatus>) : AuthEffects {
         val log = mutableListOf<String>()
+
+        /** O3a-log: what the driver hands to [log], in its own list ([log] holds this fake's effects). */
+        val logged = mutableListOf<String>()
+        var publishFailure: Throwable? = null
+        var guestIdFails = false
         var published: AuthState = AuthState.Loading
 
         /** Access token → failure for [checkUser]; absent means valid. */
@@ -73,6 +78,7 @@ class AuthSessionDriverTest {
         override fun chainEnded() { hooks += "chainEnded" }
 
         override fun publish(state: AuthState) {
+            publishFailure?.let { throw it }
             hooks += "publish:${describe(state)}"
             published = state
             log += "publish:${describe(state)}"
@@ -121,6 +127,7 @@ class AuthSessionDriverTest {
 
         override fun saveGuestId(guestId: String) {
             log += "saveGuest:$guestId"
+            if (guestIdFails) throw IllegalStateException("guest id not durable")
             diskGuestId = guestId
             if (guestSaveFailsAfterStoring) throw IllegalStateException("guest id flush failed")
         }
@@ -157,7 +164,7 @@ class AuthSessionDriverTest {
             return checkUserIds[accessToken]
         }
 
-        override fun log(message: String) = Unit
+        override fun log(message: String) { logged += message }
         val traced = mutableListOf<String>()
         override fun trace(line: String) {
             traced += line
@@ -182,7 +189,7 @@ class AuthSessionDriverTest {
         override suspend fun ensureTvLoginScaffold() { log += "scaffold" }
     }
 
-    private class Rig(
+    internal class Rig(
         val scope: TestScope,
         owner: String? = null,
         guestId: String? = null,
@@ -214,7 +221,7 @@ class AuthSessionDriverTest {
         }
     }
 
-    private companion object {
+    internal companion object {
         fun session(user: String?, rt: String, anonymous: Boolean = false) = UserSession(
             accessToken = "at-$rt",
             refreshToken = rt,
