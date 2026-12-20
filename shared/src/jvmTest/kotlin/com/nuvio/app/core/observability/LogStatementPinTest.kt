@@ -23,22 +23,28 @@ internal object MainSources {
 
 /**
  * O3a-log I4 (brief 1.1, 2.3): each statement below is pinned whole: the file holds its full source
- * text exactly once, so a reverted or appended interpolation fails. Every string-typed interpolation
- * has a closed provenance, pinned by the caller scans below:
+ * text exactly once, so a reverted or appended interpolation fails. What each interpolation is, as
+ * read from the code (the scans below check spelling only):
  *
  * - library push: `profileId` is an `Int` (`snapshot.token.profileId`);
- * - persist queue: `name` is a string literal at both production constructions; `writeId` a `Long`;
- *   the class name is code metadata (decision FB), not a closed set;
- * - collector: `provider` is a literal or `providerId.storageId` (pinned by
- *   [TrackingProviderStorageIdPinTest]), `site` a literal, at every caller;
+ * - persist queue: `name` is spelled as a string literal at both production constructions;
+ *   `writeId` is a `Long`; the class name is code metadata (decision FB);
+ * - collector: `provider` is spelled as a literal or `providerId.storageId`, `site` as a literal;
  * - quarantine: slots, days and counts are numbers; `ruleWord` maps to `L1`, `L3` or `other`;
  * - `AD:183`: a fixed sentence and a `Duration`.
  *
  * A regression aid for the named statements only; a line added elsewhere is not covered. The caller
- * scans are a regression aid for ordinary call shapes, with two stated limits (Codex r2, decision GI):
- * an escaped identifier (a name in backticks is skipped as a doc reference, though it is also valid
- * code), and a call through another receiver spelling (an alias, a bound reference) or an unqualified
- * call inside an extension is not seen as a mention.
+ * scans count ordinary calls and constructions and check each argument's spelling; they do not
+ * establish the type or origin of a value. Stated limits (Codex r2 and r3, decision GI):
+ *
+ * - an escaped identifier: a name in backticks is skipped as a doc reference, though it is also
+ *   valid code;
+ * - another receiver spelling (an alias, a bound reference) or an unqualified call inside an
+ *   extension is not seen as a mention;
+ * - a forwarding helper that passes a free value to an unchanged call is not seen;
+ * - a property is matched by spelling, not type: any `providerId` whose `storageId` is a free
+ *   string passes;
+ * - generated sources (the directory `shared/build.gradle.kts` adds to `commonMain`) are not walked.
  */
 class LogStatementPinTest {
     private val pinned = listOf(
@@ -81,7 +87,8 @@ class LogStatementPinTest {
     }
 
     /**
-     * Every `collectSurviving` call: a literal or `providerId.storageId` provider, a literal site.
+     * Every `collectSurviving` call spells its provider as a literal or `providerId.storageId` and
+     * its site as a literal (spelling only; see the class's limits).
      * The count rule (Codex r1): every mention of the name in main sources, outside backticks and
      * less its one declaration, must be one of the validated calls, so a call the pattern cannot
      * parse (a nested expression, a function reference) fails instead of slipping past.
@@ -102,7 +109,7 @@ class LogStatementPinTest {
     }
 
     /**
-     * Every production `OwnerPersistQueue` construction names its queue with a string literal. The
+     * Every production `OwnerPersistQueue` construction spells its name as a string literal. The
      * count rule: every mention outside imports and backticks, less the class's one declaration, must
      * be a validated construction (non-nested type arguments, a literal name), so an unparsed one
      * fails; the queue's own file is scanned too (Codex r2), so a factory there is a mention.
@@ -130,7 +137,10 @@ class LogStatementPinTest {
     private fun mention(name: String) = Regex("""(?<!`)\b$name\b(?!`)""")
 }
 
-/** O3a-log I4: the provider values a collector line can print are this closed list. */
+/**
+ * O3a-log I4: `TrackingProviderId`'s storage ids are these three. This is what a collector line prints
+ * when its `providerId` is that type; the caller scan checks spelling, not type.
+ */
 class TrackingProviderStorageIdPinTest {
     @Test
     fun theProviderStorageIdsAreTheseThree() {
