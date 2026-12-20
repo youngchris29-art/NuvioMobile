@@ -159,6 +159,7 @@ object WatchStateOwner {
     // ---- Wiring (set by the tvOS installer; tests replace them).
     internal var stores: OwnedStores? = null
     internal var profileState: () -> ProfileState = { ProfileRepository.state.value }
+    /** BUG-304: the scope the default reload launch uses; a test seam (R11c). Production never cancels it. */
     internal var reloadScope: CoroutineScope = scope
     internal var launchReload: (SelectRequest, Long) -> Unit = ::launchReloadDefault
 

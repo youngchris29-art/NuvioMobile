@@ -339,6 +339,23 @@ class HeldReloadRealBarrierTest {
 
     // ===================================================================== after Exhausted (R9)
 
+    /**
+     * Mutation 11's direct killer: the stamp reports a change only when the stored token went from one token to a
+     * different one. R8 cannot see an always-true stamp, because its retry settles while its own request is still in
+     * flight (T13); R5b sees it through an unchanged settle after a refused end.
+     */
+    @Test
+    fun r8b_theStampReportsOnlyAChangeFromOneTokenToAnother() {
+        val user = "user-stamp-test"
+        val account = com.nuvio.app.core.identity.AccountKey.Account(user)
+        ProfileRepository.setStateForTest(com.nuvio.app.features.profiles.ProfileState(isLoaded = true), user)
+        kotlin.test.assertFalse(ProfileRepository.stampListForToken(AccountToken(account, 1)), "a first stamp is not a change")
+        kotlin.test.assertFalse(ProfileRepository.stampListForToken(AccountToken(account, 1)), "an unchanged restamp is not a change")
+        kotlin.test.assertTrue(ProfileRepository.stampListForToken(AccountToken(account, 2)), "a new token is a change")
+        ProfileRepository.setStateForTest(com.nuvio.app.features.profiles.ProfileState(isLoaded = true), "user-other")
+        kotlin.test.assertFalse(ProfileRepository.stampListForToken(AccountToken(account, 3)), "a list loaded for another user is not stamped")
+    }
+
     @Test
     fun r9_aNoOpGuestPublicationAfterExhaustedRequestsOnceAndInstalls() {
         guestHeldWithRetryQueued("R9")
