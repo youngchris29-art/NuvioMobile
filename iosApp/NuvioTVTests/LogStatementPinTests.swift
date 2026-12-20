@@ -5,7 +5,11 @@ import XCTest
 /// `SessionLog` enum is pinned whole (every helper and `emit`'s `print`), and its two string inputs
 /// have closed provenance: `start`'s `via` is passed only `"autoenter"` or `"picker"` through
 /// `ContentView.enterProfile`, and `dropLate` is called only with literals, at four callers. A
-/// regression aid for the named statements; other `print` lines are not covered.
+/// regression aid for the named statements; other `print` lines are not covered. The caller scans
+/// are a regression aid for ordinary call shapes, with two stated limits (Codex r2, decision GI): an
+/// escaped identifier (a name in backticks is skipped as a doc reference, though it is also valid
+/// code), and a call through another receiver spelling (`SessionLog.self` bound to a variable, an
+/// alias) or an unqualified call inside an extension is not seen as a mention.
 final class LogStatementPinTests: XCTestCase {
     private static let appRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("NuvioTV")
