@@ -9,7 +9,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** Spec 2.10, "A profile replaced while it is loaded": None / Replaced / SlotGone over every list shape. */
+/** Spec 2.10, "A profile replaced while it is loaded": None / Replaced / SlotGone over every list shape; O1b2 D11 StampedOther over every list account. */
 class ListChangeDecisionTest {
 
     private val acct = AccountKey.Account("a")
@@ -21,8 +21,10 @@ class ListChangeDecisionTest {
     private fun loads(): List<LoadState> = buildList {
         add(LoadState.Unloaded(3))
         add(LoadState.Held(acct, loadedSlot, 3))
-        for (inc in incarnations) add(LoadState.Loaded(ProfileRef(acct, loadedSlot, inc), 3))
+        for (inc in incarnations) for (stamped in listOf(false, true)) add(LoadState.Loaded(ProfileRef(acct, loadedSlot, inc), 3, listStamped = stamped))
     }
+
+    private val listAccounts: List<AccountKey?> = listOf(null, acct, AccountKey.Account("other"))
 
     /** Every list over slots 1..3: each slot absent or present with each incarnation or blank, in both orders. */
     private fun lists(): List<List<ListedRow>> {
@@ -36,8 +38,9 @@ class ListChangeDecisionTest {
         return out
     }
 
-    private fun oracle(load: LoadState, list: List<ListedRow>): ListChange {
+    private fun oracle(load: LoadState, list: List<ListedRow>, listAccount: AccountKey? = null): ListChange {
         if (load !is LoadState.Loaded) return ListChange.None
+        if (!load.listStamped && listAccount != null && listAccount != load.ref.account) return ListChange.StampedOther
         val listed = list.filter { it.slot == load.ref.slot }
         return when {
             listed.isEmpty() -> ListChange.SlotGone
@@ -49,11 +52,11 @@ class ListChangeDecisionTest {
     @Test
     fun matchesTheSpecForEveryLoadAndList() {
         var n = 0
-        for (load in loads()) for (list in lists()) {
-            assertEquals(oracle(load, list), ListChangeDecision.decide(load, list), "load=$load list=$list")
+        for (load in loads()) for (list in lists()) for (listAccount in listAccounts) {
+            assertEquals(oracle(load, list, listAccount), ListChangeDecision.decide(load, list, listAccount), "load=$load list=$list account=$listAccount")
             n++
         }
-        assertEquals(5 * 5 * 5 * 5 * 2, n)
+        assertEquals(8 * 3 * 5 * 5 * 5 * 2, n)
     }
 
     @Test
@@ -73,7 +76,18 @@ class ListChangeDecisionTest {
                 ListChange.None -> assertEquals(load.ref.incarnation, row?.incarnation, "load=$load list=$list").also { assertTrue(row != null) }
                 ListChange.SlotGone -> assertEquals(null, row)
                 ListChange.Replaced -> assertTrue(row != null && row.incarnation != load.ref.incarnation)
+                ListChange.StampedOther -> error("no list account was passed")
             }
+        }
+    }
+
+    /** O1b2 D11: only an unstamped load meets StampedOther, only for another account's list, whatever the rows. */
+    @Test
+    fun stampedOtherOnlyForAnUnstampedLoadAndAnotherAccountsList() {
+        for (load in loads()) for (list in lists()) for (listAccount in listAccounts) {
+            val stampedOther = ListChangeDecision.decide(load, list, listAccount) == ListChange.StampedOther
+            val expected = load is LoadState.Loaded && !load.listStamped && listAccount != null && listAccount != acct
+            assertEquals(expected, stampedOther, "load=$load account=$listAccount")
         }
     }
 

@@ -78,7 +78,8 @@ sealed interface LoadState {
         val retries: Int = 0,
     ) : LoadState
 
-    data class Loaded(val ref: ProfileRef, override val seq: Long) : LoadState
+    /** [listStamped] (O1b2 D11): the list the install revalidated was stamped; set at install, and by a same-account stamp. */
+    data class Loaded(val ref: ProfileRef, override val seq: Long, val listStamped: Boolean = false) : LoadState
 }
 
 /** What a piece of work is bound to (2.3). */

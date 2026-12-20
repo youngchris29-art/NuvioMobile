@@ -1,6 +1,16 @@
 package com.nuvio.app.features.watchstate
 
 import com.nuvio.app.core.identity.AccountKey
+import com.nuvio.app.core.identity.IdentityBarrier
+import com.nuvio.app.core.identity.TransitionResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.SelectOrigin
@@ -114,6 +124,48 @@ class WatchStateOwnerHoldRetryTest {
             WatchStateOwner.sectionCurrent("late") { store.put(it, "late") },
             "[Codex r8 P2 b] an exhausted hold still refuses sections (seq ${second.seq})",
         )
+    }
+
+    /**
+     * O1b2, batch row 15, real-seam test (b): the hold's one retry is the real `IdentityBarrier.selectProfile` on the
+     * lane, whose scope is replaced by a virtual clock (`replaceLaneScopeForTest`). An auth window stays open past the
+     * barrier's drain deadline, so the retry is refused without running the load: the slot stays held (its retry not
+     * consumed, no second request), and the existing list exit still requests a reload.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun b3_aRetryRefusedAtTheBarriersDrainDeadlineLeavesTheSlotHeldWithItsListExit() {
+        val lane = TestScope()
+        IdentityBarrier.replaceLaneScopeForTest(lane)
+        try {
+            val results = mutableListOf<TransitionResult>()
+            var requests = 0
+            startWithStaleFile()
+            WatchStateOwner.launchReload = { request -> requests++; lane.launch { results += IdentityBarrier.selectProfile(request) } }
+            store.quarantineFails = true
+            h.loadInApply(1)
+            assertLeftLive("b3 hold", retries = 0)
+            assertEquals(1, requests, "[b3] the one retry was requested")
+
+            h.setRuntime(h.closed(1)) // an auth window opens and stays open
+            lane.runCurrent()
+            assertTrue(results.isEmpty(), "[b3] the retry waits for the window")
+            lane.advanceTimeBy(IdentityBarrier.drainDeadlineMs + 1)
+            lane.runCurrent()
+            val result = results.single()
+            assertTrue(result !is TransitionResult.Done, "[b3] the retry is refused at the drain deadline: $result")
+            assertEquals(1, store.quarantineAttempts.size, "[b3] the refused retry never ran the load")
+            assertLeftLive("b3 after the refusal", retries = 0)
+
+            h.setRuntime(h.open(1))
+            IdentityLocks.withCommit {
+                h.relist(1, "srv-c")
+                WatchStateOwner.onListPublishedLocked()
+            }
+            assertEquals(2, requests, "[b3] the list exit still requests the reload")
+        } finally {
+            IdentityBarrier.replaceLaneScopeForTest(CoroutineScope(SupervisorJob() + Dispatchers.Default))
+        }
     }
 
     @Test

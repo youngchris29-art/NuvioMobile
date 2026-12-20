@@ -90,7 +90,7 @@ object IdentityBarrier {
     private val log = Logger.withTag("Identity")
 
     /** The lane's own scope: a cancelled caller stops waiting, the transition continues (P3). */
-    private val scope: CoroutineScope =
+    private var scope: CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.Default + uncaughtCoroutineLogger("IdentityBarrier"))
 
     /**
@@ -109,8 +109,16 @@ object IdentityBarrier {
     )
 
     /** The single lane coroutine; started by the first request. */
-    private val consumer: Job = scope.launch(start = CoroutineStart.LAZY) {
+    private var consumer: Job = launchConsumer()
+    private fun launchConsumer(): Job = scope.launch(start = CoroutineStart.LAZY) {
         for (request in lane) process(request)
+    }
+
+    /** Tests only (O1b2, batch row 15): the lane's scope (a virtual clock) and its consumer, replaced together. */
+    internal fun replaceLaneScopeForTest(testScope: CoroutineScope) {
+        consumer.cancel()
+        scope = testScope
+        consumer = launchConsumer()
     }
 
     /** One request, start to end, on the single lane coroutine. */

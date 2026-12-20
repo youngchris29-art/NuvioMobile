@@ -676,7 +676,7 @@ object WatchStateOwner {
         when (val outcome = LoadReservation.decide(reservation, now)) {
             ReservationOutcome.Install -> {
                 val txn = OwnerTxn(ref, reservation.seq)
-                load = LoadState.Loaded(ref, reservation.seq)
+                load = LoadState.Loaded(ref, reservation.seq, listStamped = now.listAccount != null)
                 // D4: generations first, so the watched install binds its observer to the new one; 4.22 `Install` drops the older load's debt, failure and retry.
                 for (i in sourceGeneration.indices) sourceGeneration[i] += 1
                 pullsLocked(OwnedStoreId.Watched, PullsEvent.Install(reservation.seq))
@@ -770,6 +770,8 @@ object WatchStateOwner {
      */
     internal fun onListPublishedLocked() {
         if (!IdentityGate.barrierMode || stores == null) return
+        // O1b2 D11: before the early return for another account's list.
+        if (onListStampedLocked()) return
         val state = profileState()
         val current = load
         val loadAccount = when (current) {
@@ -782,6 +784,7 @@ object WatchStateOwner {
         val rows = state.profiles.map { ListedRow.of(loadAccount, it) }
         when (ListChangeDecision.decide(current, rows)) {
             ListChange.Replaced -> markReplacedLocked("list published")
+            ListChange.StampedOther -> Unit // decided by onListStampedLocked above (no list account passed here)
             ListChange.SlotGone -> {
                 val loaded = current as LoadState.Loaded
                 log.i { "[WatchState] loaded slot ${loaded.ref.slot} removed from the list: held" }
@@ -794,11 +797,32 @@ object WatchStateOwner {
         }
     }
 
-    private fun markReplacedLocked(why: String) {
+    /**
+     * O1b2 D11, in a commit section that stamps the list: a load installed under an unstamped list is held once the
+     * list is stamped for another account (StampedOther), with a reload after the unlock when [reload]; the account
+     * hook passes false, its window's fan-out being the load. A same-account stamp sets the flag only. True when held.
+     */
+    internal fun onListStampedLocked(reload: Boolean = true): Boolean {
+        if (!IdentityGate.barrierMode || stores == null) return false
+        val current = load as? LoadState.Loaded ?: return false
+        val listAccount = profileState().listToken?.account ?: return false
+        if (listAccount == current.ref.account) {
+            if (!current.listStamped) load = current.copy(listStamped = true)
+            return false
+        }
+        if (ListChangeDecision.decide(current, emptyList(), listAccount) != ListChange.StampedOther) return false
+        // The reload below always finds reloadRequestedFor null, so it is never deduped: every install clears the key,
+        // an unstamped list requests nothing (selectRequest needs a token), and a same-account stamp sets listStamped
+        // before StampedOther could fire. A change to either fact needs the account in the key (ListStampedReloadTest).
+        markReplacedLocked("list stamped for another account", reload)
+        return true
+    }
+
+    private fun markReplacedLocked(why: String, reload: Boolean = true) {
         val loaded = load as? LoadState.Loaded ?: return
         log.i { "[WatchState] profile replaced ($why): ${loaded.ref} held" }
         load = LoadState.Held(loaded.ref.account, loaded.ref.slot, loaded.seq)
-        requestReloadLocked(loaded.ref.slot, why)
+        if (reload) requestReloadLocked(loaded.ref.slot, why)
     }
 
     /** Y: a select of [slot]'s current row, origin IncarnationChanged, launched after the outermost unlock; once per row. */

@@ -231,7 +231,7 @@ object ProfileRepository {
 
     /** The settle callback: applied only while [token] is still current (a later settle wins). */
     internal fun stampListIfCurrent(token: AccountToken) {
-        IdentityGate.commitAccount(token, "stampList") { stampListForToken(token) }
+        IdentityGate.commitAccount(token, "stampList") { stampListForToken(token).also { WatchStateOwner.onListStampedLocked() } }
     }
 
     /** Fork (W2, 5.2): the active profile was removed remotely; the slot number stays. */

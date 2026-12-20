@@ -244,6 +244,8 @@ internal object IdentityAccountHooks {
     private fun loadAndFanOut(account: AccountKey, ownerId: String) {
         ensureLoaded(ownerId)
         stampList(AccountToken(account, IdentityRuntime.authSerial()))
+        // O1b2 D11: the outgoing load is held from the stamp; the window's fan-out is the load, so no reload.
+        IdentityLocks.withCommit { WatchStateOwner.onListStampedLocked(reload = false) }
         resetAddons()
         val failed = fanOut(activeSlot())
         // Rule B: a must-succeed step failed, so the hook throws and the window recovers.
