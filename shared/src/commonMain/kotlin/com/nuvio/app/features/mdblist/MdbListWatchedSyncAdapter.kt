@@ -38,10 +38,9 @@ class MdbListWatchedSyncAdapter internal constructor(
         val scope = scope(profileId)
         sync.refresh(TrackingRefreshIntent.AUTOMATIC)
         if (sync.currentScope() != scope) throw CancellationException("MDBList account changed")
-        val state = sync.state.value
-        if (!state.hasLoaded && state.error != null) throw MdbListApiException(code = "sync_unavailable")
+        // O3a-mdb-min F1: no empty or self-written success; only an initialised snapshot's rows for this scope.
+        val projection = sync.projectionFor(scope) ?: throw MdbListApiException(code = "sync_unavailable")
         // Upstream 9c2d09027: the list is rebuilt only when the projection or a remap changed.
-        val projection = sync.currentProjection()
         val mappings = episodeMappings.remapped()
         if (mappings.isEmpty()) return projection.watchedItems
         return watchedItemsCache.get(projection, mappings) {

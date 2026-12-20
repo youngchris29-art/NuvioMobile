@@ -6,7 +6,9 @@ enum class MdbListSyncError { UNAVAILABLE, INVALID_RESPONSE, RATE_LIMIT, AUTHORI
 
 internal data class MdbListProgressState(
     val scope: MdbListAuthScope? = null,
-    val projection: MdbListProgressProjection = MdbListProgressProjection.Empty
+    val projection: MdbListProgressProjection = MdbListProgressProjection.Empty,
+    /** O3a-mdb-min: the published snapshot's own [MdbListSyncSnapshot.isInitialized], read with the scope in one value. */
+    val initialized: Boolean = false,
 )
 
 data class MdbListSyncState(

@@ -43,9 +43,8 @@ class MdbListSyncRepository(
             combine(activeProfileId, auth.state) { profileId, authorization ->
                 Triple(profileId, authorization.scope, authorization.user?.id)
             }.distinctUntilChanged().collectLatest {
-                if (!matchesCurrent(mutableState.value.scope)) clearPublished()
                 try {
-                    ensureLoaded()
+                    reconcileCurrent()
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -64,10 +63,19 @@ class MdbListSyncRepository(
     internal fun currentProjection(): MdbListProgressProjection = mutableProjection.value
         .takeIf { matchesCurrent(it.scope) && auth.state.value.isAuthenticated }?.projection ?: MdbListProgressProjection.Empty
 
-    /** O3a-mdb-min red step: today's read under the new name; the wave replaces it. */
-    internal fun projectionFor(scope: MdbListAuthScope): MdbListProgressProjection? = currentProjection()
+    /** O3a-mdb-min F1: an initialised snapshot's projection published for exactly [scope], while it is current; else null. */
+    internal fun projectionFor(scope: MdbListAuthScope): MdbListProgressProjection? = mutableProjection.value
+        .takeIf { it.scope == scope && it.initialized && matchesCurrent(scope) && auth.state.value.isAuthenticated }?.projection
 
     suspend fun ensureLoaded() = withContext(dispatcher) { mutex.withLock { loadCurrent() } }
+
+    /** O3a-mdb-min F2: the collector's stale clear and reload, under the same lock as every other writer. */
+    private suspend fun reconcileCurrent() = withContext(dispatcher) {
+        mutex.withLock {
+            if (!matchesCurrent(mutableState.value.scope)) clearPublished()
+            loadCurrent()
+        }
+    }
 
     fun refreshAsync(intent: TrackingRefreshIntent) {
         coroutineScope.launch { refresh(intent) }
@@ -142,7 +150,7 @@ class MdbListSyncRepository(
         checkScope(scope)
         val projection = runCatching { MdbListProgressProjection(snapshot) }.getOrNull()
         val usable = if (projection != null) snapshot else MdbListSyncSnapshot(accountId)
-        mutableProjection.value = MdbListProgressState(scope, projection ?: MdbListProgressProjection.Empty)
+        mutableProjection.value = MdbListProgressState(scope, projection ?: MdbListProgressProjection.Empty, usable.isInitialized)
         mutableState.value = MdbListSyncState(scope, usable)
         return usable
     }
@@ -162,7 +170,7 @@ class MdbListSyncRepository(
         val payload = json.encodeToString(snapshot)
         storage.save(scope.profileId, payload) { checkScope(scope) }
         checkScope(scope)
-        mutableProjection.value = MdbListProgressState(scope, projection)
+        mutableProjection.value = MdbListProgressState(scope, projection, snapshot.isInitialized)
         mutableState.value = MdbListSyncState(scope, snapshot)
     }
 
