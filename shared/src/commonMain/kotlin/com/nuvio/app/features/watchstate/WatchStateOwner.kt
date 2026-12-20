@@ -356,10 +356,7 @@ object WatchStateOwner {
         when (outcome.change) {
             AdmissionChange.None -> Unit
             AdmissionChange.MarkReplaced -> markReplacedLocked("admission $site")
-            AdmissionChange.RequestReload -> token.scope.slot.let { s ->
-                val landed = s to profileState().displayedRow(s)?.toIdentity()?.incarnation
-                stepLocked(HeldEvent.SelfHeal(keyReadLocked(s), landed), "settled elsewhere ($site)", defect = true)
-            }
+            AdmissionChange.RequestReload -> selfHealLocked(token.scope.slot, "settled elsewhere ($site)")
         }
         return when (val verdict = outcome.verdict) {
             AdmissionVerdict.Admit -> {
@@ -863,6 +860,25 @@ object WatchStateOwner {
         log.i { "[WatchState] profile replaced ($why): ${loaded.ref} held" }
         load = LoadState.Held(loaded.ref.account, loaded.ref.slot, loaded.seq)
         if (reload) stepLocked(HeldEvent.Ask(keyReadLocked(loaded.ref.slot)), why)
+    }
+
+    /**
+     * A2, the self-heal of a Loaded load whose settled scope is [slot]: the landed rule of 79dd5b36d3's requestReloadLocked,
+     * kept apart from the held path's account-sensitive read (Codex code r1, P2). It asks for the displayed row of
+     * [slot] whenever its list is stamped, a blank id included, deduped on (slot, incarnation); only the dedup field
+     * and the ticket are new.
+     */
+    private fun selfHealLocked(slot: Int, why: String) {
+        val displayed = profileState().displayedRow(slot)
+        val landed = slot to displayed?.toIdentity()?.incarnation
+        val token = displayed?.listToken
+        val read = when {
+            displayed == null -> KeyRead.Absent
+            token == null -> KeyRead.Unstamped
+            else -> KeyRead.Key(ReloadKey(token, slot, displayed.profile.id, displayed.profile.pinEnabled))
+        }
+        if (read !is KeyRead.Key) log.i { "[WatchState] reload of slot $slot not requested ($why): no stamped row" }
+        stepLocked(HeldEvent.SelfHeal(read, landed), why, defect = true)
     }
 
     /** BUG-304 (section 4): [slot]'s row as a reload reads it, account-sensitive: a signed-in row with a blank id has no ref. */
