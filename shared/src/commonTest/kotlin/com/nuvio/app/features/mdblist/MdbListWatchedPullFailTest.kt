@@ -98,11 +98,13 @@ class MdbListWatchedPullFailTest {
      * its own. Before the wave it served the row the app wrote itself. It now throws and merges
      * nothing; the row stays in the snapshot and comes back with the next successful pull.
      *
-     * Build note (2026-12-20): the spec's schedule coalesces the pull behind the failing refresh. On
-     * the test dispatcher the coalesced pull resumes before the history write's commit (traced: the
-     * pull ended, then the write saved), so it read the error-only state, case 2. The same read state
-     * is reached here without that race: the snapshot was checked a minute ago, so the failing refresh
-     * is a manual one and the pull's automatic refresh is skipped as fresh once the error is cleared.
+     * Build note (2026-12-20): the spec's schedule coalesces the pull behind the failing refresh. Codex
+     * (code round 1) reads that schedule as reachable in production: the failed refresh releases the
+     * mutex and the waiting history write commits before the coalesced pull resumes. This test does not
+     * drive it: on the test dispatcher the coalesced pull resumed first (traced: the pull ended, then
+     * the write saved) and read the error-only state, case 2. It drives the same read state instead:
+     * the snapshot was checked a minute ago, so the failing refresh is a manual one and the pull's
+     * automatic refresh is skipped as fresh once the error is cleared.
      */
     @Test
     fun aRowWrittenIntoAnUninitialisedSnapshotIsNotServedUntilASyncCompletes() = runTest {

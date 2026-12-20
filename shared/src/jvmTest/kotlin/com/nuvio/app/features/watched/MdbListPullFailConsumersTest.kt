@@ -13,7 +13,9 @@ import com.nuvio.app.features.tracking.TrackingProviderRegistry
 import com.nuvio.app.features.tracking.TrackingWatchedProvider
 import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator
+import com.nuvio.app.features.watchprogress.toStoredStamp
 import com.nuvio.app.features.watchstate.OwnerFixture
+import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.awaitOwnerJobsQuiet
 import com.nuvio.app.features.watchstate.rules.OwedPullJobOutcome
@@ -25,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.AfterTest
@@ -126,15 +129,26 @@ class MdbListPullFailConsumersTest {
         assertTrue(error is MdbListApiException && error.code == "sync_unavailable", "the pull did not fail with sync_unavailable: $error")
     }
 
-    /** The owned pull (barrier mode): the job ends `Failed` and the view gains nothing from MDBList. */
+    /**
+     * The owned pull (barrier mode): the job ends `Failed`, the view gains nothing from MDBList, and a
+     * MDBList row the slot already held ("kept", on disk before the load) is still there.
+     */
     @Test
     fun anOwnedPullOfAnUnservableProjectionEndsFailedAndMergesNothing() {
+        val ref = checkNotNull(ProfileRef.of(OwnerFixture.account, OwnerFixture.row(1)))
+        val kept = WatchedItem(id = "kept", type = "movie", name = "Movie kept", markedAtEpochMs = 1_700_000_000_000L)
+        val payload = StoredWatchedPayload(
+            providerPayloads = mapOf(TrackingProviderId.MDBLIST.storageId to StoredProviderWatchedPayload(items = listOf(kept))),
+            owner = ref.toStoredStamp(),
+        )
+        WatchedStorage.saveKey(watchedPayloadKey(1), Json { encodeDefaults = true }.encodeToString(payload))
         OwnerFixture.enter(slot = 1, watchedPull = { _, _, _ -> runnerCalls.incrementAndGet(); null })
         val seq = assertNotNull(WatchStateOwner.loadedSeq())
         eventually("the fixture driver's first owed pull started") { runnerCalls.get() >= 1 }
         awaitOwnerJobsQuiet("the fixture driver's first owed pull")
         assertTrue(WatchedRepository.activateSourceFor(seq, WatchProgressSource.MDBLIST))
         val before = WatchStateOwner.view.value.watched.watchedKeys
+        assertTrue(watchedItemKey("movie", "kept") in before, "the fixture's MDBList row was not loaded: $before")
 
         val end = runBlocking { WatchedRepository.refreshWatchedFor(seq, forceSnapshot = true) }
 

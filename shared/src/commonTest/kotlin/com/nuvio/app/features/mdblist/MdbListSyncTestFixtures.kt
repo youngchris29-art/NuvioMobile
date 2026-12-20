@@ -112,16 +112,11 @@ internal class MdbListSyncTestHarness(coroutineScope: CoroutineScope) {
     private val switchJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     /**
-     * BUG-282 (pre-existing, MDBList wave): MdbListSyncRepository's collector clears the published
-     * projection and reloads it on every sign-in generation change (a switch's `connected()` or
-     * `selectProfile`), and its stale check and clear run outside the repository mutex. A load the test
-     * runs itself (`ensureLoaded`) can publish between that check and that clear and be wiped, and the
-     * row can be present before the clear lands (O1b 12-18, solo run 1; O1b 12-19, ProviderCachedFirstTest in
-     * a full run). So a test does not load the repository itself after a switch: it waits until the
-     * collector's own load has published the current scope with [expected] rows ([rows], the caller's
-     * provider snapshot), which comes after the collector's clear. This is that wait, not slack. It goes away
-     * when the MDBList wave moves the collector's stale check and clear under the repository mutex.
-     * Fails by [what] after 10 s.
+     * Waits until the sync collector's own load has published the current scope with [expected] rows
+     * ([rows], the caller's provider snapshot). Written for BUG-282, when the collector's stale clear ran
+     * outside the repository mutex and could wipe a load the test ran itself. Since O3a-mdb-min (F2) the
+     * collector clears and reloads under the mutex, so that race is gone; the wait is kept, and is now
+     * only a wait for the collector's load. Fails by [what] after 10 s.
      */
     suspend fun awaitCollectorPublished(what: String, expected: Int = 1, rows: () -> Int) = withContext(Dispatchers.Default) {
         val start = TimeSource.Monotonic.markNow()
