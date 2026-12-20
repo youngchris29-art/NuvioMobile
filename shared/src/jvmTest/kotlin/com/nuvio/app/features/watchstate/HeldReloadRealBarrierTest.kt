@@ -2,9 +2,12 @@ package com.nuvio.app.features.watchstate
 
 import com.nuvio.app.core.identity.AccountToken
 import com.nuvio.app.core.identity.IdentityBarrier
+import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityImmediate
 import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.core.identity.IdentityPhase
 import com.nuvio.app.core.identity.IdentityProfileOps
+import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.SelectRequest
 import com.nuvio.app.core.identity.TransitionResult
 import com.nuvio.app.core.identity.resetProfilesForTest
@@ -17,6 +20,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 
 /**
  * O1b2 Codex code round 3, finding 1, as a pin for option D (decision DL): a quarantine that keeps failing gets its one
@@ -35,6 +39,9 @@ class HeldReloadRealBarrierTest {
     private val requestCount = java.util.concurrent.atomic.AtomicInteger()
     private val requests get() = requestCount.get()
     private var savedOps: IdentityProfileOps? = null
+
+    /** Each token the settle callback received, in order (round 5 finding 1: the callback must have run). */
+    private val settledTokens = java.util.concurrent.CopyOnWriteArrayList<AccountToken>()
 
     /** More requests than this are not launched: a loop stops here instead of spinning the lane forever. */
     private val cap = 6
@@ -86,6 +93,8 @@ class HeldReloadRealBarrierTest {
     /**
      * Finding 1: a quarantine that always fails gets its one retry and then stays held. The retry's apply settles to
      * Open, whose production callback re-stamps the unchanged list; that no-op stamp must not request another select.
+     * Codex round 5 finding 1: the pin first shows the retry ran to its end and its Open reached the callback, with the
+     * current token, so "no further request" is not met by a retry that failed before the callback could run.
      */
     @Test
     fun aLastingQuarantineFailureGetsOneRetryEvenWithTheProductionSettleCallback() {
@@ -94,13 +103,23 @@ class HeldReloadRealBarrierTest {
         h.store.seedFile(1, refA, listOf("a-1"))
         ProfileRepository.setStateForTest(listOf1(h.row(1, "srv-b")), (h.account as com.nuvio.app.core.identity.AccountKey.Account).userId)
         wireRealBarrier()
-        IdentityImmediate.onAccountTokenSettled = { ProfileRepository.stampListIfCurrent(it) }
+        IdentityImmediate.onAccountTokenSettled = { token ->
+            settledTokens += token
+            ProfileRepository.stampListIfCurrent(token)
+        }
         h.store.quarantineFails = true
 
         h.loadInApply(1) // meets A's file under srv-b: the quarantine fails, the slot holds and asks its one retry
         assertEquals(1, requests, "the hold's one retry")
+        val settledBefore = settledTokens.size
         runQueued()
 
+        assertEquals(1, results.size, "the retry's select ran, once")
+        assertIs<TransitionResult.Done>(results.single(), "the retry's select completed")
+        assertIs<IdentityPhase.Open>(IdentityRuntime.snapshot().phase, "the retry settled to Open")
+        val current = assertNotNull(IdentityGate.currentAccountToken(), "an Open barrier has a current account token")
+        val settledByRetry = settledTokens.drop(settledBefore)
+        assertEquals(listOf(current), settledByRetry, "the settle callback's calls for the retry's Open, with the current token")
         assertEquals(
             1, requests,
             "an exhausted hold asks for no further select (requests $requests, selects run ${results.size}, " +

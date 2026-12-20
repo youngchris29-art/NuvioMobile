@@ -52,6 +52,11 @@ import kotlin.test.assertTrue
  * under the list's account; a stamp never decides it. The "option D" tests run every request the owner asked for
  * through the real `IdentityBarrier.selectProfile` ([runRequestsUnder]). The landed gaps (a PIN-only change and the
  * others) are pinned as landed and belong to the parked held-reload wave (BUG-304).
+ *
+ * Codex round 5 finding 3: in commonTest, so the owner's locks, the barrier's lane and the account hook run on the
+ * Apple target too (the tvOS leg). The one JVM-only part is the reflective read of the owner's private dedup key
+ * ([readReloadKey]); the five tests that check it (the stamp, the published list, the replacement, the install that
+ * clears the key and the account hook) check it on the JVM and run the rest of their scenario on both.
  */
 class ListStampedReloadTest {
     private val h = OwnerHarness()
@@ -79,11 +84,11 @@ class ListStampedReloadTest {
         return ref
     }
 
-    /** The owner's private dedup key (jvmTest only, read reflectively; no production seam). */
-    private fun reloadKey(): Any? =
-        WatchStateOwner::class.java.getDeclaredField("reloadRequestedFor").apply { isAccessible = true }.get(WatchStateOwner)
-
-    private fun assertNullKey(step: String) = assertNull(reloadKey(), "$step: StampedOther must find a null dedup key")
+    /** The owner's private dedup key, checked where the platform can read it ([readReloadKey]: the JVM only). */
+    private fun assertNullKey(step: String) {
+        val read = readReloadKey()
+        if (read is ReloadKeyRead.Read) assertNull(read.key, "$step: StampedOther must find a null dedup key")
+    }
 
     private fun openUnder(account: AccountKey): BarrierState =
         BarrierState.initial(1).copy(scope = IdentityScope(account, 1), latestAccount = account, epoch = IdentityEpoch(1))
@@ -193,7 +198,7 @@ class ListStampedReloadTest {
             WatchStateOwner.onListPublishedLocked()
         }
         assertEquals(1, h.reloads.size, "the stamped replacement requested its reload")
-        assertTrue(reloadKey() != null, "that request set the dedup key")
+        (readReloadKey() as? ReloadKeyRead.Read)?.let { assertNotNull(it.key, "that request set the dedup key") }
         h.setRows(listOf(h.row(1, "srv-a2")), 1, token = null)
         h.load()
         assertEquals(false, (h.loaded() as LoadState.Loaded).listStamped)

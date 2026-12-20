@@ -11,8 +11,17 @@ import com.nuvio.app.core.identity.IdentityPhase
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.TransitionKind
+import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
+import com.nuvio.app.features.tracking.TrackingAuthProvider
+import com.nuvio.app.features.tracking.TrackingCapability
+import com.nuvio.app.features.tracking.TrackingProviderDescriptor
+import com.nuvio.app.features.tracking.TrackingProviderId
+import com.nuvio.app.features.tracking.TrackingProviderRegistry
+import com.nuvio.app.features.tracking.TrackingProgressProvider
+import com.nuvio.app.features.tracking.TrackingProgressSnapshot
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tracking.WatchProgressSource
+import com.nuvio.app.features.trakt.TraktProgressRepository
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
 import com.nuvio.app.features.watchprogress.RecordingSyncAdapter
@@ -29,7 +38,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -92,15 +104,22 @@ class OwedPullsOwnerTest {
                 PullJobEnd(t.stamp, OwedPullJobOutcome.Failed)
             } else {
                 val applied = WatchStateOwner.section(Binding.Load(s), "test.pulled") { WatchStateOwner.markPulledLocked(t) }
+                if (applied is SectionResult.Done) synchronized(lock) { appliedTicketGenerations += t.sourceGeneration }
                 afterMark?.await()
                 PullJobEnd(t.stamp, if (applied is SectionResult.Done) OwedPullJobOutcome.Succeeded else OwedPullJobOutcome.Obsolete(PullDropReason.StaleLoad))
             }
         }
     }
 
+    /** The source generation of each watched pull this runner applied, in order (round 5 finding 2). */
+    private val appliedTicketGenerations = mutableListOf<Long>()
+
+    private fun appliedTicketGenerations() = synchronized(lock) { appliedTicketGenerations.toList() }
+
     @AfterTest
     fun tearDown() {
         IdentityLocks.lockTraceForTest = null
+        traktGate?.complete(Unit)
         gate?.complete(Unit)
         afterMark?.complete(Unit)
         owedRunHold?.complete(Unit)
@@ -111,9 +130,14 @@ class OwedPullsOwnerTest {
             sourceBefore?.let { TrackingSettingsRepository.setWatchProgressSource(it, 1) }
             sourceBefore = null
         } finally {
-            OwnerFixture.exit(slot = 1)
-            originalAdapter?.let { WatchProgressRepository.syncAdapter = it }
-            originalMetaFetcher?.let { WatchProgressRepository.metaFetcher = it }
+            try {
+                traktRestore?.invoke()
+            } finally {
+                traktRestore = null
+                OwnerFixture.exit(slot = 1)
+                originalAdapter?.let { WatchProgressRepository.syncAdapter = it }
+                originalMetaFetcher?.let { WatchProgressRepository.metaFetcher = it }
+            }
         }
     }
 
@@ -884,9 +908,12 @@ class OwedPullsOwnerTest {
     }
 
     /** A change while J holds: the observer's emission is consumed by J (its `Request(Owed)` only re-wakes J). */
-    private fun changeConsumedByTheOwedJob(source: WatchProgressSource) {
+    private fun changeConsumedByTheOwedJob(source: WatchProgressSource) = changeConsumedByTheOwedJob { setSource(source) }
+
+    /** As above, for any [change] the observer's context reads (round 5 finding 2: a tracker's sign-in). */
+    private fun changeConsumedByTheOwedJob(change: () -> Unit) {
         val consumed = armCommitFrom("runOwedPullIfNeeded")
-        setSource(source)
+        change()
         awaitCommitFrom(consumed, "the observer's emission never reached the owner as Request(Owed) while the owed job ran")
     }
 
@@ -1030,5 +1057,138 @@ class OwedPullsOwnerTest {
         assertEquals(1, progressPulls(), "progress pulls: the owed job's only; the follow-up for the applied context refreshed")
         assertEquals(1, fetches(), "watched fetches: the failed return's only")
         assertTrue(retryDelay != null, "D7 scheduled its retry")
+    }
+
+    // ================================================================== O1b2 W4, Codex round 5 finding 2
+    // The cases above change only the requested source; the effective source stays Nuvio Sync. Here a tracker signs in
+    // or out while the owed job runs, so the follow-up's context has a new EFFECTIVE source: it must activate that
+    // source on both stores (each store's source generation moves once) and pull both under the new generation, once.
+    //
+    // The tracker is Trakt with a sign-in the test switches, and no network: every owned progress refresh re-registers
+    // Trakt's real progress provider (ensureTrackingProvidersRegistered) and then loads every registered sign-in
+    // (TrackingProviderRegistry.ensureLoaded) before it picks the provider, so the fake sign-in's load puts the offline
+    // progress provider back each time. Trakt's own auth registers once (its object's init), so the fake sign-in stays.
+    // The offline provider's refresh succeeds with no rows, counts itself and holds on [traktGate]; Trakt's own
+    // repository gets no headers, so any real Trakt refresh returns before it builds a request.
+
+    private class OfflineTraktProgress(real: TrackingProgressProvider, private val onRefresh: suspend () -> Unit) : TrackingProgressProvider by real {
+        override fun ensureLoaded() = Unit
+        override fun onActivated() = Unit
+        override suspend fun refresh(force: Boolean, sourceChanged: Boolean) = onRefresh()
+        override fun snapshot() = TrackingProgressSnapshot(hasLoadedRemoteProgress = true)
+    }
+
+    private class SwitchableTraktAuth(signedIn: Boolean, private val progress: TrackingProgressProvider) : TrackingAuthProvider {
+        val signedIn = MutableStateFlow(signedIn)
+        override val descriptor = TrackingProviderDescriptor(
+            id = TrackingProviderId.TRAKT,
+            displayName = "Trakt",
+            capabilities = setOf(TrackingCapability.PROGRESS_READ, TrackingCapability.WATCHED_READ),
+        )
+        override val isAuthenticated: StateFlow<Boolean> = this.signedIn
+        override fun ensureLoaded() = TrackingProviderRegistry.registerProgressProvider(progress)
+        override fun onProfileChanged() = Unit
+        override fun clearLocalState() = Unit
+        override fun removeStoredProfile(profileId: Int) = Unit
+    }
+
+    @Volatile
+    private var traktRestore: (() -> Unit)? = null
+
+    @Volatile
+    private var traktGate: CompletableDeferred<Unit>? = null
+    private val traktRefreshStarted = Channel<Unit>(Channel.UNLIMITED)
+    private var traktRefreshes = 0
+
+    private fun traktRefreshes() = synchronized(lock) { traktRefreshes }
+
+    /** Trakt switchable and offline (see above), requested; tearDown restores the auth, the providers and the seams. */
+    private fun installTrakt(signedIn: Boolean): SwitchableTraktAuth {
+        ensureTrackingProvidersRegistered()
+        val original = TrackingProviderRegistry.authProvider(TrackingProviderId.TRAKT)
+        val progress = OfflineTraktProgress(checkNotNull(TrackingProviderRegistry.progressProvider(TrackingProviderId.TRAKT))) {
+            synchronized(lock) { traktRefreshes += 1 }
+            traktRefreshStarted.trySend(Unit)
+            traktGate?.await()
+        }
+        val fake = SwitchableTraktAuth(signedIn, progress)
+        traktRestore = {
+            try {
+                TraktProgressRepository.resetSeamsForTest()
+                TraktProgressRepository.resetStateForTest()
+            } finally {
+                original?.let(TrackingProviderRegistry::register)
+                ensureTrackingProvidersRegistered() // Trakt's real progress provider back
+            }
+        }
+        TraktProgressRepository.headersProvider = { null }
+        TrackingProviderRegistry.register(fake)
+        fake.ensureLoaded()
+        if (TrackingSettingsRepository.uiState.value.watchProgressSource != WatchProgressSource.TRAKT) setSource(WatchProgressSource.TRAKT)
+        return fake
+    }
+
+    private fun effective(): WatchProgressSource = WatchProgressSourceCoordinator.uiState.value.effectiveSource
+
+    /** Each store's source generation (progress, watched), read under the commit lock. */
+    private fun generations(): Pair<Long, Long> = IdentityLocks.withCommit {
+        WatchStateOwner.sourceGenerationLocked(OwnedStoreId.Progress) to WatchStateOwner.sourceGenerationLocked(OwnedStoreId.Watched)
+    }
+
+    /**
+     * The one follow-up activated [source] on both stores and pulled both under its generation: each store's generation
+     * moved once from the owed job's ([before]); the watched pulls the runner applied since [ticketsFrom] are the owed
+     * job's under the old generation and the follow-up's under the new one; the follow-up's transition refreshed both
+     * stores (a progress apply under a stale generation is refused, so a refreshed progress leg ran under the new one).
+     */
+    private fun assertOneFollowUpActivated(source: WatchProgressSource, before: Pair<Long, Long>, ticketsFrom: Int) {
+        eventually("the owed job and its follow-up ended") { jobsEnded() && !WatchProgressSourceCoordinator.uiState.value.isRefreshing }
+        assertEquals(source, effective(), "the follow-up's effective source")
+        assertEquals(true, WatchProgressSourceCoordinator.uiState.value.lastRefreshSucceeded, "the follow-up's transition did not refresh both stores")
+        assertEquals(source, WatchProgressRepository.activeSourceState.value, "the progress store's source")
+        assertEquals(source, WatchedRepository.scopeToken().source, "the watched store's source")
+        val (progressBefore, watchedBefore) = before
+        assertEquals(progressBefore + 1 to watchedBefore + 1, generations(), "each store's source generation moves once, by the follow-up's activation")
+        assertEquals(listOf(watchedBefore, watchedBefore + 1), appliedTicketGenerations().drop(ticketsFrom), "watched pulls applied: the owed job's under the old generation, the follow-up's under the new one")
+        assertEquals(2, fetches(), "watched fetches: the owed job's and the follow-up's")
+        assertEquals(listOf(seq() to "ran"), owedRuns())
+        assertFalse(owed() || progressOwed(), "a store is still owed")
+    }
+
+    /** A tracker signs in while the owed job runs: its follow-up activates the tracker and pulls through it, once. */
+    @Test
+    fun anOwedJobThatMissedATrackerSigningInActivatesTheTrackerInItsFollowUp() {
+        val trakt = installTrakt(signedIn = false)
+        enterCoordinated(signedIn = true)
+        assertEquals(WatchProgressSource.NUVIO_SYNC, effective(), "Trakt requested but signed out: Nuvio Sync is effective")
+        val traktAtEntry = traktRefreshes()
+        val ticketsFrom = appliedTicketGenerations().size
+        val held = returnAndHoldTheOwedJob() // its Nuvio Sync progress pull holds
+        val before = generations()
+        changeConsumedByTheOwedJob { trakt.signedIn.value = true }
+        held.complete(Unit)
+        assertOneFollowUpActivated(WatchProgressSource.TRAKT, before, ticketsFrom)
+        assertEquals(1, traktRefreshes() - traktAtEntry, "Trakt progress refreshes: the follow-up's, once")
+        assertEquals(0, progressPulls(), "Nuvio Sync progress pulls after the owed job's own")
+    }
+
+    /** A tracker signs out while the owed job runs: its follow-up activates Nuvio Sync and pulls through it, once. */
+    @Test
+    fun anOwedJobThatMissedATrackerSigningOutActivatesNuvioSyncInItsFollowUp() {
+        val trakt = installTrakt(signedIn = true)
+        enterCoordinated(signedIn = true)
+        assertEquals(WatchProgressSource.TRAKT, effective(), "Trakt requested and signed in: Trakt is effective")
+        val traktAtEntry = traktRefreshes()
+        while (traktRefreshStarted.tryReceive().isSuccess) Unit
+        val ticketsFrom = appliedTicketGenerations().size
+        traktGate = CompletableDeferred()
+        departAndReturn()
+        runBlocking { awaitReceive(traktRefreshStarted) } // the owed job's Trakt progress refresh holds
+        val before = generations()
+        changeConsumedByTheOwedJob { trakt.signedIn.value = false }
+        checkNotNull(traktGate).complete(Unit)
+        assertOneFollowUpActivated(WatchProgressSource.NUVIO_SYNC, before, ticketsFrom)
+        assertEquals(1, traktRefreshes() - traktAtEntry, "Trakt progress refreshes after the entry: the owed job's only")
+        assertEquals(1, progressPulls(), "Nuvio Sync progress pulls: the follow-up's, once")
     }
 }

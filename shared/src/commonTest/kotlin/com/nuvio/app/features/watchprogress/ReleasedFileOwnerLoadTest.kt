@@ -1,6 +1,5 @@
 package com.nuvio.app.features.watchprogress
 
-import com.nuvio.app.features.watched.StoredWatchedPayload
 import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.WatchedStorage
@@ -15,14 +14,14 @@ import kotlin.test.assertEquals
 
 /**
  * Codex code round 2, finding 2: [Beta29Files] put in place as a slot's live files, then the REAL profile apply
- * (OwnerFixture: barrier mode, both real stores, WatchStateOwner.load). Checks the installed rows and tracker data,
- * that both live files are still there byte for byte (the tip never rewrites a file at adoption; its next write
- * stamps it) and still read Unstamped, and that neither quarantine index changed. JVM only: the watched store's
- * tracker data is read through its private `storedPayload()`, the store's own encoding of what it holds.
+ * (OwnerFixture: barrier mode, both real stores, WatchStateOwner.load). [loadThroughOwner] checks that the load
+ * installs its ref, that both live files are still there byte for byte (the tip never rewrites a file at adoption;
+ * its next write stamps it) and still read Unstamped, and that neither quarantine index changed; each case then checks
+ * what the load installed. Shared by [ReleasedFileOwnerLoadTest] (both targets) and the JVM's
+ * `ReleasedFileWatchedPayloadTest`, which reads the watched store's private payload.
  */
-class ReleasedFileOwnerLoadTest {
-
-    private val loadSlot = 7
+internal object ReleasedFileOwnerLoad {
+    const val LOAD_SLOT = 7
 
     private object QuietWatchedAdapter : WatchedSyncAdapter {
         override suspend fun pull(profileId: Int, pageSize: Int): List<WatchedItem> = emptyList()
@@ -33,45 +32,51 @@ class ReleasedFileOwnerLoadTest {
     private fun quarantineIndexes(): List<String?> =
         listOf(progressQuarantineStore, watchedQuarantineStore).map { it.load(it.indexKey) }
 
-    /** What the watched store holds after the load, encoded by the store itself (its private `storedPayload()`). */
-    private fun watchedHeld(): StoredWatchedPayload =
-        WatchedRepository::class.java.getDeclaredMethod("storedPayload").apply { isAccessible = true }
-            .invoke(WatchedRepository) as StoredWatchedPayload
-
     /**
-     * [progress] and [watched] (null: no file) as [loadSlot]'s live files, then OwnerFixture's real profile apply of
-     * [loadSlot]: the fixture fails unless the load installs its ref. Checks every load's common facts, then [block].
+     * [progress] and [watched] (null: no file) as [LOAD_SLOT]'s live files, then OwnerFixture's real profile apply of
+     * [LOAD_SLOT]: the fixture fails unless the load installs its ref. Checks every load's common facts, then [block].
      */
-    private fun loadThroughOwner(progress: String?, watched: String?, block: () -> Unit) {
-        PersistedSignInKeys.blank("ReleasedFileOwnerLoadTest")
+    fun loadThroughOwner(progress: String?, watched: String?, block: () -> Unit) {
+        PersistedSignInKeys.blank("ReleasedFileOwnerLoad")
         val savedAdapter = WatchedRepository.syncAdapter
         WatchedRepository.syncAdapter = QuietWatchedAdapter
         WatchedRepository.clearLocalState()
-        val progressKey = watchProgressPayloadKey(loadSlot)
-        val watchedKey = watchedPayloadKey(loadSlot)
+        val progressKey = watchProgressPayloadKey(LOAD_SLOT)
+        val watchedKey = watchedPayloadKey(LOAD_SLOT)
         try {
             if (watched != null) WatchedStorage.saveKey(watchedKey, watched) else WatchedStorage.removeKey(watchedKey)
             val indexesBefore = quarantineIndexes()
-            val ref = OwnerFixture.enter(slot = loadSlot, stamp = null, progressFile = progress)
+            val ref = OwnerFixture.enter(slot = LOAD_SLOT, stamp = null, progressFile = progress)
             assertEquals(ref, WatchStateOwner.view.value.ref, "the view names the adopting ref")
             assertEquals(indexesBefore, quarantineIndexes(), "a released file was quarantined")
             assertEquals(progress, WatchProgressStorage.loadKey(progressKey), "the progress file changed at adoption")
             assertEquals(watched, WatchedStorage.loadKey(watchedKey), "the watched file changed at adoption")
-            if (progress != null) assertEquals(FileFound.Unstamped, WatchProgressRepository.ownedProgressStore.readSlot(loadSlot).found)
-            if (watched != null) assertEquals(FileFound.Unstamped, WatchedRepository.ownedWatchedStore.readSlot(loadSlot).found)
+            if (progress != null) assertEquals(FileFound.Unstamped, WatchProgressRepository.ownedProgressStore.readSlot(LOAD_SLOT).found)
+            if (watched != null) assertEquals(FileFound.Unstamped, WatchedRepository.ownedWatchedStore.readSlot(LOAD_SLOT).found)
             block()
         } finally {
             try {
-                OwnerFixture.exit(slot = loadSlot)
+                OwnerFixture.exit(slot = LOAD_SLOT)
             } finally {
                 WatchedStorage.removeKey(watchedKey)
                 WatchProgressStorage.removeKey(progressKey)
                 WatchedRepository.syncAdapter = savedAdapter
                 WatchedRepository.clearLocalState()
-                PersistedSignInKeys.blank("ReleasedFileOwnerLoadTest")
+                PersistedSignInKeys.blank("ReleasedFileOwnerLoad")
             }
         }
     }
+}
+
+/**
+ * Codex round 5 finding 4: the released-file owner loads that need no reflection, in commonTest, so the adoption runs
+ * through the Apple file-backed stores on the tvOS leg as well as on the JVM. What the watched store holds beyond its
+ * view (the tracker-connected file's provider data, the plain file's last push) is read through its private
+ * `storedPayload()` and stays on the JVM, in `ReleasedFileWatchedPayloadTest`.
+ */
+class ReleasedFileOwnerLoadTest {
+    private fun loadThroughOwner(progress: String?, watched: String?, block: () -> Unit) =
+        ReleasedFileOwnerLoad.loadThroughOwner(progress, watched, block)
 
     @Test
     fun beta29sProgressAndWatchedFilesLoadThroughTheOwner() = loadThroughOwner(Beta29Files.progress, Beta29Files.watched) {
@@ -80,28 +85,6 @@ class ReleasedFileOwnerLoadTest {
         assertEquals(60_000L, row.lastPositionMs)
         assertEquals(1_200_000L, row.durationMs)
         assertEquals(listOf("tt9"), WatchStateOwner.view.value.watched.items.map { it.id })
-        assertEquals(5L, watchedHeld().lastSuccessfulPushEpochMs)
-    }
-
-    @Test
-    fun beta29sTrackerConnectedWatchedFileLoadsThroughTheOwnerWithItsProviderData() = loadThroughOwner(null, Beta29Files.watchedTracker) {
-        assertEquals(listOf("tt9"), WatchStateOwner.view.value.watched.items.map { it.id })
-        val held = watchedHeld()
-        assertEquals(listOf("tt9"), held.items.map { it.id })
-        assertEquals(setOf("series:tt5"), held.fullyWatchedSeriesKeys)
-        assertEquals(setOf("movie:tt9:-1:-1"), held.dirtyWatchedKeys)
-        assertEquals(42L, held.deltaCursorEventId)
-        assertEquals(true, held.deltaInitialized)
-        val provider = held.providerPayloads.getValue("mdblist")
-        val group = provider.itemGroups.single()
-        assertEquals("mdblist", group.trackingProviderId, "the group's provider id survives adoption")
-        assertEquals("5", group.trackingProviderItemId, "the group's provider item id survives adoption")
-        val entries = provider.itemGroups.flatMap { group -> group.entries.map { group.id to it } }
-        assertEquals(listOf("tt5" to "tt5:1:1", "tt5" to "tt5:1:2"), entries.map { (id, e) -> id to e.videoId })
-        assertEquals(listOf(null, "mdblist:show-5:1:2"), entries.map { it.second.trackingEpisodeKey })
-        assertEquals(setOf("series:tt5"), provider.fullyWatchedSeriesKeys)
-        assertEquals(mapOf(1 to listOf(1, 2)), provider.extraWatchedKeyGroups.single().seasons)
-        assertEquals(setOf("series:tt5:1:2"), provider.dirtyWatchedKeys)
     }
 
     @Test
