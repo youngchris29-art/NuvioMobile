@@ -422,6 +422,9 @@ class PlayerSaveBoundTest {
     @Test
     fun tA8c_trackingSettingsNotLoadedMarksLocallyAndSkipsTheWatchedPush() {
         val owner = owner()
+        // The owner's inputs loaded at top level first (a nested save loads none): without this the test
+        // depended on an earlier test having left slot 1's inputs loaded.
+        WatchProgressRepository.ensureLoaded()
         TrackingSettingsRepository.clearLocalState()
         assertFalse(TrackingSettingsRepository.isLoaded)
         try {

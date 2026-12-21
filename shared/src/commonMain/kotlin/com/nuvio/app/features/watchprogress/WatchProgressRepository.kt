@@ -1749,7 +1749,8 @@ object WatchProgressRepository {
      * Callable inside an owner section too (the section nests in the caller's commit hold; its pushes
      * start after the outermost unlock). There it must never wait on a section it is itself inside, nor
      * suspend on the profile lane; it does neither, and it loads no inputs (`ensureLoaded` skips inside a
-     * section, which is how a test reaches "tracking settings not loaded").
+     * section, which is how a test reaches "tracking settings not loaded"). So the owner's inputs must have
+     * been loaded before the section: nested with them unloaded, it throws as every owner section does.
      */
     fun savePlayback(
         owner: PlaybackOwner,
