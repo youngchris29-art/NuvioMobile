@@ -1764,7 +1764,7 @@ object WatchProgressRepository {
         val result = WatchStateOwner.section(Binding.Profile(owner.ref), "savePlayback") {
             val pushed = upsert(
                 session = session.copy(profileId = slot), snapshot = snapshot, persist = true, syncRemote = sends,
-                remoteDedup = false,
+                remoteDedup = false, player = kind,
             )
             if (kind != PlayerSaveKind.Final) return@section
             val provider = activeProgressProvider()
@@ -2003,6 +2003,9 @@ object WatchProgressRepository {
      * final never takes the 5 s remote dedup, so no path writes locally, marks the key dirty and sends nothing
      * (Codex code r2, P2 4). At the base no player save reached the dedup (all passed `syncRemote = false`);
      * every other caller keeps its early return.
+     * [player] (O2 code r3, `savePlayback` only; null for every other caller, whose stamp and write are the base's):
+     * [PlayerSaveWrite] decides on the row this write would replace, after the identity resolution below: an unchanged
+     * periodic writes nothing, and the stamp is strictly past a stored stamp of the same clock second.
      */
     private fun upsert(
         session: WatchProgressPlaybackSession,
@@ -2010,6 +2013,7 @@ object WatchProgressRepository {
         persist: Boolean,
         syncRemote: Boolean,
         remoteDedup: Boolean = true,
+        player: PlayerSaveKind? = null,
     ): Boolean {
         if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
             var pushed = false
@@ -2019,7 +2023,7 @@ object WatchProgressRepository {
                 if (txn.ref?.slot != session.profileId) {
                     log.i { "[WatchState] save dropped key=${session.videoId} slot=${session.profileId} loaded=${txn.ref?.slot}" }
                 } else {
-                    pushed = upsert(session, snapshot, persist, syncRemote, remoteDedup)
+                    pushed = upsert(session, snapshot, persist, syncRemote, remoteDedup, player)
                 }
             }
             return pushed
@@ -2102,7 +2106,11 @@ object WatchProgressRepository {
             return syncRemote
         }
 
-        val entry = localEntriesSnapshot().resolveIdentityForUpsert(candidateEntry)
+        val resolved = localEntriesSnapshot().resolveIdentityForUpsert(candidateEntry)
+        // The candidate's stamp is the clock reading (one read); the stored row is the one upsertLocalEntry replaces.
+        val write = player?.let { PlayerSaveWrite.decide(it, localEntry(resolved.resolvedProgressKey()), resolved, candidateEntry.lastUpdatedEpochMs) }
+        if (write == PlayerSaveWrite.Skip) return false
+        val entry = if (write is PlayerSaveWrite.Write) resolved.copy(lastUpdatedEpochMs = write.stampMs) else resolved
         if (
             syncRemote && remoteDedup &&
             !remoteWriteDeduplicator.shouldSend(

@@ -31,6 +31,7 @@ import com.nuvio.app.features.watching.sync.ProgressSyncRecord
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
 import com.nuvio.app.features.watchprogress.PlayerSaveKind
 import com.nuvio.app.features.watchprogress.ProviderOwnerRig
+import com.nuvio.app.features.watchprogress.WatchProgressClock
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.WatchProgressStorage
@@ -141,6 +142,7 @@ class PlayerSaveBoundTest {
             for (slot in 1..2) WatchedStorage.savePayload(slot, "")
             rig.exit()
         } finally {
+            WatchProgressClock.pinnedForTest = null
             ProfileRepository.writeSelection(1)
             PersistedSignInKeys.blank(NAME)
         }
@@ -642,6 +644,156 @@ class PlayerSaveBoundTest {
         assertEquals(END_MS, local.lastPositionMs, "stored at the duration, not the raw position")
         assertEquals(END_MS, progressPushesOf("tt-c5").single().entries.single().lastPositionMs, "pushed at the duration")
         assertTrue(watchedInView("tt-c5"), "the completion's local mark")
+    }
+
+    // ============================================ Codex code r3, P2 2 and P2 3 (PlayerSaveWrite)
+
+    /** A whole second near now, as Apple's `time(null) * 1000` reads; the JVM clock is pinned to it (the seam). */
+    private fun pinTheClock(atMs: Long = System.currentTimeMillis() / 1_000 * 1_000): Long =
+        atMs.also { WatchProgressClock.pinnedForTest = it }
+
+    private fun stampOf(id: String): Long = assertNotNull(row(id), "the local row of $id").lastUpdatedEpochMs
+    private fun progressDirty() = storedPayload().dirtyProgressKeys
+
+    /**
+     * P2 2: two DIFFERENT finals under one clock reading (Apple's clock has whole seconds), their pushes held and
+     * acknowledged in [secondAckedFirst] order or the other. The second is stamped one past the first, so the first's
+     * acknowledgement does not clear the dirty mark of the row it no longer describes, the stamps the adapter sees are
+     * strictly increasing (the server's `last_watched` order), and once both settle nothing is left dirty.
+     */
+    private fun twoDifferentFinalsInOneClockSecond(id: String, firstMs: Long, secondMs: Long, secondAckedFirst: Boolean) {
+        val owner = owner()
+        val pin = pinTheClock()
+        progress.holdPushes = true
+        joinWatchedLaunches("$id first") { save(owner, PlayerSaveKind.Final, id, firstMs) }
+        assertTrue(eventually { progress.held.size == 1 }, "the first final's push is in flight")
+        joinWatchedLaunches("$id second") { save(owner, PlayerSaveKind.Final, id, secondMs) }
+        assertTrue(eventually { progress.held.size == 2 }, "the second final's push is in flight")
+        val pushed = progressPushesOf(id).map { it.entries.single() }
+        assertEquals(listOf(firstMs, secondMs), pushed.map { it.lastPositionMs }, "both finals pushed, in save order")
+        assertEquals(listOf(pin, pin + 1), pushed.map { it.lastUpdatedEpochMs }, "strictly increasing stamps under one reading")
+        assertEquals(pin + 1, stampOf(id), "the later row is stored with the later stamp")
+        if (secondAckedFirst) {
+            progress.held[1].complete(Unit)
+            quiet()
+            progress.held[0].complete(Unit)
+        } else {
+            progress.held[0].complete(Unit)
+            quiet()
+            awaitBothPersisted("$id first acknowledged")
+            assertTrue(progressDirty().isNotEmpty(), "the earlier push's acknowledgement cleared the later row's dirty mark")
+            assertTrue(survivesARemoteDelete(id), "the later row, still unsent, survives a snapshot without it")
+            progress.held[1].complete(Unit)
+        }
+        progress.holdPushes = false
+        assertTrue(eventually { progressDirty().isEmpty() }, "nothing left dirty (secondAckedFirst=$secondAckedFirst): ${progressDirty().size} keys")
+        assertEquals(secondMs, row(id)?.lastPositionMs, "the later final is the stored row")
+        assertFalse(survivesARemoteDelete(id), "a remote delete is honoured once both settle")
+    }
+
+    @Test
+    fun r3_twoDifferentFinalsInOneSecond_partialThenCompleted_acknowledgedInOrder() =
+        twoDifferentFinalsInOneClockSecond("tt-r3-pc-in-order", 600_000L, END_MS, secondAckedFirst = false)
+
+    @Test
+    fun r3_twoDifferentFinalsInOneSecond_partialThenCompleted_acknowledgedSecondFirst() =
+        twoDifferentFinalsInOneClockSecond("tt-r3-pc-second-first", 600_000L, END_MS, secondAckedFirst = true)
+
+    @Test
+    fun r3_twoDifferentFinalsInOneSecond_completedThenPartial_acknowledgedInOrder() =
+        twoDifferentFinalsInOneClockSecond("tt-r3-cp-in-order", END_MS, 600_000L, secondAckedFirst = false)
+
+    @Test
+    fun r3_twoDifferentFinalsInOneSecond_completedThenPartial_acknowledgedSecondFirst() =
+        twoDifferentFinalsInOneClockSecond("tt-r3-cp-second-first", END_MS, 600_000L, secondAckedFirst = true)
+
+    /**
+     * P2 3: a completing final, acknowledged (progress and watched mark clean), then paused ticks at the same outcome
+     * (one at a raw 100 ms before the end, which normalizes to the stored completion) a few seconds later. They write
+     * nothing: the stamp is untouched, nothing is dirty, so a remote delete and a remote unwatch are honoured.
+     */
+    @Test
+    fun r3_anUnchangedPeriodicAfterAnAcknowledgedCompletionLeavesNothingDirty() {
+        val id = "tt-r3-tick-after-ack"
+        val owner = owner()
+        val pin = pinTheClock()
+        joinWatchedLaunches("r3 final") { save(owner, PlayerSaveKind.Final, id, END_MS) }
+        assertTrue(eventually { progressPushesOf(id).size == 1 && watchedPushesOf(id).size == 1 }, "the final's two pushes")
+        awaitBothPersisted("r3 final acknowledged")
+        assertTrue(eventually { progressDirty().isEmpty() && WatchedStorage.loadPayload(1).orEmpty().contains(id) && !watchedDirty(id) },
+                   "fixture: both acknowledgements cleared their dirty keys")
+        assertEquals(pin, stampOf(id))
+
+        pinTheClock(pin + 3_000)
+        joinWatchedLaunches("r3 ticks") {
+            save(owner, PlayerSaveKind.Periodic, id, END_MS - 100)
+            save(owner, PlayerSaveKind.Periodic, id, END_MS)
+        }
+        quiet()
+        awaitBothPersisted("r3 ticks")
+        assertEquals(pin, stampOf(id), "an unchanged periodic left the stamp alone")
+        assertEquals(END_MS, row(id)?.lastPositionMs)
+        assertTrue(progressDirty().isEmpty(), "an unchanged periodic re-dirtied the acknowledged progress")
+        assertFalse(watchedDirty(id), "an unchanged periodic re-dirtied the acknowledged watched mark")
+        assertFalse(survivesARemoteDelete(id), "the remote delete is honoured")
+        val stored = storedWatched()
+        val merged = mergeWatchedSnapshot(serverItems = emptyList(), localItems = stored.items, dirtyKeys = stored.dirtyWatchedKeys)
+        assertTrue(merged.items.values.none { it.id == id }, "the remote unwatch is honoured")
+        assertEquals(1, progressPushesOf(id).size, "the ticks pushed nothing")
+        assertEquals(1, watchedPushesOf(id).size, "the ticks sent no watched push")
+    }
+
+    /** P2 3: a final pushed but not yet acknowledged, an unchanged periodic a second later, then the acknowledgement: clean. */
+    @Test
+    fun r3_anUnchangedPeriodicBeforeTheAcknowledgementLetsItClearTheKey() {
+        val id = "tt-r3-tick-before-ack"
+        val owner = owner()
+        val pin = pinTheClock()
+        progress.holdPushes = true
+        save(owner, PlayerSaveKind.Final, id, 600_000L)
+        assertTrue(eventually { progress.held.size == 1 }, "the final's push is in flight")
+        pinTheClock(pin + 1_000)
+        save(owner, PlayerSaveKind.Periodic, id, 600_000L)
+        assertEquals(pin, stampOf(id), "the unchanged periodic left the pushed stamp")
+        progress.held[0].complete(Unit)
+        progress.holdPushes = false
+        assertTrue(eventually { progressDirty().isEmpty() }, "the acknowledgement cleared the key: ${progressDirty().size} keys")
+        assertFalse(survivesARemoteDelete(id), "the remote delete is honoured")
+    }
+
+    /** A periodic at a changed position still writes, stamps and dirties as at the base (and sends nothing). */
+    @Test
+    fun r3_aChangedPeriodicStillWritesAndDirties() {
+        val id = "tt-r3-changed"
+        val owner = owner()
+        val pin = pinTheClock()
+        save(owner, PlayerSaveKind.Final, id, 600_000L)
+        assertTrue(eventually { progressPushesOf(id).size == 1 }, "the final's push")
+        assertTrue(eventually { progressDirty().isEmpty() }, "fixture: acknowledged")
+        pinTheClock(pin + 3_000)
+        save(owner, PlayerSaveKind.Periodic, id, 650_000L)
+        assertEquals(650_000L, row(id)?.lastPositionMs, "the local write")
+        assertEquals(pin + 3_000, stampOf(id), "stamped at the reading")
+        assertTrue(eventually { progressDirty().isNotEmpty() }, "dirty, as at the base")
+        assertTrue(survivesARemoteDelete(id), "an unsent change survives a snapshot without it, as at the base")
+        quiet()
+        assertEquals(1, progressPushesOf(id).size, "a periodic sends nothing")
+    }
+
+    /** A hand-off at an unchanged position still writes (only a periodic skips), stamped one past the final in its second. */
+    @Test
+    fun r3_aHandoffAtAnUnchangedPositionStillWrites() {
+        val id = "tt-r3-handoff"
+        val owner = owner()
+        val pin = pinTheClock()
+        save(owner, PlayerSaveKind.Final, id, 600_000L)
+        assertTrue(eventually { progressPushesOf(id).size == 1 }, "the final's push")
+        assertTrue(eventually { progressDirty().isEmpty() }, "fixture: acknowledged")
+        save(owner, PlayerSaveKind.Handoff, id, 600_000L)
+        assertEquals(pin + 1, stampOf(id), "written, one past the final's stamp in the same second")
+        assertTrue(eventually { progressDirty().isNotEmpty() }, "the hand-off's write is dirty")
+        quiet()
+        assertEquals(1, progressPushesOf(id).size, "a hand-off sends nothing")
     }
 
     /**

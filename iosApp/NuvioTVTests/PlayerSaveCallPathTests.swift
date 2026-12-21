@@ -9,7 +9,7 @@ import SharedCore
 ///   reappearance). Cover, reappear, exit: two finals, two starts, two stops. As at the round 1 tip (end-final
 ///   spec rev 2.1, section 2: no end-of-file save).
 /// - Native (end-final spec rev 2.1, section 3): the REAL `NativePlaybackCoordinator` built headless over a
-///   recording backend whose ordered trail holds every note, write, start and stop. C1 to C16 assert the whole
+///   recording backend whose ordered trail holds every note, write, start and stop. C1 to C18 assert the whole
 ///   trail: the end saves nothing, the viewer's act after it (Play Again, the cover dismissed) saves one `final`
 ///   with no note per set end flag, and every exit is `stop()`'s noted `final` (or `handoff`). A lint pins each
 ///   Native lifecycle site and that nothing saves or stops beside them.
@@ -443,7 +443,8 @@ final class PlayerSaveCallPathTests: XCTestCase {
         end(native, clock: 2_999.9)
         native.clearEnded()
         native.stop()
-        XCTAssertEqual(backend.trail, [n(1_500), p(1_500), f(3_000), n(2_999.9), f(2_999.9)] + stopsAt(2_999.9))
+        XCTAssertEqual(backend.trail, [n(1_500), p(1_500), f(2_999.9), n(2_999.9), f(2_999.9)] + stopsAt(2_999.9),
+                       "the act writes the refreshed position as it is (code r3 P2 1: no snap; Kotlin normalizes)")
         XCTAssertEqual(Array(backend.trail.suffix(2)),
                        [.traktStop(percent: Float(2_999.9 / duration * 100)), .tracker(.stop, percent: 2_999.9 / duration * 100)],
                        "the stops' payload: the refreshed position (about 99.997 %), not the tick's 50 %")
@@ -499,6 +500,39 @@ final class PlayerSaveCallPathTests: XCTestCase {
         native.replayFromStart()
         native.stop()
         XCTAssertEqual(backend.trail, [n(2_990), p(2_990), f(3_000), n(3_000), f(3_000)] + stopsAt(3_000))
+    }
+
+    /// C17 (code r3 P2 1): a paused scrub under Up Next's card to inside the old 60 s end slack (2950 s and exactly 2940 s
+    /// of 3000 s), then the cover's Menu: the act final is the scrubbed partial as it is, never the end. Just outside the
+    /// slack (2939 s) the same. The repository decides completion (Kotlin's threshold), not the act.
+    func testC17_aPausedScrubUnderTheCardInsideTheEndSlackIsWrittenAsItIs() {
+        for scrub in [2_950.0, 2_940, 2_939] {
+            let backend = O2RecordingBackend()
+            let native = coordinator(backend)
+            tick(native, 2_990)
+            end(native)
+            tick(native, scrub, paused: true)
+            XCTAssertTrue(native.didPlayToEnd, "a paused tick does not clear the flag (scrub=\(scrub))")
+            native.clearEnded()
+            native.stop()
+            XCTAssertEqual(backend.trail, [n(2_990), p(2_990), n(scrub), p(scrub), f(scrub), n(scrub), f(scrub)] + stopsAt(scrub),
+                           "the act final at the scrub, not snapped to the end (scrub=\(scrub))")
+        }
+    }
+
+    /// C18 (code r3 P2 1): the end's clock unavailable, the last sample inside the old 60 s slack (2950 s, 2940 s) or
+    /// just outside it (2939 s), then the cover's Menu and the exit: both writes at the last sample as it is.
+    func testC18_anUnavailableEndClockWithTheLastSampleInsideTheSlackIsWrittenAsItIs() {
+        for sample in [2_950.0, 2_940, 2_939] {
+            let backend = O2RecordingBackend()
+            let native = coordinator(backend)
+            tick(native, sample)
+            end(native, clock: nil)
+            native.clearEnded()
+            native.stop()
+            XCTAssertEqual(backend.trail, [n(sample), p(sample), f(sample), n(sample), f(sample)] + stopsAt(sample),
+                           "the act final at the last sample, not snapped to the end (sample=\(sample))")
+        }
     }
 
     func testNativeMidPlayExitSavesOneNotedFinal() {
@@ -586,8 +620,9 @@ final class PlayerSaveCallPathTests: XCTestCase {
         XCTAssertLessThan(clearFlag.lowerBound, gates.lowerBound, "cleared before any gate, so a refused act still consumes")
         XCTAssertLessThan(gates.lowerBound, write.lowerBound)
         XCTAssertEqual(O2Source.count("event: .ended", in: String(consume)), 1)
-        XCTAssertEqual(O2Source.count("AetherFailurePlan.endPosition(positionSec: lastPositionSec, durationSec: lastDurationSec)",
-                                      in: String(consume)), 1, "the act snaps to the end within the slack")
+        XCTAssertEqual(O2Source.count("recorder.write(positionSec: lastPositionSec,", in: String(consume)), 1,
+                       "the act writes the last position as it is (code r3 P2 1)")
+        XCTAssertEqual(O2Source.count("AetherFailurePlan.endPosition(", in: coordinator), 0, "no end snap anywhere on Native")
         let replay = try O2Source.body(of: "func replayFromStart()", in: coordinator)
         let replayConsume = try XCTUnwrap(replay.range(of: "consumeEnd()"), "Play Again consumes")
         let guardPlayer = try XCTUnwrap(replay.range(of: "guard let player"))

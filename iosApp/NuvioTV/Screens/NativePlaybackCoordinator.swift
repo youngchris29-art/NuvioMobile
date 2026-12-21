@@ -1441,13 +1441,15 @@ final class NativePlaybackCoordinator: ObservableObject {
 
     /// O2 (end-final rev 2.1): the viewer acted after an end (Play Again, or the post-play cover dismissed): the
     /// completion's `final`, at most once per set flag (the end flag is the state), with no Trakt note (the base
-    /// wrote none here). The flag is cleared before any gate, so a refused act still consumes it.
+    /// wrote none here). The flag is cleared before any gate, so a refused act still consumes it. The position is the
+    /// last one as it is (code r3 P2 1: no end snap; the refresh gives the item's own end time, and Kotlin normalizes a
+    /// position past its completion threshold), so a paused scrub under the card is never sent as the end.
     private func consumeEnd() {
         guard didPlayToEnd else { return }
         didPlayToEnd = false
         guard !stopped, !handedOff, let kind = SaveKindRule.classify(engine: .native, event: .ended, isLive: false,
                                                                       everShowedFrame: true, durationSec: lastDurationSec) else { return }
-        recorder.write(positionSec: AetherFailurePlan.endPosition(positionSec: lastPositionSec, durationSec: lastDurationSec),
+        recorder.write(positionSec: lastPositionSec,
                        durationSec: lastDurationSec, isPaused: true, speed: 1, kind: kind, isLive: holdsLiveProgress)
     }
 
