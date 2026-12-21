@@ -660,19 +660,35 @@ class PlayerSaveBoundTest {
      * acknowledged in [secondAckedFirst] order or the other. The second is stamped one past the first, so the first's
      * acknowledgement does not clear the dirty mark of the row it no longer describes, the stamps the adapter sees are
      * strictly increasing (the server's `last_watched` order), and once both settle nothing is left dirty.
+     *
+     * Code r4: with [storedOffsetMs], the row is first stored, pushed and acknowledged (clean, as a synced row) at that
+     * offset from the reading's second, then the two finals run under the reading. At +999 (a millisecond-clock
+     * device's stamp at the second's last millisecond) the first final's bump crosses into the next second, and the
+     * second is still stamped one past it.
      */
-    private fun twoDifferentFinalsInOneClockSecond(id: String, firstMs: Long, secondMs: Long, secondAckedFirst: Boolean) {
+    private fun twoDifferentFinalsInOneClockSecond(id: String, firstMs: Long, secondMs: Long, secondAckedFirst: Boolean,
+                                                   storedOffsetMs: Long? = null) {
         val owner = owner()
         val pin = pinTheClock()
+        val seeded = storedOffsetMs?.let { offset ->
+            pinTheClock(pin + offset)
+            save(owner, PlayerSaveKind.Final, id, 300_000L)
+            assertTrue(eventually { progressPushesOf(id).size == 1 }, "fixture: the stored row's push")
+            assertTrue(eventually { progressDirty().isEmpty() }, "fixture: the stored row is acknowledged")
+            assertEquals(pin + offset, stampOf(id), "fixture: the stored row's stamp")
+            pinTheClock(pin)
+            1
+        } ?: 0
+        val first = storedOffsetMs?.let { pin + it + 1 } ?: pin
         progress.holdPushes = true
         joinWatchedLaunches("$id first") { save(owner, PlayerSaveKind.Final, id, firstMs) }
         assertTrue(eventually { progress.held.size == 1 }, "the first final's push is in flight")
         joinWatchedLaunches("$id second") { save(owner, PlayerSaveKind.Final, id, secondMs) }
         assertTrue(eventually { progress.held.size == 2 }, "the second final's push is in flight")
-        val pushed = progressPushesOf(id).map { it.entries.single() }
+        val pushed = progressPushesOf(id).drop(seeded).map { it.entries.single() }
         assertEquals(listOf(firstMs, secondMs), pushed.map { it.lastPositionMs }, "both finals pushed, in save order")
-        assertEquals(listOf(pin, pin + 1), pushed.map { it.lastUpdatedEpochMs }, "strictly increasing stamps under one reading")
-        assertEquals(pin + 1, stampOf(id), "the later row is stored with the later stamp")
+        assertEquals(listOf(first, first + 1), pushed.map { it.lastUpdatedEpochMs }, "strictly increasing stamps under one reading")
+        assertEquals(first + 1, stampOf(id), "the later row is stored with the later stamp")
         if (secondAckedFirst) {
             progress.held[1].complete(Unit)
             quiet()
@@ -706,6 +722,54 @@ class PlayerSaveBoundTest {
     @Test
     fun r3_twoDifferentFinalsInOneSecond_completedThenPartial_acknowledgedSecondFirst() =
         twoDifferentFinalsInOneClockSecond("tt-r3-cp-second-first", END_MS, 600_000L, secondAckedFirst = true)
+
+    // Code r4 (P2): the stored row at the last millisecond of the reading's second.
+
+    @Test
+    fun r4_twoFinalsAfterAStampAtTheSecondsLastMillisecond_partialThenCompleted_acknowledgedInOrder() =
+        twoDifferentFinalsInOneClockSecond("tt-r4-pc-in-order", 600_000L, END_MS, secondAckedFirst = false, storedOffsetMs = 999)
+
+    @Test
+    fun r4_twoFinalsAfterAStampAtTheSecondsLastMillisecond_partialThenCompleted_acknowledgedSecondFirst() =
+        twoDifferentFinalsInOneClockSecond("tt-r4-pc-second-first", 600_000L, END_MS, secondAckedFirst = true, storedOffsetMs = 999)
+
+    @Test
+    fun r4_twoFinalsAfterAStampAtTheSecondsLastMillisecond_completedThenPartial_acknowledgedInOrder() =
+        twoDifferentFinalsInOneClockSecond("tt-r4-cp-in-order", END_MS, 600_000L, secondAckedFirst = false, storedOffsetMs = 999)
+
+    @Test
+    fun r4_twoFinalsAfterAStampAtTheSecondsLastMillisecond_completedThenPartial_acknowledgedSecondFirst() =
+        twoDifferentFinalsInOneClockSecond("tt-r4-cp-second-first", END_MS, 600_000L, secondAckedFirst = true, storedOffsetMs = 999)
+
+    /**
+     * Code r4, the deliberate policy change: a stored row stamped an hour ahead of this clock (another device's clock).
+     * A final, then a periodic at a changed position, are each stamped one past the row they replace (at the base they
+     * took the reading, which the server refuses as older); the final is pushed with that stamp, the periodic is dirty.
+     */
+    @Test
+    fun r4_aFarAheadStoredStampIsPassedByOneOnThePlayerPath() {
+        val id = "tt-r4-far-ahead"
+        val owner = owner()
+        val pin = pinTheClock()
+        val ahead = pin + 3_600_000L
+        pinTheClock(ahead)
+        save(owner, PlayerSaveKind.Final, id, 300_000L)
+        assertTrue(eventually { progressPushesOf(id).size == 1 }, "fixture: the stored row's push")
+        assertTrue(eventually { progressDirty().isEmpty() }, "fixture: the stored row is acknowledged")
+        assertEquals(ahead, stampOf(id), "fixture: the stored row is an hour ahead")
+        pinTheClock(pin)
+        save(owner, PlayerSaveKind.Final, id, 600_000L)
+        assertTrue(eventually { progressPushesOf(id).size == 2 }, "the final is pushed")
+        assertEquals(ahead + 1, progressPushesOf(id)[1].entries.single().lastUpdatedEpochMs, "the final is pushed one past the stored row")
+        assertEquals(ahead + 1, stampOf(id), "the final is stored one past the stored row")
+        assertTrue(eventually { progressDirty().isEmpty() }, "the final's acknowledgement cleared its key")
+        save(owner, PlayerSaveKind.Periodic, id, 650_000L)
+        assertEquals(650_000L, row(id)?.lastPositionMs, "the periodic's local write")
+        assertEquals(ahead + 2, stampOf(id), "the periodic is stamped one past the final")
+        assertTrue(eventually { progressDirty().isNotEmpty() }, "the periodic is dirty")
+        quiet()
+        assertEquals(2, progressPushesOf(id).size, "a periodic sends nothing")
+    }
 
     /**
      * P2 3: a completing final, acknowledged (progress and watched mark clean), then paused ticks at the same outcome

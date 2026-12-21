@@ -1,7 +1,7 @@
 package com.nuvio.app.features.watchprogress
 
 /*
- * O2 Stage A, Codex code round 3, P2 2 and P2 3 (docs/batch-open-reports-spec-o2-endfinal.md revision 2.1). Fork-only.
+ * O2 Stage A, Codex code r3 P2 2 and P2 3, r4 (docs/batch-open-reports-spec-o2-endfinal.md revision 2.1). Fork-only.
  */
 
 /**
@@ -14,11 +14,11 @@ package com.nuvio.app.features.watchprogress
  *   row's. Only the stamp would change, so nothing is written, cascaded or marked dirty, and nothing is logged: a
  *   paused tick after an acknowledged final no longer re-dirties its progress or its watched mark. Every other kind
  *   (`Cover`, `Handoff`, `Replaced`, `Final`) always writes: each is one event, and two identical finals both push.
- * - [Write] (P2 2): the stamp is the clock reading, unless the stored stamp lies in the reading's clock second and is
- *   not before it; then it is the stored stamp plus one. Saves of one key inside one second (Apple's clock has whole
- *   seconds) are strictly increasing, so the acknowledgement of an earlier push cannot clear a later row's dirty mark
- *   and the server's `last_watched` order holds. Readings a second or more apart are unchanged. A stored stamp a
- *   second or more ahead of this clock (another device's) keeps the base's behaviour: the reading is used.
+ * - [Write] (P2 2, r4): the reading, or one past the stored stamp if that is later. A save is stamped after the row it
+ *   replaces, so one key's saves are strictly increasing (Apple's clock has whole seconds), an earlier push's
+ *   acknowledgement cannot clear a later row's dirty mark, and the server's `last_watched` order holds. Deliberately,
+ *   on this path only, a stored stamp ahead of this clock (another device's, however far) is passed by one too: the
+ *   base used the reading, which the server refuses as older and a pull overwrites; now what was watched here is kept.
  */
 sealed interface PlayerSaveWrite {
     data object Skip : PlayerSaveWrite
@@ -30,8 +30,7 @@ sealed interface PlayerSaveWrite {
             val unchanged = row.lastPositionMs == candidate.lastPositionMs && row.durationMs == candidate.durationMs &&
                 row.isCompleted == candidate.isCompleted
             if (kind == PlayerSaveKind.Periodic && unchanged) return Skip
-            val sameSecond = row.lastUpdatedEpochMs >= nowMs && row.lastUpdatedEpochMs / 1_000 == nowMs / 1_000
-            return Write(if (sameSecond) row.lastUpdatedEpochMs + 1 else nowMs)
+            return Write(maxOf(nowMs, row.lastUpdatedEpochMs + 1))
         }
     }
 }
