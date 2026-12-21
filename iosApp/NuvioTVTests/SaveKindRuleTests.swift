@@ -17,6 +17,7 @@ final class SaveKindRuleTests: XCTestCase {
         .deinitialize,
         .stop(handedOff: false),
         .stop(handedOff: true),
+        .ended,
         .ledgerFlush(fromHandOff: false),
         .ledgerFlush(fromHandOff: true),
     ]
@@ -30,6 +31,7 @@ final class SaveKindRuleTests: XCTestCase {
         case (.native, .periodic): return .periodic                    // tick (NPC:1597-1603)
         case (.native, .stop(handedOff: true)): return .handoff        // stop() after onFallback
         case (.native, .stop(handedOff: false)): return .final         // stop() otherwise
+        case (.native, .ended): return .final                          // the item's end (code r1 P2 1)
         case (.aether, .periodic): return .periodic                    // AE:866-868, :1224
         case (.aether, .cover): return .cover                          // the cover flush (AE:387-399)
         case (.aether, .ledgerFlush(fromHandOff: true)): return .handoff

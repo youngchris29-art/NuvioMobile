@@ -43,6 +43,8 @@ nonisolated enum SaveKindRule {
         case deinitialize
         /// Native's `stop()`; `handedOff` once the screen handed the viewing to mpv.
         case stop(handedOff: Bool)
+        /// Native's item end (`AVPlayerItemDidPlayToEndTime`): the viewing's `final` (`NativeTrackingFlow`'s latch).
+        case ended
         /// Aether's ledger `.flushResume`: from `handOff`, or from `finishTracking` (end, exit, `deinit`).
         case ledgerFlush(fromHandOff: Bool)
     }
@@ -55,6 +57,7 @@ nonisolated enum SaveKindRule {
         case (.mpv, .disappear(.normal)): return .final
         case (.mpv, .disappear(.replaced)): return .replaced
         case (.native, .stop(let handedOff)): return handedOff ? .handoff : .final
+        case (.native, .ended): return .final
         case (.aether, .cover): return .cover
         case (.aether, .ledgerFlush(let fromHandOff)): return fromHandOff ? .handoff : .final
         default: return nil
@@ -133,5 +136,64 @@ nonisolated struct MPVTrackingFlow: Sendable, Equatable {
         guard !started else { return [] }
         started = true
         return [.start]
+    }
+}
+
+/// A2 for Native's whole viewing (code r1 P2 1), the Aether-style latch, what `NativePlaybackCoordinator` runs at
+/// each lifecycle event. A tick saves `periodic`. The item's end saves the viewing's `final` and closes the latch,
+/// so the exit after it saves nothing more (its Trakt and tracker stops stay `stop()`'s, as at the tip); Play Again
+/// re-arms it, so the replay's end or exit saves its own `final`. Once handed off, the exit saves a `handoff`
+/// (mpv's exit is the `final`) and an end saves nothing. The live gate stays the recorder's. Main actor (the
+/// end's slack is `AetherFailurePlan`'s).
+struct NativeTrackingFlow: Equatable {
+    struct Save: Equatable {
+        let kind: PlaybackSaveKind
+        let positionSec: Double
+        let durationSec: Double
+        let isPaused: Bool
+    }
+
+    /// This viewing's closing save (the end's `final`, or the exit's) is done.
+    private(set) var closed = false
+    private(set) var handedOff = false
+
+    init() {}
+
+    /// A tick with a known position and duration (paused or not, also at the end and under the cover).
+    func tick(positionSec: Double, durationSec: Double, isPaused: Bool) -> Save? {
+        Self.save(.periodic, at: positionSec, durationSec: durationSec, isPaused: isPaused)
+    }
+
+    /// The item played to its end: the viewing's `final`, at the end (`AetherFailurePlan.endPosition`'s slack).
+    mutating func reachedEnd(positionSec: Double, durationSec: Double) -> Save? {
+        guard !closed, !handedOff else { return nil }
+        let end = AetherFailurePlan.endPosition(positionSec: positionSec, durationSec: durationSec)
+        return close(Self.save(.ended, at: end, durationSec: durationSec))
+    }
+
+    /// Post-play Play Again: a new viewing (never after a hand-off).
+    mutating func replayFromStart() {
+        guard !handedOff else { return }
+        closed = false
+    }
+
+    /// The screen hands this viewing to mpv (`onFallback`).
+    mutating func handOff() { handedOff = true }
+
+    /// `stop()`, every exit (Menu, the cover's Exit, a context swap, a failure, the return's exit).
+    mutating func stopped(positionSec: Double, durationSec: Double) -> Save? {
+        guard !closed else { return nil }
+        return close(Self.save(.stop(handedOff: handedOff), at: positionSec, durationSec: durationSec))
+    }
+
+    private mutating func close(_ save: Save?) -> Save? {
+        if save != nil { closed = true }
+        return save
+    }
+
+    private static func save(_ event: SaveKindRule.Event, at positionSec: Double, durationSec: Double,
+                             isPaused: Bool = true) -> Save? {
+        SaveKindRule.classify(engine: .native, event: event, isLive: false, everShowedFrame: true, durationSec: durationSec)
+            .map { Save(kind: $0, positionSec: positionSec, durationSec: durationSec, isPaused: isPaused) }
     }
 }

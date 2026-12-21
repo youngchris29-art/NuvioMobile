@@ -192,4 +192,43 @@ final class PlaybackHandoffLedgerKindTests: XCTestCase {
             XCTAssertEqual(O2Source.count(start, in: String(starts)), 1, "\(start) in startTrackingIfNeeded")
         }
     }
+
+    /// Each Aether lifecycle site of the audit (section 3) forwards its event to the ledger, from the function the
+    /// site is: the first frame (a1), the periodic save (a2), the end (a3), the cover or the exit (a5, a7), Play
+    /// Again (a6), the teardown of every exit and swap (a7, a8, a11), the hand-off and the return's (a9) and the
+    /// `deinit` backstop (a12); every ledger call's effects reach the recorder through `PlaybackHandoffLedger.apply`.
+    /// Exact counts over unwrapped slices: a renamed or missing site fails.
+    func testEveryAetherLifecycleSiteForwardsToTheLedger() throws {
+        let aether = try O2Source.text("Screens/Aether/AetherTVPlayerViewController.swift")
+        let sites: [(signature: String, needles: [String])] = [
+            ("private func firstFrameChanged(_ shown: Bool)", ["startTrackingIfNeeded()"]),
+            ("private func housekeepingTick()", ["recordProgress(kind: .periodic)"]),
+            ("private func handleEnded()", ["finishTracking(positionSec: position)"]),
+            ("override func viewDidDisappear(_ animated: Bool)", ["teardown(reason: \"leaving\")", "recordProgress(kind: .cover)"]),
+            ("private func replay()", ["if handoffLedger.beginReplay() {"]),
+            ("private func teardown(reason: String)", ["finishTracking(positionSec: positionMirror)"]),
+            ("private func handOff(reason: String, atSec: Double? = nil)", [
+                "let effects = handoffLedger.handOff(positionSec: atSec ?? positionMirror,", "apply(effects)"]),
+            ("func returnHandOff(atSec: Double, reason: String)", ["handOff(reason: reason, atSec: atSec)"]),
+            ("isolated deinit {", ["finishTracking(positionSec: positionMirror)"]),
+            ("private func finishTracking(positionSec: Double)", ["apply(handoffLedger.finishTracking(positionSec: positionSec,"]),
+            ("private func apply(_ effects: [PlaybackHandoffLedger.Effect])",
+             ["PlaybackHandoffLedger.apply(effects, to: recorder, durationSec: transportDurationSec)"]),
+        ]
+        for site in sites {
+            XCTAssertEqual(O2Source.count(site.signature, in: aether), 1, "one \(site.signature)")
+            let body = String(try O2Source.body(of: site.signature, in: aether))
+            for needle in site.needles {
+                XCTAssertEqual(O2Source.count(needle, in: body), 1, "\(site.signature) forwards \(needle)")
+            }
+        }
+        XCTAssertEqual(O2Source.count("finishTracking(positionSec:", in: aether), 5,
+                       "the declaration, the end, teardown, deinit, and the declaration's ledger call")
+        XCTAssertEqual(O2Source.count("handoffLedger.finishTracking(", in: aether), 1, "finishTracking's only")
+        XCTAssertEqual(O2Source.count("handoffLedger.handOff(", in: aether), 1, "handOff's only")
+        XCTAssertEqual(O2Source.count("handoffLedger.beginReplay()", in: aether), 1, "replay's only")
+        XCTAssertEqual(O2Source.count("apply(effects)", in: aether), 1, "the hand-off applies its effects")
+        XCTAssertEqual(O2Source.count("startTrackingIfNeeded()", in: aether), 2, "the declaration and the first frame")
+        XCTAssertEqual(O2Source.count("handOff(reason: reason, atSec: atSec)", in: aether), 1)
+    }
 }
