@@ -1,0 +1,126 @@
+import Foundation
+import SharedCore
+import XCTest
+@testable import NuvioTV
+
+/// O2 Stage A (docs/batch-open-reports-spec-o2.md revision 5, section 9, NuvioTVTests): the pieces the
+/// Stage A Swift tests share. A recording `PlaybackRecorderBackend` (no repositories, no network), a
+/// context builder that takes the viewing's owner, and a source reader for the lints. Ids are made up.
+///
+/// Step 1 (tests first): these tests are red by compile until step 2 adds `PlaybackContext.owner`,
+/// `PlaybackSaveKind`, `SaveKindRule`, `record(…, kind:, …)`, `writeProgress(…, kind:)`, the ledger's
+/// kind and `MPVTrackingFlow` (the names and signatures are listed in the step 1 report).
+enum O2Fixture {
+    /// A signed-in owner (slot 1, a server row).
+    static func owner(slot: Int32 = 1, account: String = "user-fake-o2", row: String = "srv-fake-o2") -> PlaybackOwner {
+        PlaybackOwner(ref: ProfileRef(account: AccountKeyAccount(userId: account), slot: slot,
+                                      incarnation: IncarnationServer(id: row)))
+    }
+
+    /// A movie context owned by `owner` (nil: an unowned viewing, the capture was refused).
+    static func context(owner: PlaybackOwner?, videoId: String = "tt-o2") -> PlaybackContext {
+        PlaybackContext(
+            url: URL(string: "https://example.invalid/\(videoId).mkv")!, title: "Movie", contentType: "movie",
+            parentMetaId: videoId, videoId: videoId, season: nil, episode: nil, poster: nil, background: nil,
+            providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [],
+            owner: owner)
+    }
+}
+
+/// Records every dispatch the recorder makes, the save kind included; the Trakt build completes on demand.
+@MainActor
+final class O2RecordingBackend: PlaybackRecorderBackend {
+    final class Targets: TrackerScrobbleTargets {}
+
+    struct Write: Equatable {
+        let positionMs: Int64
+        let kind: PlaybackSaveKind
+    }
+
+    var writes: [Write] = []
+    var startProfiles: [Int32] = []
+    var stopProfiles: [Int32] = []
+    var trackerDispatches: [(TrackerScrobbleDispatch, Int32)] = []
+    private var buildCompletion: (@MainActor (TraktItemBox?) -> Void)?
+
+    var kinds: [PlaybackSaveKind] { writes.map(\.kind) }
+
+    func noteSessionProgress(profileId: Int32, item: TraktItemBox, percent: Float) {}
+    func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, kind: PlaybackSaveKind) {
+        writes.append(Write(positionMs: snapshot.positionMs, kind: kind))
+    }
+    func buildTraktItem(context: PlaybackContext, completion: @escaping @MainActor (TraktItemBox?) -> Void) {
+        buildCompletion = completion
+    }
+    func scrobbleStart(profileId: Int32, item: TraktItemBox, percent: Float) { startProfiles.append(profileId) }
+    func scrobbleStop(profileId: Int32, item: TraktItemBox, percent: Float) { stopProfiles.append(profileId) }
+    func openTrackerTargets(context: PlaybackContext) -> TrackerScrobbleTargets? { Targets() }
+    func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, profileId: Int32,
+                         percent: Double, completion: (@MainActor () -> Void)?) {
+        trackerDispatches.append((action, profileId))
+        completion?()
+    }
+
+    func finishBuild() { let c = buildCompletion; buildCompletion = nil; c?(TraktItemBox(nil)) }
+}
+
+/// The app's Swift sources, read from the checkout (as LogStatementPinTests).
+enum O2Source {
+    static let appRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("NuvioTV")
+
+    static func text(_ path: String) throws -> String {
+        try String(contentsOf: appRoot.appendingPathComponent(path), encoding: .utf8)
+    }
+
+    /// Every `.swift` file under `NuvioTV/`, by its path relative to it.
+    static func all() throws -> [(path: String, text: String)] {
+        let walker = try XCTUnwrap(FileManager.default.enumerator(at: appRoot, includingPropertiesForKeys: nil))
+        var files: [(String, String)] = []
+        let rootPath = appRoot.standardizedFileURL.path
+        for case let file as URL in walker where file.pathExtension == "swift" {
+            let path = String(file.standardizedFileURL.path.dropFirst(rootPath.count + 1))
+            files.append((path, try String(contentsOf: file, encoding: .utf8)))
+        }
+        XCTAssertGreaterThan(files.count, 50, "the lint found the sources")
+        return files
+    }
+
+    static func count(_ needle: String, in text: String) -> Int { text.components(separatedBy: needle).count - 1 }
+
+    /// The call or declaration opened by the first `(` at or after `from`, through its matching `)`.
+    static func balanced(_ text: String, from: String.Index) -> Substring? {
+        guard let open = text[from...].firstIndex(of: "(") else { return nil }
+        var depth = 0
+        var index = open
+        while index < text.endIndex {
+            switch text[index] {
+            case "(": depth += 1
+            case ")":
+                depth -= 1
+                if depth == 0 { return text[from...index] }
+            default: break
+            }
+            index = text.index(after: index)
+        }
+        return nil
+    }
+
+    /// Every `PlaybackContext(` construction in `text` (the struct's own declaration excluded), call text included.
+    static func contextConstructions(in text: String) -> [Substring] {
+        var result: [Substring] = []
+        var search = text.startIndex
+        while let range = text.range(of: "PlaybackContext(", range: search..<text.endIndex) {
+            if let call = balanced(text, from: range.lowerBound) { result.append(call) }
+            search = range.upperBound
+        }
+        return result
+    }
+
+    /// A function's body: from the line declaring `signature` to the first line that is exactly `indent}`.
+    static func body(of signature: String, in text: String, indent: String = "    ") throws -> Substring {
+        let start = try XCTUnwrap(text.range(of: signature), "no \(signature)")
+        let end = try XCTUnwrap(text.range(of: "\n\(indent)}\n", range: start.upperBound..<text.endIndex), "no end of \(signature)")
+        return text[start.lowerBound..<end.upperBound]
+    }
+}
