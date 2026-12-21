@@ -43,7 +43,8 @@ nonisolated enum SaveKindRule {
         case deinitialize
         /// Native's `stop()`; `handedOff` once the screen handed the viewing to mpv.
         case stop(handedOff: Bool)
-        /// Native's item end (`AVPlayerItemDidPlayToEndTime`): the viewing's `final` (`NativeTrackingFlow`'s latch).
+        /// The item's end, the viewing's `final`: Native's (`AVPlayerItemDidPlayToEndTime`, `NativeTrackingFlow`), and
+        /// mpv's end of file under the Up Next card (`MPVTrackingFlow.endOfFile`, HW).
         case ended
         /// Aether's ledger `.flushResume`: from `handOff`, or from `finishTracking` (end, exit, `deinit`).
         case ledgerFlush(fromHandOff: Bool)
@@ -57,7 +58,7 @@ nonisolated enum SaveKindRule {
         case (.mpv, .disappear(.normal)): return .final
         case (.mpv, .disappear(.replaced)): return .replaced
         case (.native, .stop(let handedOff)): return handedOff ? .handoff : .final
-        case (.native, .ended): return .final
+        case (.native, .ended), (.mpv, .ended): return .final
         case (.aether, .cover): return .cover
         case (.aether, .ledgerFlush(let fromHandOff)): return fromHandOff ? .handoff : .final
         default: return nil
@@ -69,12 +70,16 @@ nonisolated enum SaveKindRule {
 /// disappearance and reappearance, and at `deinit`. It wraps the teardown latch (`MPVTeardownStop`): one save
 /// and stop per session, a replacement at its held position, nothing after a discard. Every reappearance after
 /// a disappearance is a new session (start again, save and stop again), so cover, reappear, exit gives two
-/// finals (HE: mpv cannot tell a cover from an exit).
+/// finals (HE: mpv cannot tell a cover from an exit). HW: an end of file under the Up Next card saves the session's
+/// `final` at once (no cover comes, and keep-open stops the poll's save); the session's later teardown then saves no
+/// second one and still sends its note and stop. A reappearance (Play Again) re-arms it.
 nonisolated struct MPVTrackingFlow: Sendable, Equatable {
     enum Call: Sendable, Equatable {
         /// Open the session's tracker sessions (the controller decides which: all at load, Trakt on a reappearance).
         case start
         case save(kind: PlaybackSaveKind, atSec: Double)
+        /// A save with no tracker call (no Trakt note): HW's end of file under the card.
+        case saveOnly(kind: PlaybackSaveKind, atSec: Double)
         /// No save (a live stream, no known duration): only the Trakt progress note the save path makes
         /// before its resume gate (BUG-231), as at the tip.
         case note(atSec: Double)
@@ -86,6 +91,8 @@ nonisolated struct MPVTrackingFlow: Sendable, Equatable {
     private var started = false
     private var durationSec = 0.0
     private var isLive = false
+    /// HW: this session's end of file saved its `final` under the card.
+    private(set) var endSaved = false
 
     init() {}
 
@@ -108,7 +115,21 @@ nonisolated struct MPVTrackingFlow: Sendable, Equatable {
     mutating func reappear() -> [Call] {
         latch.beginSession()
         started = false
+        endSaved = false
         return loaded ? startOnce() : []
+    }
+
+    /// HW: the end of file (eof-reached's rising edge; not an early end or a live reconnect). `underCard`: the Up Next
+    /// card is up, so the post-play cover (gated on `isEnded && phase == .hidden`) stays shut. Then the session's
+    /// `final` at the end (`AetherFailurePlan.endPosition`'s snap, as Native's end), once; otherwise the cover's
+    /// disappearance saves it, as before.
+    @MainActor mutating func endOfFile(livePositionSec: Double, durationSec: Double, isLive: Bool, underCard: Bool) -> [Call] {
+        media(durationSec: durationSec, isLive: isLive)
+        guard underCard, !endSaved, latch.disposition == .normal, !latch.done,
+              let kind = SaveKindRule.classify(engine: .mpv, event: .ended, isLive: isLive, everShowedFrame: true,
+                                               durationSec: durationSec) else { return [] }
+        endSaved = true
+        return [.saveOnly(kind: kind, atSec: AetherFailurePlan.endPosition(positionSec: livePositionSec, durationSec: durationSec))]
     }
 
     /// `prepareForReplacement` (a fresh controller takes over, or the owner changed).
@@ -129,7 +150,9 @@ nonisolated struct MPVTrackingFlow: Sendable, Equatable {
         guard call == .viewDidDisappear else { return [.stop(atSec: atSec)] }
         let kind = SaveKindRule.classify(engine: .mpv, event: .disappear(latch.disposition), isLive: isLive,
                                          everShowedFrame: true, durationSec: durationSec)
-        return [kind.map { .save(kind: $0, atSec: atSec) } ?? .note(atSec: atSec), .stop(atSec: atSec)]
+        // HW: after the end's `final` under the card, no second one; the note and the stop go out as before.
+        let save = kind.flatMap { endSaved && $0 == .final ? nil : Call.save(kind: $0, atSec: atSec) }
+        return [save ?? .note(atSec: atSec), .stop(atSec: atSec)]
     }
 
     private mutating func startOnce() -> [Call] {

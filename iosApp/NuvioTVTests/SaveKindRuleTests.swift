@@ -28,6 +28,7 @@ final class SaveKindRuleTests: XCTestCase {
         case (.mpv, .periodic): return .periodic                       // poll save while playing (MPV:2904-2908)
         case (.mpv, .disappear(.normal)): return .final                // exit, or any cover (A4, HE)
         case (.mpv, .disappear(.replaced(_))): return .replaced          // the return replacement, owner valid
+        case (.mpv, .ended): return .final                             // end of file under the Up Next card (HW)
         case (.native, .periodic): return .periodic                    // tick (NPC:1597-1603)
         case (.native, .stop(handedOff: true)): return .handoff        // stop() after onFallback
         case (.native, .stop(handedOff: false)): return .final         // stop() otherwise

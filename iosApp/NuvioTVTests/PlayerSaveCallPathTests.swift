@@ -21,8 +21,17 @@ import SharedCore
 final class PlayerSaveCallPathTests: XCTestCase {
     private let duration = 3_000.0
 
+    /// Every save the calls make, the save-only end of file (HW) included.
     private func saves(_ calls: [MPVTrackingFlow.Call]) -> [PlaybackSaveKind] {
-        calls.compactMap { if case .save(let kind, _) = $0 { return kind } else { return nil } }
+        calls.compactMap {
+            switch $0 {
+            case .save(let kind, _), .saveOnly(let kind, _): return kind
+            default: return nil
+            }
+        }
+    }
+    private func notes(_ calls: [MPVTrackingFlow.Call]) -> Int {
+        calls.filter { if case .note = $0 { return true } else { return false } }.count
     }
     private func starts(_ calls: [MPVTrackingFlow.Call]) -> Int { calls.filter { $0 == .start }.count }
     private func stops(_ calls: [MPVTrackingFlow.Call]) -> Int {
@@ -70,6 +79,149 @@ final class PlayerSaveCallPathTests: XCTestCase {
                              + unknown.viewDidDisappear(livePositionSec: 60, ownerValid: true)), [])
     }
 
+    // MARK: mpv HW (audit H3): the end of file under the Up Next card
+
+    /// The flow's states for the end of file, as the events reach them.
+    private enum MPVState: CaseIterable {
+        case playing, endSaved, done, replaced, endSavedThenReplaced, discard
+    }
+
+    private func mpvFlow(_ state: MPVState) -> MPVTrackingFlow {
+        var flow = MPVTrackingFlow()
+        _ = flow.fileLoaded(durationSec: duration, isLive: false)
+        switch state {
+        case .playing: break
+        case .endSaved:
+            XCTAssertEqual(flow.endOfFile(livePositionSec: 2_990, durationSec: duration, isLive: false, underCard: true).count, 1)
+        case .done: _ = flow.viewDidDisappear(livePositionSec: 1_000, ownerValid: true)
+        case .replaced: flow.prepare(.replaced(positionSec: 120))
+        case .endSavedThenReplaced:
+            _ = flow.endOfFile(livePositionSec: 2_990, durationSec: duration, isLive: false, underCard: true)
+            flow.prepare(.replaced(positionSec: 120))
+        case .discard: flow.prepare(.discard)
+        }
+        XCTAssertEqual(flow.endSaved, state == .endSaved || state == .endSavedThenReplaced, "fixture \(state)")
+        return flow
+    }
+
+    /// Exhaustive: the end of file (under the card or not), the teardown, `deinit` and a reappearance in every state.
+    func testTheMPVEndOfFileTableEveryEventInEveryState() {
+        for state in MPVState.allCases {
+            for underCard in [true, false] {
+                var end = mpvFlow(state)
+                let saved = end.endOfFile(livePositionSec: 2_990, durationSec: duration, isLive: false, underCard: underCard)
+                XCTAssertEqual(saved, underCard && state == .playing ? [.saveOnly(kind: .final, atSec: duration)] : [],
+                               "end, card=\(underCard), \(state): a save-only final at the end (snapped), once, only under the card")
+                XCTAssertEqual(end.endSaved, (underCard && state == .playing) || state == .endSaved || state == .endSavedThenReplaced,
+                               "end, card=\(underCard), \(state)")
+            }
+
+            var exit = mpvFlow(state)
+            let teardown: [MPVTrackingFlow.Call]
+            switch state {
+            case .playing: teardown = [.save(kind: .final, atSec: 2_995), .stop(atSec: 2_995)]
+            case .endSaved: teardown = [.note(atSec: 2_995), .stop(atSec: 2_995)]   // no second final; note and stop as before
+            case .done, .discard: teardown = []
+            case .replaced, .endSavedThenReplaced: teardown = [.save(kind: .replaced, atSec: 120), .stop(atSec: 120)]
+            }
+            XCTAssertEqual(exit.viewDidDisappear(livePositionSec: 2_995, ownerValid: true), teardown, "disappear, \(state)")
+            XCTAssertEqual(exit.endOfFile(livePositionSec: 2_990, durationSec: duration, isLive: false, underCard: true), [],
+                           "an end after the teardown, \(state): the session is done")
+
+            var backstop = mpvFlow(state)
+            XCTAssertEqual(backstop.deinitialize(livePositionSec: 2_995, ownerValid: true),
+                           state == .done || state == .discard ? [] : [.stop(atSec: state == .replaced || state == .endSavedThenReplaced ? 120 : 2_995)],
+                           "deinit, \(state): the stop half only")
+
+            var again = mpvFlow(state)
+            _ = again.viewDidDisappear(livePositionSec: 2_995, ownerValid: true)
+            _ = again.reappear()
+            XCTAssertFalse(again.endSaved, "reappear, \(state): re-armed")
+            XCTAssertEqual(again.endOfFile(livePositionSec: 2_990, durationSec: duration, isLive: false, underCard: true),
+                           state == .playing || state == .endSaved || state == .done ? [.saveOnly(kind: .final, atSec: duration)] : [],
+                           "the replay's end, \(state): its own final (never after a replacement or a discard)")
+        }
+    }
+
+    func testMPVEndUnderTheCardThenTheViewersActionSavesOneFinalAndSendsTheStopOnce() {
+        var flow = MPVTrackingFlow()
+        var calls = flow.fileLoaded(durationSec: duration, isLive: false)
+        calls += flow.endOfFile(livePositionSec: 2_998, durationSec: duration, isLive: false, underCard: true)   // Still watching?
+        XCTAssertEqual(calls, [.start, .saveOnly(kind: .final, atSec: duration)], "saved before any action; no tracker call")
+        calls += flow.endOfFile(livePositionSec: 2_998, durationSec: duration, isLive: false, underCard: true)   // a second edge
+        calls += flow.viewDidDisappear(livePositionSec: 2_998, ownerValid: true)   // Play Next, Menu (then the cover) or exit
+        calls += flow.deinitialize(livePositionSec: 2_998, ownerValid: true)
+        XCTAssertEqual(saves(calls), [.final], "one final for the end")
+        XCTAssertEqual(stops(calls), 1, "the later action's Trakt stop, once")
+        XCTAssertEqual(notes(calls), 1, "its note, as at the tip")
+        XCTAssertEqual(calls.last, .stop(atSec: 2_998))
+    }
+
+    func testMPVEndUnderTheCardThenPlayAgainThenExitSavesTwoFinals() {
+        var flow = MPVTrackingFlow()
+        var calls = flow.fileLoaded(durationSec: duration, isLive: false)
+        calls += flow.endOfFile(livePositionSec: 2_998, durationSec: duration, isLive: false, underCard: true)
+        calls += flow.viewDidDisappear(livePositionSec: 2_998, ownerValid: true)   // card dismissed, the cover up
+        calls += flow.reappear()                                                   // Play Again
+        calls += flow.viewDidDisappear(livePositionSec: 120, ownerValid: true)     // Menu out of the replay
+        XCTAssertEqual(calls.filter { if case .start = $0 { return false }; if case .note = $0 { return false }; return true },
+                       [.saveOnly(kind: .final, atSec: duration), .stop(atSec: 2_998),
+                        .save(kind: .final, atSec: 120), .stop(atSec: 120)])
+        XCTAssertEqual(starts(calls), 2)
+
+        var ended = MPVTrackingFlow()
+        var replayEnd = ended.fileLoaded(durationSec: duration, isLive: false)
+        replayEnd += ended.endOfFile(livePositionSec: 2_998, durationSec: duration, isLive: false, underCard: true)
+        replayEnd += ended.viewDidDisappear(livePositionSec: 2_998, ownerValid: true)
+        replayEnd += ended.reappear()
+        replayEnd += ended.endOfFile(livePositionSec: 2_999, durationSec: duration, isLive: false, underCard: true)
+        replayEnd += ended.viewDidDisappear(livePositionSec: 2_999, ownerValid: true)
+        XCTAssertEqual(saves(replayEnd), [.final, .final], "the replay's own end saves its own final")
+        XCTAssertEqual(stops(replayEnd), 2)
+    }
+
+    func testMPVEndWithTheCoverShownIsUnchangedOneFinalFromTheCover() {
+        var flow = MPVTrackingFlow()
+        var calls = flow.fileLoaded(durationSec: duration, isLive: false)
+        calls += flow.endOfFile(livePositionSec: 2_998, durationSec: duration, isLive: false, underCard: false)
+        XCTAssertEqual(calls, [.start], "no card: the end saves nothing, the cover will")
+        calls += flow.viewDidDisappear(livePositionSec: 2_998, ownerValid: true)   // the cover goes up
+        calls += flow.deinitialize(livePositionSec: 2_998, ownerValid: true)       // Exit on the cover
+        XCTAssertEqual(calls, [.start, .save(kind: .final, atSec: 2_998), .stop(atSec: 2_998)])
+    }
+
+    func testMPVEndUnderTheCardOfALiveOrUnknownDurationStreamSavesNothing() {
+        var live = MPVTrackingFlow()
+        _ = live.fileLoaded(durationSec: duration, isLive: true)
+        XCTAssertEqual(live.endOfFile(livePositionSec: 2_998, durationSec: duration, isLive: true, underCard: true), [])
+        XCTAssertFalse(live.endSaved)
+        var unknown = MPVTrackingFlow()
+        _ = unknown.fileLoaded(durationSec: 0, isLive: false)
+        XCTAssertEqual(unknown.endOfFile(livePositionSec: 60, durationSec: 0, isLive: false, underCard: true), [])
+        XCTAssertFalse(unknown.endSaved)
+        XCTAssertEqual(saves(unknown.viewDidDisappear(livePositionSec: 60, ownerValid: true)), [])
+    }
+
+    /// HY (accepted limit, audit H5): Native or Aether hands the viewing to mpv (its save a `handoff`), or a return
+    /// replaces the controller (`replaced`), and the receiving mpv never loads (the failure alert, then close). It has
+    /// no duration, so its teardown saves nothing: the viewing's last save is one that never sends. Accepted: the
+    /// position stays on this TV, and the next viewing's final sends it.
+    func testHY_aReceivingMPVThatNeverLoadedSavesNothingAtItsTeardown() {
+        var native = NativeTrackingFlow()
+        native.handOff()
+        XCTAssertEqual(native.stopped(positionSec: 700, durationSec: duration)?.kind, .handoff, "the sender's save does not send")
+
+        var receiver = MPVTrackingFlow()                      // no file-loaded, no duration
+        receiver.media(durationSec: 0, isLive: false)         // viewDidDisappear's read
+        let calls = receiver.viewDidDisappear(livePositionSec: 700, ownerValid: true)
+        XCTAssertEqual(saves(calls), [], "HY: no save")
+        XCTAssertEqual(calls, [.note(atSec: 700), .stop(atSec: 700)], "the note and stop as at the tip")
+        XCTAssertEqual(receiver.deinitialize(livePositionSec: 700, ownerValid: true), [])
+
+        var backstopOnly = MPVTrackingFlow()
+        XCTAssertEqual(backstopOnly.deinitialize(livePositionSec: 700, ownerValid: true), [.stop(atSec: 700)], "deinit: no save")
+    }
+
     func testMPVSavesThroughTheFlowAndTheOwnerBoundRepository() throws {
         let mpv = try O2Source.text("Screens/MPVPlayerView.swift")
         XCTAssertGreaterThanOrEqual(O2Source.count("MPVTrackingFlow", in: mpv), 1, "the controller drives the tested flow")
@@ -87,12 +239,13 @@ final class PlayerSaveCallPathTests: XCTestCase {
         let mpv = try O2Source.text("Screens/MPVPlayerView.swift")
         let runBody = try O2Source.body(of: "private func run(_ calls: [MPVTrackingFlow.Call]", in: mpv)
         for needle in ["saveProgress(kind: kind, atSec: atSec)", "saveProgress(kind: nil, atSec: atSec)",
+                       "saveProgress(kind: kind, atSec: atSec, notesTrakt: false)",
                        "stopTraktScrobble(atSec: atSec)", "case .start: start()"] {
             XCTAssertEqual(O2Source.count(needle, in: String(runBody)), 1, "run executes \(needle)")
         }
         // Each flow event, once, through run.
         for event in ["run(trackingFlow.fileLoaded(", "run(trackingFlow.reappear()", "run(teardown)",
-                      "run(trackingFlow.deinitialize("] {
+                      "run(trackingFlow.deinitialize(", "run(trackingFlow.endOfFile("] {
             XCTAssertEqual(O2Source.count(event, in: mpv), 1, "the controller runs \(event)")
         }
         XCTAssertEqual(O2Source.count("let teardown = trackingFlow.viewDidDisappear(", in: mpv), 1)
@@ -102,6 +255,10 @@ final class PlayerSaveCallPathTests: XCTestCase {
         let outside = mpv.replacingOccurrences(of: String(runBody), with: "")
         XCTAssertEqual(O2Source.count("saveProgress(", in: outside), 2, "the declaration and the poll's periodic save only")
         XCTAssertEqual(O2Source.count("saveProgress(kind: .periodic)", in: outside), 1, "the poll's save is periodic")
+        // HW: the Trakt note is skipped by run's save-only call alone, and only that call.
+        XCTAssertEqual(O2Source.count("notesTrakt", in: outside), 2, "the parameter and its gate on the note")
+        XCTAssertEqual(O2Source.count("if notesTrakt, let item = traktScrobbleItem {", in: mpv), 1)
+        XCTAssertEqual(O2Source.count("notesTrakt: false", in: mpv), 1, "run's save-only call")
         XCTAssertEqual(O2Source.count("stopTraktScrobble(", in: outside), 1, "the declaration only: every stop is the flow's")
         // Starts: the flow's two `start:` closures only (the file's load: every tracker; a reappearance: Trakt).
         let loadRun = try XCTUnwrap(O2Source.balanced(mpv, from: try XCTUnwrap(mpv.range(of: "run(trackingFlow.fileLoaded(")).lowerBound))
@@ -115,14 +272,16 @@ final class PlayerSaveCallPathTests: XCTestCase {
     }
 
     /// Each mpv lifecycle site of the audit (section 1) forwards its event to the flow, from the function the site
-    /// is: the file's load (m1), the poll (m2, the one direct periodic save), every disappearance (m6, m9 to m12,
+    /// is: the file's load (m1), the poll (m2, the one direct periodic save; m3, the end of file, HW), every disappearance (m6, m9 to m12,
     /// m15, m18), a reappearance (m7, m8), the replacement and the discard (m15, m16) and `deinit` (m19). Exact
     /// counts over unwrapped slices: a renamed or missing site fails.
     func testEveryMPVLifecycleSiteForwardsToTheFlow() throws {
         let mpv = try O2Source.text("Screens/MPVPlayerView.swift")
         let sites: [(signature: String, needles: [String])] = [
             ("private func onFileLoaded()", ["run(trackingFlow.fileLoaded(durationSec: state.durationSec, isLive: holdsLiveResume)"]),
-            ("private func refreshState()", ["saveProgress(kind: .periodic)"]),
+            ("private func refreshState()", ["saveProgress(kind: .periodic)",
+                                              "run(trackingFlow.endOfFile(livePositionSec: reportedOrClockSec, durationSec: state.durationSec,",
+                                              "isLive: holdsLiveResume, underCard: state.upNextVisible?() == true))"]),
             ("override func viewDidDisappear(_ animated: Bool)", [
                 "trackingFlow.media(durationSec: state.durationSec, isLive: holdsLiveResume)",
                 "let teardown = trackingFlow.viewDidDisappear(livePositionSec: reportedOrClockSec,", "run(teardown)"]),
@@ -142,8 +301,13 @@ final class PlayerSaveCallPathTests: XCTestCase {
         }
         XCTAssertEqual(O2Source.count("trackingFlow.prepare(", in: mpv), 2, "the replacement and the discard only")
         XCTAssertEqual(O2Source.count("trackingFlow.media(", in: mpv), 1)
-        XCTAssertEqual(O2Source.count("run(trackingFlow.", in: mpv), 3, "the load, a reappearance, deinit")
-        XCTAssertEqual(O2Source.count("run(", in: mpv), 5, "run's declaration, the three flow runs and the teardown's")
+        // HW (m3): the end of file's rising edge forwards it, after `isEnded` is set (not on an early end or a live reconnect).
+        let poll = String(try O2Source.body(of: "private func refreshState()", in: mpv))
+        let isEnded = try XCTUnwrap(poll.range(of: "                state.isEnded = snap.eof\n                // O2 HW:"), "the end edge")
+        let endRun = try XCTUnwrap(poll.range(of: "if snap.eof {\n                    run(trackingFlow.endOfFile("), "forwarded on the rising edge")
+        XCTAssertLessThan(isEnded.lowerBound, endRun.lowerBound)
+        XCTAssertEqual(O2Source.count("run(trackingFlow.", in: mpv), 4, "the load, a reappearance, deinit, the end of file")
+        XCTAssertEqual(O2Source.count("run(", in: mpv), 6, "run's declaration, the four flow runs and the teardown's")
     }
 
     // MARK: Native (A2, code r1 P2 1)
