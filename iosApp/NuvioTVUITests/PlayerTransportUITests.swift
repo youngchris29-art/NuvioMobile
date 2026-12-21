@@ -105,7 +105,10 @@ final class PlayerTransportUITests: XCTestCase {
         let app = try launch(extra: ["-debug.commitExactHoldMs", "4000", "-debug.commitForceTwoStage", "YES"])
         remote.press(.right, forDuration: 1.5)
         remote.press(.right)    // lands inside the 4 s hold
-        Thread.sleep(forTimeInterval: 2.0)
+        // Read past the hold (commit + 4 s): an uncancelled exact stage would have run by then and
+        // read "ke", so "k" here proves the press cancelled it, not that the hold still delays it
+        // (S6 review r1).
+        Thread.sleep(forTimeInterval: 5.0)
         var p = probe(app)
         XCTAssertEqual(p["stages"], "k", "exact stage should have been cancelled: \(probeText(app))")
         XCTAssertEqual(p["commits"], "1", probeText(app))

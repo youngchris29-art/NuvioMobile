@@ -783,13 +783,29 @@ final class StageStripUITests: XCTestCase {
         try requireStrip(app, geo)
         pause(3.0)
         var gateLine: String?
-        func gateCount() -> Int { Self.int(label(app, "debug_trailerCardGate"), "n") ?? 0 }
+        // One snapshot gives the count and the line together, so a later gate cannot swap the line
+        // between the two reads (S6 review r1).
+        func cardGate() -> (n: Int, line: String) {
+            let text = label(app, "debug_trailerCardGate")
+            let line = text.range(of: "event=gate").map { String(text[$0.lowerBound...]) } ?? ""
+            return (Self.int(text, "n") ?? 0, line)
+        }
         for attempt in 0..<3 where gateLine == nil {
-            let before = gateCount()
+            let before = cardGate().n
+            let focusBefore = stripFocus(app)
             remote.press(attempt == 1 ? .up : .down)
-            if poll(4.0, step: 0.25, { gateCount() > before }) {
-                let text = label(app, "debug_trailerCardGate")
-                if let r = text.range(of: "event=gate") { gateLine = String(text[r.lowerBound...]) }
+            // The gate must be the paged-to card's: a newer gate whose key (`<type>:<id>`) ends in the
+            // item id of the strip's new focus (`<rowKey>/<itemId>`). The previous card's dwell can
+            // still fire after `before` was read; its key names the old card (S6 review r1).
+            _ = poll(4.0, step: 0.25) {
+                let foc = stripFocus(app)
+                guard foc != focusBefore, let slash = foc.lastIndex(of: "/") else { return false }
+                let itemId = String(foc[foc.index(after: slash)...])
+                let gate = cardGate()
+                guard !itemId.isEmpty, gate.n > before,
+                      let key = Self.token(gate.line, "key"), key.hasSuffix(":" + itemId) else { return false }
+                gateLine = gate.line
+                return true
             }
             pause(1.5)
         }
