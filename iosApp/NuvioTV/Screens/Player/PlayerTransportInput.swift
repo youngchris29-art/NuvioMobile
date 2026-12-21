@@ -113,6 +113,8 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
     /// to its exact stage, on both paths (the delay after the keyframes land and the 1.5 s deadline).
     /// The exact-stage UI legs set it so a second press reliably lands before the exact stage (spec 9.6).
     private let commitExactHoldSec: TimeInterval
+    /// `debug.commitForceTwoStage` (DEBUG, UI legs only): rebuilds a one-stage exact commit as keyframes-first.
+    private let commitForceTwoStage: Bool
     /// `systemUptime` of the pending keyframes commit's issue, for the hold above.
     private var pendingExactIssuedUptime: TimeInterval = 0
     #endif
@@ -177,6 +179,7 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
         self.commitExactDelaySec = exactMs == 0 ? 0.15 : (exactMs < 0 ? -1 : Double(exactMs) / 1000)
         #if DEBUG
         self.commitExactHoldSec = max(0, Double(UserDefaults.standard.integer(forKey: "debug.commitExactHoldMs")) / 1000)
+        self.commitForceTwoStage = UserDefaults.standard.bool(forKey: "debug.commitForceTwoStage")
         #endif
         self.scrubCurve = ScrubRateCurve.fromSetting(UserDefaults.standard.string(forKey: "debug.scrubCurve"))
         let scrubScale = UserDefaults.standard.double(forKey: "debug.scrubRateScale")
@@ -1108,8 +1111,18 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
     }
     #endif
 
-    private func issueCommit(_ r: TransportPreview.CommitRequest) {
+    private func issueCommit(_ request: TransportPreview.CommitRequest) {
         guard let engine else { return }
+        #if DEBUG
+        // `debug.commitForceTwoStage` (UI legs only): a target already in the forward cache gets a
+        // one-stage exact commit, which leaves the exact-stage legs nothing to hold or cancel (the
+        // `stages=e` flake). Force the keyframes-first shape so those legs are deterministic.
+        let r = (commitForceTwoStage && request.stages == [.exact])
+            ? TransportPreview.CommitRequest(targetSec: request.targetSec, fromSec: request.fromSec, stages: [.keyframes, .exact])
+            : request
+        #else
+        let r = request
+        #endif
         let gen: Int
         if r.stages.first == .keyframes {
             let expected = engine.seekGeneration + 1           // issueSeek's generation for this seek

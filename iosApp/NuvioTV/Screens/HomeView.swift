@@ -944,6 +944,7 @@ struct HomeView: View {
                 // its own DEBUG sink, so a trailer event re-renders one label and never this body
                 // (critique #11). `debug_heroText` lives in `HeroTextLayer`.
                 TrailerMorphDebugLabel()
+                TrailerCardGateDebugLabel()
                 TrailerListenerDebugLabel()
                 #endif
 
@@ -7246,6 +7247,21 @@ struct TrailerMorphDebugLabel: View {
             .font(.system(size: 8))
             .opacity(0.011)
             .accessibilityIdentifier("debug_trailerMorph")
+            .allowsHitTesting(false)
+    }
+}
+
+/// S6 (12-21): the trailer log's last `event=gate host=card` line and how many there have been, kept
+/// apart from `debug_trailerMorph` because the next event overwrites that one-line readout within a
+/// few hundred ms (testS09's lost poll). Spelling: `debug_trailerCardGate n=<count> <line>`.
+struct TrailerCardGateDebugLabel: View {
+    @ObservedObject private var log = InlineTrailerDebugLog.shared
+
+    var body: some View {
+        Text(verbatim: "debug_trailerCardGate n=\(log.cardGateCount) \(log.lastCardGate)")
+            .font(.system(size: 8))
+            .opacity(0.011)
+            .accessibilityIdentifier("debug_trailerCardGate")
             .allowsHitTesting(false)
     }
 }

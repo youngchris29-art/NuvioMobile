@@ -16,6 +16,7 @@ import XCTest
 ///     found summaries can pin a segment on the wrong press (P1 #18);
 ///   - `debug_stageTrailer`: `armed= arms= resets= last=<arm|reset>/<via>` (the background trailer);
 ///   - `debug_trailerMorph`: the trailer event log's last line (`event=gate|reveal|…|play host= key= …`);
+///   - `debug_trailerCardGate`: `n=<count> <last event=gate host=card line>` (kept apart: the next event overwrites `debug_trailerMorph`);
 ///   - `debug_wash`, `rail_state`, and the Tab Bar Geometry blob (Settings › Developer).
 ///
 /// Fixture facts these legs are built on (FA87, the tvOS 26.5 simulator, guest "Chris" profile with
@@ -773,7 +774,8 @@ final class StageStripUITests: XCTestCase {
     /// P1 §9.4 testS09 (the Stage test01/test41): Trailer Location In Row. A Down's focus starts the
     /// card's dwell, and the M3 rest gate holds the morph until the strip's page has ended: the
     /// `event=gate host=card` line's rest comes after the glide and its start is ≥ 1 s after the rest
-    /// (Automatic = rest + 1 s). The gate runs without a resolved URL; whether the morph then plays
+    /// (Automatic = rest + 1 s). The gate line is read from `debug_trailerCardGate` (the last card gate plus a
+    /// count, so a later event cannot overwrite it); no gate after three pages fails rather than skips. The gate runs without a resolved URL; whether the morph then plays
     /// (YouTube answers LOGIN_REQUIRED from this Mac) is only noted.
     func testS09_InRowMorphAfterRest() throws {
         let app = launch(Self.stageArguments(trailers: true) + Self.trailerArguments(location: "poster"))
@@ -781,19 +783,19 @@ final class StageStripUITests: XCTestCase {
         try requireStrip(app, geo)
         pause(3.0)
         var gateLine: String?
+        func gateCount() -> Int { Self.int(label(app, "debug_trailerCardGate"), "n") ?? 0 }
         for attempt in 0..<3 where gateLine == nil {
-            let before = label(app, "debug_trailerMorph")
+            let before = gateCount()
             remote.press(attempt == 1 ? .up : .down)
-            let deadline = Date().addingTimeInterval(4.0)
-            while Date() < deadline, gateLine == nil {
-                let line = label(app, "debug_trailerMorph")
-                if line != before, line.contains("event=gate host=card") { gateLine = line }
-                pause(0.08)
+            if poll(4.0, step: 0.25, { gateCount() > before }) {
+                let text = label(app, "debug_trailerCardGate")
+                if let r = text.range(of: "event=gate") { gateLine = String(text[r.lowerBound...]) }
             }
             pause(1.5)
         }
         guard let gate = gateLine else {
-            throw XCTSkip("no `event=gate host=card` line was observed after three pages — the gate fired between polls and later trailer events overwrote the one-line log, or Trailers on Focus did not arm. Last: \(label(app, "debug_trailerMorph"))")
+            XCTFail("no `event=gate host=card` line after three pages (debug_trailerCardGate keeps the last one, so this is no lost poll): \(label(app, "debug_trailerCardGate")); last event: \(label(app, "debug_trailerMorph"))")
+            return
         }
         note("S09_gate", gate)
         let rest = Self.double(gate, "rest")

@@ -116,7 +116,9 @@ final class ProfileSessionUITests: XCTestCase {
 
     private func railState(_ app: XCUIApplication) -> String {
         let probe = app.descendants(matching: .any)["rail_state"].firstMatch
-        return probe.exists ? probe.label : ""
+        // One snapshot: `exists` then `label` is two, and the probe can unmount between them (the shell
+        // leaving for the picker), which fails the test with "Failed to get matching snapshot".
+        return (try? probe.snapshot())?.label ?? ""
     }
 
     private func railToken(_ app: XCUIApplication, _ key: String) -> String? {

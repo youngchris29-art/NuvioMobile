@@ -427,16 +427,22 @@ struct RowMorphScrollPositionModifier: ViewModifier {
 /// - `event=reveal|wide|shrink|dissolve|abort|defer host=… key=… style=instant|animated stage=…`
 /// - `event=play host=card|hero key=…`
 /// - `event=mute muted=0|1 key=…`
+///
+/// The last `event=gate host=card` line and a count are kept apart (`lastCardGate`, `cardGateCount`) for
+/// `debug_trailerCardGate`, because later events overwrite `last` within a few hundred ms.
 final class InlineTrailerDebugLog: ObservableObject {
     static let shared = InlineTrailerDebugLog()
 
     @Published private(set) var last = "-"
     private(set) var abortCount = 0
+    @Published private(set) var lastCardGate = "-"
+    private(set) var cardGateCount = 0
 
     private init() {}
 
     func note(_ line: String) {
         if line.hasPrefix("event=abort") { abortCount += 1 }
+        if line.hasPrefix("event=gate host=card") { cardGateCount += 1; lastCardGate = line }
         last = line
     }
 }

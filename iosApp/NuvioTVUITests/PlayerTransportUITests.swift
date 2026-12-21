@@ -96,10 +96,13 @@ final class PlayerTransportUITests: XCTestCase {
     /// A press that lands while a keyframes-first commit still owes its exact stage cancels that stage.
     /// `-debug.commitExactHoldMs 4000` (DEBUG) holds the exact stage at least 4 s after the commit on
     /// both of its paths, so the second press always lands first; without it the stage could finish
-    /// inside the 150 ms window before the press arrived ("ke", the 2026-11-17 flake).
-    /// `testExactStageRunsWhenNotInterrupted` is the control: the same hold with no second press.
+    /// inside the 150 ms window before the press arrived ("ke", the 2026-11-17 flake). Since 11-21 the
+    /// remaining flake read `stages=e`: the 1.5 s hold's target was already inside the forward cache, so the
+    /// commit was exact-only and there was no exact stage to cancel; `-debug.commitForceTwoStage YES` (DEBUG)
+    /// keeps the commit keyframes-first.
+    /// `testExactStageRunsWhenNotInterrupted` is the control: the same hold and forced two-stage commit with no second press.
     func testExactStageCancelledByNewPress() throws {
-        let app = try launch(extra: ["-debug.commitExactHoldMs", "4000"])
+        let app = try launch(extra: ["-debug.commitExactHoldMs", "4000", "-debug.commitForceTwoStage", "YES"])
         remote.press(.right, forDuration: 1.5)
         remote.press(.right)    // lands inside the 4 s hold
         Thread.sleep(forTimeInterval: 2.0)
@@ -115,7 +118,7 @@ final class PlayerTransportUITests: XCTestCase {
     /// Control for the leg above: the same 4 s hold and no second press, so the exact stage runs once the
     /// hold is over ("ke"). Proves the hold only delays the stage and does not suppress it.
     func testExactStageRunsWhenNotInterrupted() throws {
-        let app = try launch(extra: ["-debug.commitExactHoldMs", "4000"])
+        let app = try launch(extra: ["-debug.commitExactHoldMs", "4000", "-debug.commitForceTwoStage", "YES"])
         remote.press(.right, forDuration: 1.5)
         Thread.sleep(forTimeInterval: 1.0)
         XCTAssertEqual(probe(app)["stages"], "k", "the exact stage ran inside the hold: \(probeText(app))")
