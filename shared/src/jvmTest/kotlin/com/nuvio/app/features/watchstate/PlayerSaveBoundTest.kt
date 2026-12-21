@@ -84,7 +84,10 @@ class PlayerSaveBoundTest {
             pushed += profileId to items.map { it.id }
             if (failFirst && pushed.size == 1) throw IllegalStateException("fake watched push failure")
         }
-        override suspend fun delete(profileId: Int, items: Collection<WatchedItem>) = Unit
+        val deleted = CopyOnWriteArrayList<Pair<Int, List<String>>>()
+        override suspend fun delete(profileId: Int, items: Collection<WatchedItem>) {
+            deleted += profileId to items.map { it.id }
+        }
     }
 
     private val progress = ProgressAdapter()
@@ -526,6 +529,26 @@ class PlayerSaveBoundTest {
         assertTrue(watchedInView("tt-a10b"), "its completion cascade ran: the local mark")
         assertEquals(1, linesWith("[WatchState] final queued", "slot=1").size, "`final queued` only for the final that was sent: ${watchStateLines()}")
         assertEquals(1, linesWith("[WatchState] final deduplicated", "slot=1").size, "the fixed word for the deduplicated final: ${watchStateLines()}")
+    }
+
+    /**
+     * HX (accepted limit, coordinator 12-20): a same-video stream swap ends the old engine with its own final, so one
+     * viewing pushes two finals and the later position wins. Pinned: a completed final followed by the new engine's
+     * partial final for the same video does not un-watch it (no watched delete, the local mark stays, no progress delete).
+     */
+    @Test
+    fun hx_aCompletedFinalThenTheSwappedEnginesPartialFinalKeepsTheTitleWatched() {
+        val owner = owner()
+        joinWatchedLaunches("HX completed") { save(owner, PlayerSaveKind.Final, "tt-hx", END_MS) }
+        assertTrue(eventually { progressPushesOf("tt-hx").size == 1 }, "the completed final's push")
+        assertTrue(eventually { watchedInView("tt-hx") }, "fixture: the completion's local mark")
+        joinWatchedLaunches("HX partial") { save(owner, PlayerSaveKind.Final, "tt-hx", 300_000L) }
+        assertTrue(eventually { progressPushesOf("tt-hx").size == 2 }, "the swapped engine's final is pushed too (the accepted extra push)")
+        quiet()
+        assertEquals(300_000L, progressPushesOf("tt-hx").last().entries.single().lastPositionMs, "the later position wins")
+        assertTrue(watchedInView("tt-hx"), "the title stays watched locally")
+        assertTrue(watched.deleted.none { "tt-hx" in it.second }, "no watched delete: ${watched.deleted}")
+        assertTrue(progress.deletes.none { "tt-hx" in it.second }, "no progress delete: ${progress.deletes}")
     }
 
     /** Codex code r1, P2 3: no line this wave adds carries a content id (fixed words, enums, slots and counts only). */
