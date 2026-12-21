@@ -356,6 +356,7 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
   echo "==> Building $TVOS_SCHEME (Release, unsigned, tvOS device)"
   xcodebuild -project "$IOS_PROJECT" -scheme "$TVOS_SCHEME" -configuration Release \
     -destination "generic/platform=tvOS" -derivedDataPath "$DERIVED_DATA" \
+    -onlyUsePackageVersionsFromResolvedFile \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
     NUVIO_BETA_TAG="$TAG" \
     | tail -5
