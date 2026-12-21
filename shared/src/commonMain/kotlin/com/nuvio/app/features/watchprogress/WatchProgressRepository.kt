@@ -1762,16 +1762,20 @@ object WatchProgressRepository {
         val slot = owner.ref.slot
         val sends = FinalSaveDecision.sends(kind, owner.ref.account)
         val result = WatchStateOwner.section(Binding.Profile(owner.ref), "savePlayback") {
-            upsert(session = session.copy(profileId = slot), snapshot = snapshot, persist = true, syncRemote = sends)
+            val pushed = upsert(
+                session = session.copy(profileId = slot), snapshot = snapshot, persist = true, syncRemote = sends,
+                keepLocalWhenDeduplicated = kind == PlayerSaveKind.Final,
+            )
             if (kind != PlayerSaveKind.Final) return@section
             val provider = activeProgressProvider()
             when {
-                owner.ref.account is AccountKey.Guest -> log.i { "[WatchState] final local key=${session.videoId} slot=$slot reason=guest" }
-                sends -> log.i { "[WatchState] final queued key=${session.videoId} slot=$slot" }
+                owner.ref.account is AccountKey.Guest -> log.i { "[WatchState] final local slot=$slot reason=guest" }
+                sends && pushed -> log.i { "[WatchState] final queued slot=$slot" }
+                sends -> log.i { "[WatchState] final deduplicated slot=$slot" }
             }
             if (sends && provider != null && isWatchProgressComplete(snapshot.positionMs, snapshot.durationMs, snapshot.isEnded)) {
                 val watched = if (provider.ownsCompletedHistoryProjection) "provider" else "source"
-                log.i { "[WatchState] final completed key=${session.videoId} slot=$slot watched=$watched" }
+                log.i { "[WatchState] final completed slot=$slot watched=$watched" }
             }
         }
         val reason = when (result) {
@@ -1780,7 +1784,7 @@ object WatchProgressRepository {
             is SectionResult.Deferred -> result.reason.name
             is SectionResult.PhaseRejected -> result.reason.name
         }
-        log.i { "[WatchState] player save dropped kind=${kind.name.lowercase()} key=${session.videoId} slot=$slot reason=$reason" }
+        log.i { "[WatchState] player save dropped kind=${kind.name.lowercase()} slot=$slot reason=$reason" }
     }
 
     fun clearProgress(videoId: String, parentMetaId: String? = null) {
@@ -1913,7 +1917,7 @@ object WatchProgressRepository {
     /** O2 A7: the late-live undo into the owner's profile only; a null baseline (a refused read) does nothing. */
     fun restoreLocalEntriesForVideo(owner: PlaybackOwner, videoId: String, entries: List<WatchProgressEntry>?) {
         if (entries == null) {
-            log.i { "[WatchState] live undo skipped key=$videoId slot=${owner.ref.slot} reason=baseline" }
+            log.i { "[WatchState] live undo skipped slot=${owner.ref.slot} reason=baseline" }
             return
         }
         ensureLoaded()
@@ -1995,23 +1999,30 @@ object WatchProgressRepository {
         }
     }
 
+    /**
+     * Returns whether the progress push was launched. [keepLocalWhenDeduplicated] (O2, a player's final only):
+     * a final the remote dedup turns down still writes locally and runs its cascade (local mark, no watched
+     * push); only the redundant push is dropped. Every other caller keeps the dedup's early return.
+     */
     private fun upsert(
         session: WatchProgressPlaybackSession,
         snapshot: PlayerPlaybackSnapshot,
         persist: Boolean,
         syncRemote: Boolean,
-    ) {
+        keepLocalWhenDeduplicated: Boolean = false,
+    ): Boolean {
         if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
+            var pushed = false
             WatchStateOwner.sectionCurrent("upsert") { txn ->
                 // 2.7 / 2.14: bound to the loaded profile; a save for another slot is not written
                 // (the cross-profile branch is not used in barrier mode; owed finals arrive with O1c).
                 if (txn.ref?.slot != session.profileId) {
                     log.i { "[WatchState] save dropped key=${session.videoId} slot=${session.profileId} loaded=${txn.ref?.slot}" }
                 } else {
-                    upsert(session, snapshot, persist, syncRemote)
+                    pushed = upsert(session, snapshot, persist, syncRemote, keepLocalWhenDeduplicated)
                 }
             }
-            return
+            return pushed
         }
         val targetProfileId = session.profileId
         val positionMs = snapshot.positionMs.coerceAtLeast(0L)
@@ -2022,7 +2033,7 @@ object WatchProgressRepository {
             isEnded = snapshot.isEnded,
         )
         if (!isCompleted && !shouldStoreWatchProgress(positionMs = positionMs, durationMs = durationMs)) {
-            return
+            return false
         }
 
         val progressProvider = activeProgressProvider()
@@ -2063,7 +2074,7 @@ object WatchProgressRepository {
         if (targetProfileId != currentProfileId || ProfileRepository.activeProfileId != targetProfileId) {
             if (IdentityGate.barrierMode) {
                 log.i { "[WatchState] cross-profile save dropped key=${session.videoId} slot=$targetProfileId" }
-                return
+                return false
             }
             val shouldWrite = { resolvedEntry: WatchProgressEntry ->
                 !syncRemote ||
@@ -2084,14 +2095,15 @@ object WatchProgressRepository {
             } else {
                 resolveStoredProfileProgressIdentity(profileId = targetProfileId, entry = candidateEntry)
                     .takeIf(shouldWrite)
-            } ?: return
+            } ?: return false
             if (syncRemote) {
                 pushScrobbleToServer(entry = entry, profileId = targetProfileId)
             }
-            return
+            return syncRemote
         }
 
         val entry = localEntriesSnapshot().resolveIdentityForUpsert(candidateEntry)
+        var push = syncRemote
         if (
             syncRemote &&
             !remoteWriteDeduplicator.shouldSend(
@@ -2100,7 +2112,8 @@ object WatchProgressRepository {
                 nowEpochMs = candidateEntry.lastUpdatedEpochMs,
             )
         ) {
-            return
+            if (!keepLocalWhenDeduplicated) return false
+            push = false
         }
 
         if (entry.parentMetaType.equals("series", ignoreCase = true)) {
@@ -2115,7 +2128,7 @@ object WatchProgressRepository {
         if (entry.needsRemoteMetadataEnrichment() && !metadataEnrichmentBackoff.isBackedOff(entry)) {
             resolveRemoteMetadata()
         }
-        if (syncRemote) {
+        if (push) {
             pushScrobbleToServer(entry = entry, profileId = targetProfileId)
         }
         if (
@@ -2127,11 +2140,12 @@ object WatchProgressRepository {
             if (IdentityGate.barrierMode) {
                 // O1b D5 (spec 2.7): the cascade's watched write is a sibling leaf in this section, after
                 // the progress leaf above returned; its push and series reconcile follow the unlock.
-                WatchStateOwner.loadedTxnLocked()?.let { WatchingActions.onProgressEntryCompletedLocked(entry, syncRemote, it) }
+                WatchStateOwner.loadedTxnLocked()?.let { WatchingActions.onProgressEntryCompletedLocked(entry, push, it) }
             } else {
-                WatchingActions.onProgressEntryUpdated(entry, syncRemote = syncRemote)
+                WatchingActions.onProgressEntryUpdated(entry, syncRemote = push)
             }
         }
+        return push
     }
 
     /**
@@ -2214,7 +2228,7 @@ object WatchProgressRepository {
             runCatching {
                 syncAdapter.push(profileId = profileId, entries = listOf(entry))
                 // O2 A8: the push's outcome, for the box pass (barrier mode: a built-in player's final or the external return).
-                if (IdentityGate.barrierMode) log.d { "[WatchState] final push ok key=${entry.videoId} slot=$profileId" }
+                if (IdentityGate.barrierMode) log.d { "[WatchState] final push ok slot=$profileId" }
                 recordSuccessfulPush(
                     profileId = profileId,
                     operationGeneration = operationGeneration,
@@ -2223,7 +2237,7 @@ object WatchProgressRepository {
             }.onFailure { e ->
                 log.e(e) { "Failed to push watch progress scrobble" }
                 if (IdentityGate.barrierMode) {
-                    log.d { "[WatchState] final push failed key=${entry.videoId} slot=$profileId" }
+                    log.d { "[WatchState] final push failed slot=$profileId" }
                     // The rollback and the retry read and write the loaded profile's rows: bound to the push's load, a switch drops them.
                     val seq = operationGeneration ?: return@onFailure
                     WatchStateOwner.section(Binding.Load(seq), "scrobbleRollback") {

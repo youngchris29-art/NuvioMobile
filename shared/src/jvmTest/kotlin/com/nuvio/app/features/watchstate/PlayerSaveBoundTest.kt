@@ -190,7 +190,7 @@ class PlayerSaveBoundTest {
 
     /** A dropped save's line (A5): fixed words, the kind, the content id, the slot and a reason. */
     private fun assertDroppedLine(kind: String, id: String, slot: Int) {
-        val dropped = lines.filter { "[WatchState] player save dropped" in it && "key=$id" in it && "slot=$slot" in it }
+        val dropped = lines.filter { "[WatchState] player save dropped" in it && "slot=$slot" in it }
         assertTrue(dropped.any { "kind=$kind" in it.lowercase() && "reason=" in it }, "the A5 dropped line for $id (kind=$kind slot=$slot): ${watchStateLines()}")
     }
 
@@ -216,7 +216,7 @@ class PlayerSaveBoundTest {
         assertTrue(eventually { progressPushesOf("tt-a1").isNotEmpty() }, "the final's push (A5: syncRemote for a signed-in final)")
         quiet()
         assertEquals(listOf(1), progressPushesOf("tt-a1").map { it.profileId }, "exactly one push, for the owner's slot")
-        assertEquals(1, linesWith("[WatchState] final queued", "key=tt-a1", "slot=1").size, "the `final queued` line: ${watchStateLines()}")
+        assertEquals(1, linesWith("[WatchState] final queued", "slot=1").size, "the `final queued` line: ${watchStateLines()}")
         assertNoAccountIdLogged()
     }
 
@@ -373,7 +373,7 @@ class PlayerSaveBoundTest {
         quiet()
         assertEquals(listOf(1), watchedPushesOf("tt-a8a").map { it.first }, "one watched push, for the owner's slot")
         assertEquals(listOf(1), progressPushesOf("tt-a8a").map { it.profileId }, "one progress push, for the owner's slot")
-        assertTrue(linesWith("final completed", "key=tt-a8a").isEmpty(), "no `final completed … watched=` line when the mark goes to Nuvio")
+        assertTrue(linesWith("final completed").isEmpty(), "no `final completed … watched=` line when the mark goes to Nuvio")
     }
 
     /** T-A8b (Simkl): the mark in Simkl's local copy, no Nuvio watched push, no tracker mirror, the position push, `watched=source`. */
@@ -390,7 +390,7 @@ class PlayerSaveBoundTest {
         quiet()
         assertTrue(watched.pushed.isEmpty(), "no Nuvio watched push with Simkl as the source: ${watched.pushed}")
         assertTrue(eventually { progressPushesOf("tt-a8b-simkl").isNotEmpty() }, "the position push")
-        assertEquals(1, linesWith("[WatchState] final completed", "key=tt-a8b-simkl", "slot=1", "watched=source").size, "the `watched=source` line: ${watchStateLines()}")
+        assertEquals(1, linesWith("[WatchState] final completed", "slot=1", "watched=source").size, "the `watched=source` line: ${watchStateLines()}")
     }
 
     /** T-A8b (Trakt): no cascade (Trakt owns completed history); the position push; `watched=provider`. */
@@ -411,7 +411,7 @@ class PlayerSaveBoundTest {
         assertFalse(watchedInView(id), "$source owns completed history: no cascade mark")
         assertTrue(watched.pushed.isEmpty(), "no watched push: ${watched.pushed}")
         assertTrue(eventually { progressPushesOf(id).isNotEmpty() }, "the position push")
-        assertEquals(1, linesWith("[WatchState] final completed", "key=$id", "slot=1", "watched=provider").size, "the `watched=provider` line: ${watchStateLines()}")
+        assertEquals(1, linesWith("[WatchState] final completed", "slot=1", "watched=provider").size, "the `watched=provider` line: ${watchStateLines()}")
     }
 
     /**
@@ -486,7 +486,7 @@ class PlayerSaveBoundTest {
 
         assertEquals(300_000L, row("tt-a13")?.lastPositionMs, "the original profile's entry changed")
         assertNull(baseline, "a refused baseline read returned another profile's entries: ${baseline?.map { it.lastPositionMs }}")
-        assertEquals(1, linesWith("[WatchState] live undo skipped", "key=tt-a13", "slot=1", "reason=baseline").size, "the skip line: ${watchStateLines()}")
+        assertEquals(1, linesWith("[WatchState] live undo skipped", "slot=1", "reason=baseline").size, "the skip line: ${watchStateLines()}")
         assertDroppedLine("periodic", "tt-a13", slot = 1)
     }
 
@@ -505,6 +505,43 @@ class PlayerSaveBoundTest {
         assertEquals(listOf(600_000L, 700_000L), progressPushesOf("tt-a10").map { it.entries.single().lastPositionMs }, "the identical final within 5 s is not sent again")
     }
 
+    /**
+     * T-A10b (Codex code r1, P2 2): a completed final, a replay's periodic save at a partial position, then a second
+     * completed final inside the dedup window. The second final's push is the redundant one and is not sent, but its
+     * local write still lands: the row is completed again, not left at the replay's partial position.
+     */
+    @Test
+    fun tA10b_aDeduplicatedFinalStillWritesLocallyOverAnInterveningPeriodicSave() {
+        val owner = owner()
+        joinWatchedLaunches("T-A10b first") { save(owner, PlayerSaveKind.Final, "tt-a10b", END_MS) }
+        assertTrue(eventually { progressPushesOf("tt-a10b").size == 1 }, "the first final's push")
+        save(owner, PlayerSaveKind.Periodic, "tt-a10b", 300_000L)
+        assertEquals(300_000L, row("tt-a10b")?.lastPositionMs, "fixture: the replay's periodic save is local")
+        joinWatchedLaunches("T-A10b second") { save(owner, PlayerSaveKind.Final, "tt-a10b", END_MS) }
+        quiet()
+        assertEquals(1, progressPushesOf("tt-a10b").size, "the second completed final is deduplicated: no second push")
+        val local = assertNotNull(row("tt-a10b"), "the local row")
+        assertTrue(local.isCompleted, "the deduplicated final's local write: completed again")
+        assertEquals(END_MS, local.lastPositionMs, "not left at the replay's partial position")
+        assertTrue(watchedInView("tt-a10b"), "its completion cascade ran: the local mark")
+        assertEquals(1, linesWith("[WatchState] final queued", "slot=1").size, "`final queued` only for the final that was sent: ${watchStateLines()}")
+        assertEquals(1, linesWith("[WatchState] final deduplicated", "slot=1").size, "the fixed word for the deduplicated final: ${watchStateLines()}")
+    }
+
+    /** Codex code r1, P2 3: no line this wave adds carries a content id (fixed words, enums, slots and counts only). */
+    @Test
+    fun theWavesLogLinesCarryNoContentId() {
+        val owner = owner()
+        save(owner, PlayerSaveKind.Final, "tt-logpin", 600_000L)
+        save(owner, PlayerSaveKind.Final, "tt-logpin", 600_000L)
+        save(owner, PlayerSaveKind.Final, "tt-logpin", END_MS)
+        quiet()
+        val added = listOf("final local", "final queued", "final deduplicated", "final completed", "player save dropped", "live undo skipped", "final push ok", "final push failed")
+        val mine = lines.filter { line -> added.any { it in line } }
+        assertTrue(mine.isNotEmpty(), "fixture: the wave's lines were logged: ${watchStateLines()}")
+        assertTrue(mine.none { "tt-logpin" in it || "key=" in it }, "a content id in a new line: $mine")
+    }
+
     /** T-A11 (real time): a failed progress push is tried once more after the window; its outcome lines (A8). */
     @Test
     fun realTime_tA11_aFailedFinalPushIsRetriedOnce() {
@@ -515,8 +552,8 @@ class PlayerSaveBoundTest {
         assertTrue(eventually(RETRY_WINDOW_MS + MARGIN_MS) { progressPushesOf("tt-a11").size == 2 }, "the one retry")
         quiet()
         assertEquals(listOf(1, 1), progressPushesOf("tt-a11").map { it.profileId }, "one push and one retry, both for the owner's slot")
-        assertEquals(1, linesWith("[WatchState] final push failed", "key=tt-a11", "slot=1").size, "A8's failure line: ${watchStateLines()}")
-        assertEquals(1, linesWith("[WatchState] final push ok", "key=tt-a11", "slot=1").size, "A8's success line (the retry): ${watchStateLines()}")
+        assertEquals(1, linesWith("[WatchState] final push failed", "slot=1").size, "A8's failure line: ${watchStateLines()}")
+        assertEquals(1, linesWith("[WatchState] final push ok", "slot=1").size, "A8's success line (the retry): ${watchStateLines()}")
     }
 
     /** T-A11 (real time): a switch inside the 5 s drops the retry. */

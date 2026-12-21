@@ -204,7 +204,7 @@ class PlayerSaveBoundGuestTest {
 
         assertNotNull(row("tt-a12a"), "the local write")
         assertNoRequest("guest final")
-        assertEquals(1, lines.count { "[WatchState] final local" in it && "key=tt-a12a" in it && "slot=1" in it && "reason=guest" in it }, "the `final local … reason=guest` line: ${watchStateLines()}")
+        assertEquals(1, lines.count { "[WatchState] final local" in it && "slot=1" in it && "reason=guest" in it }, "the `final local … reason=guest` line: ${watchStateLines()}")
         assertTrue(lines.none { "guest-fake-tv" in it }, "a line carries the guest id")
     }
 
@@ -254,6 +254,6 @@ class PlayerSaveBoundGuestTest {
 
         assertEquals(600_000L, row("tt-a12b")?.lastPositionMs, "the limit: the first row's final is admitted into the new row")
         assertNoRequest("guest replacement")
-        assertNull(lines.firstOrNull { "player save dropped" in it && "tt-a12b" in it }, "the limit: the save was not dropped")
+        assertNull(lines.firstOrNull { "player save dropped" in it }, "the limit: the save was not dropped")
     }
 }
