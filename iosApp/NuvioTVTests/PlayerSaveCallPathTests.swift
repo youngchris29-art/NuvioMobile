@@ -393,6 +393,25 @@ final class PlayerSaveCallPathTests: XCTestCase {
         XCTAssertEqual(backend.trackerDispatches.map(\.0), [.start, .stop], "one tracker start and stop", file: file, line: line)
     }
 
+    /// Code r2 P2 1: the end's position comes from the ended item's own clock, not the last 3 s tick; the refresh
+    /// itself saves nothing and sends nothing. An unavailable clock keeps the last sample (the stated policy).
+    func testNativeEndClockReplacesTheLastTickAndAnUnavailableClockKeepsTheSample() {
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        native.noteTick(positionSec: 1_000, durationSec: duration, paused: false)
+        let writesAfterTick = backend.writes
+        native.refreshEndClock(currentSec: 2_999, durationSec: duration)
+        XCTAssertEqual(native.lastPositionSec, 2_999, "a seek to the end between ticks: the item's own time")
+        XCTAssertEqual(backend.writes, writesAfterTick, "the refresh saves nothing")
+        XCTAssertEqual(backend.stopProfiles.count, 0, "the refresh sends no Trakt stop")
+        XCTAssertEqual(backend.trackerDispatches.map(\.0), [.start], "and no tracker call")
+        for (current, total) in [(Double.nan, duration), (2_500, Double.nan), (.infinity, duration), (2_500, 0)] {
+            native.refreshEndClock(currentSec: current, durationSec: total)
+            XCTAssertEqual(native.lastPositionSec, 2_999, "unavailable clock (\(current), \(total)): the last sample is kept")
+        }
+        XCTAssertEqual(native.durationSec, duration, "the duration is kept too")
+    }
+
     /// H1: the end saves the final before any exit (the cover left up); the exit after it saves no second one.
     func testNativeEndSavesTheFinalAndTheExitAfterItSavesNoSecond() {
         let backend = O2RecordingBackend()

@@ -1764,14 +1764,13 @@ object WatchProgressRepository {
         val result = WatchStateOwner.section(Binding.Profile(owner.ref), "savePlayback") {
             val pushed = upsert(
                 session = session.copy(profileId = slot), snapshot = snapshot, persist = true, syncRemote = sends,
-                keepLocalWhenDeduplicated = kind == PlayerSaveKind.Final,
+                remoteDedup = false,
             )
             if (kind != PlayerSaveKind.Final) return@section
             val provider = activeProgressProvider()
             when {
                 owner.ref.account is AccountKey.Guest -> log.i { "[WatchState] final local slot=$slot reason=guest" }
                 sends && pushed -> log.i { "[WatchState] final queued slot=$slot" }
-                sends -> log.i { "[WatchState] final deduplicated slot=$slot" }
             }
             if (sends && provider != null && isWatchProgressComplete(snapshot.positionMs, snapshot.durationMs, snapshot.isEnded)) {
                 val watched = if (provider.ownsCompletedHistoryProjection) "provider" else "source"
@@ -2000,16 +1999,17 @@ object WatchProgressRepository {
     }
 
     /**
-     * Returns whether the progress push was launched. [keepLocalWhenDeduplicated] (O2, a player's final only):
-     * a final the remote dedup turns down still writes locally and runs its cascade (local mark, no watched
-     * push); only the redundant push is dropped. Every other caller keeps the dedup's early return.
+     * Returns whether the progress push was launched. [remoteDedup] false (O2, `savePlayback` only): a player
+     * final never takes the 5 s remote dedup, so no path writes locally, marks the key dirty and sends nothing
+     * (Codex code r2, P2 4). At the base no player save reached the dedup (all passed `syncRemote = false`);
+     * every other caller keeps its early return.
      */
     private fun upsert(
         session: WatchProgressPlaybackSession,
         snapshot: PlayerPlaybackSnapshot,
         persist: Boolean,
         syncRemote: Boolean,
-        keepLocalWhenDeduplicated: Boolean = false,
+        remoteDedup: Boolean = true,
     ): Boolean {
         if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
             var pushed = false
@@ -2019,7 +2019,7 @@ object WatchProgressRepository {
                 if (txn.ref?.slot != session.profileId) {
                     log.i { "[WatchState] save dropped key=${session.videoId} slot=${session.profileId} loaded=${txn.ref?.slot}" }
                 } else {
-                    pushed = upsert(session, snapshot, persist, syncRemote, keepLocalWhenDeduplicated)
+                    pushed = upsert(session, snapshot, persist, syncRemote, remoteDedup)
                 }
             }
             return pushed
@@ -2103,17 +2103,15 @@ object WatchProgressRepository {
         }
 
         val entry = localEntriesSnapshot().resolveIdentityForUpsert(candidateEntry)
-        var push = syncRemote
         if (
-            syncRemote &&
+            syncRemote && remoteDedup &&
             !remoteWriteDeduplicator.shouldSend(
                 profileId = targetProfileId,
                 entry = entry,
                 nowEpochMs = candidateEntry.lastUpdatedEpochMs,
             )
         ) {
-            if (!keepLocalWhenDeduplicated) return false
-            push = false
+            return false
         }
 
         if (entry.parentMetaType.equals("series", ignoreCase = true)) {
@@ -2128,7 +2126,7 @@ object WatchProgressRepository {
         if (entry.needsRemoteMetadataEnrichment() && !metadataEnrichmentBackoff.isBackedOff(entry)) {
             resolveRemoteMetadata()
         }
-        if (push) {
+        if (syncRemote) {
             pushScrobbleToServer(entry = entry, profileId = targetProfileId)
         }
         if (
@@ -2140,12 +2138,12 @@ object WatchProgressRepository {
             if (IdentityGate.barrierMode) {
                 // O1b D5 (spec 2.7): the cascade's watched write is a sibling leaf in this section, after
                 // the progress leaf above returned; its push and series reconcile follow the unlock.
-                WatchStateOwner.loadedTxnLocked()?.let { WatchingActions.onProgressEntryCompletedLocked(entry, push, it) }
+                WatchStateOwner.loadedTxnLocked()?.let { WatchingActions.onProgressEntryCompletedLocked(entry, syncRemote, it) }
             } else {
-                WatchingActions.onProgressEntryUpdated(entry, syncRemote = push)
+                WatchingActions.onProgressEntryUpdated(entry, syncRemote = syncRemote)
             }
         }
-        return push
+        return syncRemote
     }
 
     /**

@@ -1,5 +1,7 @@
 package com.nuvio.app.features.watchstate
 
+import com.nuvio.app.features.watchprogress.WatchProgressCodec
+import kotlinx.coroutines.CompletableDeferred
 import co.touchlab.kermit.LogWriter
 import co.touchlab.kermit.Logger
 import co.touchlab.kermit.Severity
@@ -65,10 +67,14 @@ class PlayerSaveBoundTest {
         val pushes = CopyOnWriteArrayList<Push>()
         val deletes = CopyOnWriteArrayList<Pair<Int, List<String>>>()
         @Volatile var failFirst = false
+        /** With [holdPushes], each push waits on its own gate in [held] (released by the test, in any order). */
+        @Volatile var holdPushes = false
+        val held = CopyOnWriteArrayList<CompletableDeferred<Unit>>()
         override suspend fun pull(profileId: Int, sinceLastWatched: Long?, limit: Int?): List<ProgressSyncRecord> = emptyList()
         override suspend fun push(profileId: Int, entries: Collection<WatchProgressEntry>) {
             pushes += Push(profileId, entries.toList())
             if (failFirst && pushes.size == 1) throw IllegalStateException("fake progress push failure")
+            if (holdPushes) CompletableDeferred<Unit>().also { held += it }.await()
         }
         override suspend fun delete(profileId: Int, entries: Collection<WatchProgressEntry>) {
             deletes += profileId to entries.map { it.videoId }
@@ -495,41 +501,94 @@ class PlayerSaveBoundTest {
 
     // ============================================================ T-A10, T-A11: delivery
 
-    /** T-A10: two finals at different positions both push; an identical one within 5 s does nothing (E6). */
+    /**
+     * T-A10 (Codex code r2, P2 4; R-C): a player final never takes the 5 s remote dedup. Two finals at different
+     * positions both push, and so does an identical third: each final's local write has its own push, whose
+     * acknowledgement clears the dirty mark. A rare double push is the accepted HX case.
+     */
     @Test
-    fun tA10_twoFinalsAtDifferentPositionsBothPushAndAnIdenticalOneIsDeduplicated() {
+    fun tA10_everyPlayerFinalPushesAnIdenticalOneIncluded() {
         val owner = owner()
         save(owner, PlayerSaveKind.Final, "tt-a10", 600_000L)
         assertTrue(eventually { progressPushesOf("tt-a10").size == 1 }, "the first final's push")
         save(owner, PlayerSaveKind.Final, "tt-a10", 700_000L)
         assertTrue(eventually { progressPushesOf("tt-a10").size == 2 }, "the second final's push")
         save(owner, PlayerSaveKind.Final, "tt-a10", 700_000L)
+        assertTrue(eventually { progressPushesOf("tt-a10").size == 3 }, "the identical final is pushed too: no dedup for a player final")
         quiet()
-        assertEquals(listOf(600_000L, 700_000L), progressPushesOf("tt-a10").map { it.entries.single().lastPositionMs }, "the identical final within 5 s is not sent again")
+        assertEquals(listOf(600_000L, 700_000L, 700_000L), progressPushesOf("tt-a10").map { it.entries.single().lastPositionMs })
+        assertEquals(3, linesWith("[WatchState] final queued", "slot=1").size, "`final queued` for each push: ${watchStateLines()}")
     }
 
     /**
-     * T-A10b (Codex code r1, P2 2): a completed final, a replay's periodic save at a partial position, then a second
-     * completed final inside the dedup window. The second final's push is the redundant one and is not sent, but its
-     * local write still lands: the row is completed again, not left at the replay's partial position.
+     * T-A10b (Codex code r1 P2 2, r2 P2 4): a completed final, a replay's periodic save at a partial position, then a
+     * second completed final inside the old 5 s window. The second final is written and pushed (no dedup), so the row
+     * is completed again and its dirty mark has a push to clear it.
      */
     @Test
-    fun tA10b_aDeduplicatedFinalStillWritesLocallyOverAnInterveningPeriodicSave() {
+    fun tA10b_aSecondCompletedFinalOverAnInterveningPeriodicSaveWritesAndPushes() {
         val owner = owner()
         joinWatchedLaunches("T-A10b first") { save(owner, PlayerSaveKind.Final, "tt-a10b", END_MS) }
         assertTrue(eventually { progressPushesOf("tt-a10b").size == 1 }, "the first final's push")
         save(owner, PlayerSaveKind.Periodic, "tt-a10b", 300_000L)
         assertEquals(300_000L, row("tt-a10b")?.lastPositionMs, "fixture: the replay's periodic save is local")
         joinWatchedLaunches("T-A10b second") { save(owner, PlayerSaveKind.Final, "tt-a10b", END_MS) }
+        assertTrue(eventually { progressPushesOf("tt-a10b").size == 2 }, "the second completed final is pushed")
         quiet()
-        assertEquals(1, progressPushesOf("tt-a10b").size, "the second completed final is deduplicated: no second push")
         val local = assertNotNull(row("tt-a10b"), "the local row")
-        assertTrue(local.isCompleted, "the deduplicated final's local write: completed again")
+        assertTrue(local.isCompleted, "completed again")
         assertEquals(END_MS, local.lastPositionMs, "not left at the replay's partial position")
-        assertTrue(watchedInView("tt-a10b"), "its completion cascade ran: the local mark")
-        assertEquals(1, linesWith("[WatchState] final queued", "slot=1").size, "`final queued` only for the final that was sent: ${watchStateLines()}")
-        assertEquals(1, linesWith("[WatchState] final deduplicated", "slot=1").size, "the fixed word for the deduplicated final: ${watchStateLines()}")
+        assertTrue(watchedInView("tt-a10b"), "the local mark")
+        assertEquals(2, linesWith("[WatchState] final queued", "slot=1").size, "`final queued` for each pushed final: ${watchStateLines()}")
+        assertTrue(linesWith("final deduplicated").isEmpty(), "the deduplicated path is gone")
     }
+
+    /**
+     * R-C (Codex code r2, P2 4): two identical finals, both pushed, acknowledged in [secondFirst] order or the other.
+     * While a push is unacknowledged the key is dirty; once both settle, nothing is left dirty, so the snapshot pull's
+     * own merge (`mergeWatchProgressEntriesPreservingUnsynced`, the code a pull runs) honours a delete made on another
+     * device: a server snapshot without the row drops it. The merge is called directly because this fixture's
+     * refresh does not reach the sync adapter.
+     */
+    private fun remoteDeleteIsHonouredAfterTwoIdenticalFinals(id: String, secondFirst: Boolean) {
+        val owner = owner()
+        progress.holdPushes = true
+        save(owner, PlayerSaveKind.Final, id, 600_000L)
+        save(owner, PlayerSaveKind.Final, id, 600_000L)
+        assertTrue(eventually { progress.held.size == 2 }, "both finals' pushes are in flight")
+        assertTrue(eventually { storedPayload().dirtyProgressKeys.isNotEmpty() }, "fixture: dirty while the pushes are unacknowledged")
+        assertTrue(survivesARemoteDelete(id), "fixture: an unsynced row survives a snapshot without it")
+        val order = if (secondFirst) listOf(1, 0) else listOf(0, 1)
+        for (index in order) {
+            progress.held[index].complete(Unit)
+            quiet()
+        }
+        progress.holdPushes = false
+        assertTrue(eventually { storedPayload().dirtyProgressKeys.isEmpty() }, "nothing left dirty (secondFirst=$secondFirst): ${storedPayload().dirtyProgressKeys.size} keys")
+        assertNotNull(row(id), "fixture: the row is still local")
+        assertFalse(survivesARemoteDelete(id), "the remote delete is honoured (secondFirst=$secondFirst)")
+    }
+
+    private fun storedPayload() = WatchProgressCodec.decodePayload(progressFile(1))
+
+    /** The pull's merge against a server snapshot that no longer has the row. */
+    private fun survivesARemoteDelete(id: String): Boolean {
+        val stored = storedPayload()
+        val merged = WatchProgressRepository.mergeWatchProgressEntriesPreservingUnsynced(
+            serverEntries = emptyList(),
+            localEntries = stored.entries,
+            dirtyProgressKeys = stored.dirtyProgressKeys,
+        )
+        return merged.values.any { it.videoId == id }
+    }
+
+    @Test
+    fun rC_aRemoteDeleteIsHonouredAfterTwoIdenticalFinalsAcknowledgedInOrder() =
+        remoteDeleteIsHonouredAfterTwoIdenticalFinals("tt-rc-in-order", secondFirst = false)
+
+    @Test
+    fun rC_aRemoteDeleteIsHonouredAfterTwoIdenticalFinalsAcknowledgedSecondFirst() =
+        remoteDeleteIsHonouredAfterTwoIdenticalFinals("tt-rc-second-first", secondFirst = true)
 
     /**
      * HX (accepted limit, coordinator 12-20): a same-video stream swap ends the old engine with its own final, so one
@@ -559,7 +618,7 @@ class PlayerSaveBoundTest {
         save(owner, PlayerSaveKind.Final, "tt-logpin", 600_000L)
         save(owner, PlayerSaveKind.Final, "tt-logpin", END_MS)
         quiet()
-        val added = listOf("final local", "final queued", "final deduplicated", "final completed", "player save dropped", "live undo skipped", "final push ok", "final push failed")
+        val added = listOf("final local", "final queued", "final completed", "player save dropped", "live undo skipped", "final push ok", "final push failed")
         val mine = lines.filter { line -> added.any { it in line } }
         assertTrue(mine.isNotEmpty(), "fixture: the wave's lines were logged: ${watchStateLines()}")
         assertTrue(mine.none { "tt-logpin" in it || "key=" in it }, "a content id in a new line: $mine")

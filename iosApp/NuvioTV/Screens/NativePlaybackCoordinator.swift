@@ -1390,9 +1390,20 @@ final class NativePlaybackCoordinator: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.playerItem === item else { return }
+                self.refreshEndClock(currentSec: item.currentTime().seconds, durationSec: item.duration.seconds)
                 self.itemPlayedToEnd()
             }
         }
+    }
+
+    /// O2 code r2 P2 1: at the end the ended item's own clock replaces the last tick's sample (up to 3 s old,
+    /// so a scrub to the last second would end on a stale position). A state refresh only: no save, no note.
+    /// Policy when the clock is unavailable (a non-finite time, no duration) or a return holds the position:
+    /// keep the last sample, as the ticks do.
+    func refreshEndClock(currentSec: Double, durationSec: Double) {
+        guard heldPositionSec == nil, currentSec.isFinite, durationSec.isFinite, durationSec > 0 else { return }
+        lastPositionSec = currentSec
+        lastDurationSec = durationSec
     }
 
     /// The current item played to its end: the post-play state, and the viewing's `final` (O2 A2, code r1 P2 1).
