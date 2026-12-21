@@ -117,13 +117,13 @@ final class PlaybackOwnerCarrierTests: XCTestCase {
     /// T-A15's tie: the recorder refuses a progress write for an unowned viewing before it reaches the backend.
     func testTheRecorderChecksTheOwnerBeforeItWrites() throws {
         let recorder = try O2Source.text("Screens/PlaybackProgressRecorder.swift")
-        // The implementation (`… isLive: Bool) {`), not the protocol's requirement, which comes first.
-        let record = try O2Source.body(of: "func record(positionSec: Double, durationSec: Double, isPaused: Bool, speed: Double, kind: PlaybackSaveKind, isLive: Bool) {",
-                                       in: recorder)
-        let ownerCheck = try XCTUnwrap(record.range(of: "context.owner"), "record() checks the context's owner")
-        let write = try XCTUnwrap(record.range(of: "backend.writeProgress("), "the write")
+        // End-final rev 2.1: the save half is `write` (record = the note + write); its implementation holds the check.
+        let save = try O2Source.body(of: "func write(positionSec: Double, durationSec: Double, isPaused: Bool, speed: Double, kind: PlaybackSaveKind, isLive: Bool) {",
+                                     in: recorder)
+        let ownerCheck = try XCTUnwrap(save.range(of: "context.owner"), "write() checks the context's owner")
+        let write = try XCTUnwrap(save.range(of: "backend.writeProgress("), "the write")
         XCTAssertLessThan(ownerCheck.lowerBound, write.lowerBound)
-        XCTAssertEqual(O2Source.count("backend.writeProgress(", in: recorder), 1, "a second write path beside record()")
+        XCTAssertEqual(O2Source.count("backend.writeProgress(", in: recorder), 1, "a second write path beside write()")
     }
 
     // MARK: Picker route (A9)

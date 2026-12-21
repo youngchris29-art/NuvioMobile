@@ -28,11 +28,10 @@ final class SaveKindRuleTests: XCTestCase {
         case (.mpv, .periodic): return .periodic                       // poll save while playing (MPV:2904-2908)
         case (.mpv, .disappear(.normal)): return .final                // exit, or any cover (A4, HE)
         case (.mpv, .disappear(.replaced(_))): return .replaced          // the return replacement, owner valid
-        case (.mpv, .ended): return .final                             // end of file under the Up Next card (HW)
         case (.native, .periodic): return .periodic                    // tick (NPC:1597-1603)
         case (.native, .stop(handedOff: true)): return .handoff        // stop() after onFallback
         case (.native, .stop(handedOff: false)): return .final         // stop() otherwise
-        case (.native, .ended): return .final                          // the item's end (code r1 P2 1)
+        case (.native, .ended): return .final                          // the viewer's act after an end (end-final rev 2.1, consumeEnd); mpv's .ended is nil
         case (.aether, .periodic): return .periodic                    // AE:866-868, :1224
         case (.aether, .cover): return .cover                          // the cover flush (AE:387-399)
         case (.aether, .ledgerFlush(fromHandOff: true)): return .handoff

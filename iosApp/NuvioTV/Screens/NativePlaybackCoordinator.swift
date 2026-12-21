@@ -633,11 +633,10 @@ final class NativePlaybackCoordinator: ObservableObject {
         pollForFirstSegment(remux: remux)
     }
 
-    /// O2 A2: the viewing's saves (`NativeTrackingFlow`): every lifecycle event goes through it, and `run` saves.
-    private var trackingFlow = NativeTrackingFlow()
-    /// Set by the screen just before it hands this viewing to mpv (`onFallback`), so the `stop()` that follows
-    /// saves a `handoff`, not a `final`.
-    func markHandedOff() { trackingFlow.handOff() }
+    /// O2 A2: set by the screen just before it hands this viewing to mpv (`onFallback`), so the `stop()` that
+    /// follows saves a `handoff`, not a `final`.
+    private(set) var handedOff = false
+    func markHandedOff() { handedOff = true }
 
     /// Ends the watch: the return is cancelled, the final record and the Trakt/tracker stops go out
     /// (from `lastPositionSec`, which a return holds at the authoritative position), then the pipeline is
@@ -652,17 +651,22 @@ final class NativePlaybackCoordinator: ObservableObject {
         styleWatcher?.cancel(); styleWatcher = nil
         styleFollower.stop()
         if let held = heldPositionSec { lastPositionSec = held }
-        run(trackingFlow.stopped(positionSec: lastPositionSec, durationSec: lastDurationSec))
-        recorder.stopTrakt(positionSec: lastPositionSec, durationSec: lastDurationSec, isLive: holdsLiveProgress)
-        recorder.stopTrackers(positionSec: lastPositionSec, durationSec: lastDurationSec, isLive: holdsLiveProgress)
+        Self.closeRecording(recorder, handedOff: handedOff, positionSec: lastPositionSec, durationSec: lastDurationSec,
+                            isLive: holdsLiveProgress)
         teardownPipeline(keepPlayer: false)
     }
 
-    /// The flow's save on the recorder (O2 A2; the live gate stays the recorder's).
-    private func run(_ save: NativeTrackingFlow.Save?) {
-        guard let save else { return }
-        recorder.record(positionSec: save.positionSec, durationSec: save.durationSec, isPaused: save.isPaused, speed: 1,
-                        kind: save.kind, isLive: holdsLiveProgress)
+    /// The recorder half of `stop()` (O2 A2): the save of `.stop(handedOff:)`'s kind once the duration is known
+    /// (the live gate stays the recorder's), then the Trakt and tracker stops.
+    static func closeRecording(_ recorder: PlaybackRecording, handedOff: Bool, positionSec: Double,
+                               durationSec: Double, isLive: Bool) {
+        if let kind = SaveKindRule.classify(engine: .native, event: .stop(handedOff: handedOff), isLive: false,
+                                            everShowedFrame: true, durationSec: durationSec) {
+            recorder.record(positionSec: positionSec, durationSec: durationSec, isPaused: true, speed: 1, kind: kind,
+                            isLive: isLive)
+        }
+        recorder.stopTrakt(positionSec: positionSec, durationSec: durationSec, isLive: isLive)
+        recorder.stopTrackers(positionSec: positionSec, durationSec: durationSec, isLive: isLive)
     }
 
     /// The pipeline half of `stop()` (spec 5.2.1): tasks, observers, the player's item, the loopback
@@ -1406,11 +1410,11 @@ final class NativePlaybackCoordinator: ObservableObject {
         lastDurationSec = durationSec
     }
 
-    /// The current item played to its end: the post-play state, and the viewing's `final` (O2 A2, code r1 P2 1).
+    /// The current item played to its end: the post-play state only. No save and no note (end-final rev 2.1): the
+    /// viewer's act after it (`consumeEnd`) or the exit (`stop()`) saves.
     func itemPlayedToEnd() {
         print("[NativePlayer] item played to end")
         didPlayToEnd = true
-        run(trackingFlow.reachedEnd(positionSec: lastPositionSec, durationSec: lastDurationSec))
     }
 
     private func removeEndObserver() {
@@ -1419,8 +1423,7 @@ final class NativePlaybackCoordinator: ObservableObject {
 
     /// Post-play "Play Again": back to the start, playing.
     func replayFromStart() {
-        didPlayToEnd = false
-        trackingFlow.replayFromStart()
+        consumeEnd()
         guard let player else { return }
         let token = noteUserSeek(to: 0)
         player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
@@ -1431,16 +1434,31 @@ final class NativePlaybackCoordinator: ObservableObject {
         }
     }
 
-    /// The post-play cover went away without a replay.
+    /// The post-play cover went away (Menu on it, or its own dismiss, Play Again's included).
     func clearEnded() {
-        didPlayToEnd = false
+        consumeEnd()
     }
 
-    /// One tick's position and duration, and its `periodic` save through the flow (O2 A2).
+    /// O2 (end-final rev 2.1): the viewer acted after an end (Play Again, or the post-play cover dismissed): the
+    /// completion's `final`, at most once per set flag (the end flag is the state), with no Trakt note (the base
+    /// wrote none here). The flag is cleared before any gate, so a refused act still consumes it.
+    private func consumeEnd() {
+        guard didPlayToEnd else { return }
+        didPlayToEnd = false
+        guard !stopped, !handedOff, let kind = SaveKindRule.classify(engine: .native, event: .ended, isLive: false,
+                                                                      everShowedFrame: true, durationSec: lastDurationSec) else { return }
+        recorder.write(positionSec: AetherFailurePlan.endPosition(positionSec: lastPositionSec, durationSec: lastDurationSec),
+                       durationSec: lastDurationSec, isPaused: true, speed: 1, kind: kind, isLive: holdsLiveProgress)
+    }
+
+    /// One tick's position and duration, the end flag's clear (a playing tick below the end), and its `periodic`
+    /// save (O2 A2).
     func noteTick(positionSec: Double, durationSec: Double, paused: Bool) {
         lastPositionSec = positionSec
         lastDurationSec = durationSec
-        run(trackingFlow.tick(positionSec: positionSec, durationSec: durationSec, isPaused: paused))
+        if didPlayToEnd, positionSec < durationSec - 2, !paused { didPlayToEnd = false }
+        recorder.record(positionSec: positionSec, durationSec: durationSec, isPaused: paused, speed: 1, kind: .periodic,
+                        isLive: holdsLiveProgress)
     }
 
     // MARK: - AVPlayer observation (resume + progress + Trakt)
@@ -1633,7 +1651,6 @@ final class NativePlaybackCoordinator: ObservableObject {
                     if self.heldPositionSec == nil, pos.isFinite, dur.isFinite, dur > 0 {
                         let paused = player.timeControlStatus != .playing
                         self.noteTick(positionSec: pos, durationSec: dur, paused: paused)
-                        if self.didPlayToEnd, pos < dur - 2, player.timeControlStatus == .playing { self.didPlayToEnd = false }
                         self.refreshActiveAudioTrack()
                         if self.audibleGroup == nil { self.handleMediaSelectionChange(item: item, player: player) }
                         else { self.syncAudioSelection(item: item, player: player) }

@@ -37,6 +37,16 @@ final class O2RecordingBackend: PlaybackRecorderBackend {
         let kind: PlaybackSaveKind
     }
 
+    /// Rev 2.1: every note, write, start and stop, in the order the recorder made them (percents as sent).
+    enum Event: Equatable {
+        case note(percent: Float)
+        case write(positionMs: Int64, kind: PlaybackSaveKind)
+        case traktStart
+        case traktStop(percent: Float)
+        case tracker(TrackerScrobbleDispatch, percent: Double)
+    }
+
+    var trail: [Event] = []
     var writes: [Write] = []
     var startProfiles: [Int32] = []
     var stopProfiles: [Int32] = []
@@ -45,19 +55,24 @@ final class O2RecordingBackend: PlaybackRecorderBackend {
 
     var kinds: [PlaybackSaveKind] { writes.map(\.kind) }
 
-    func noteSessionProgress(profileId: Int32, item: TraktItemBox, percent: Float) {}
+    func noteSessionProgress(profileId: Int32, item: TraktItemBox, percent: Float) { trail.append(.note(percent: percent)) }
     func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, kind: PlaybackSaveKind) {
         writes.append(Write(positionMs: snapshot.positionMs, kind: kind))
+        trail.append(.write(positionMs: snapshot.positionMs, kind: kind))
     }
     func buildTraktItem(context: PlaybackContext, completion: @escaping @MainActor (TraktItemBox?) -> Void) {
         buildCompletion = completion
     }
-    func scrobbleStart(profileId: Int32, item: TraktItemBox, percent: Float) { startProfiles.append(profileId) }
-    func scrobbleStop(profileId: Int32, item: TraktItemBox, percent: Float) { stopProfiles.append(profileId) }
+    func scrobbleStart(profileId: Int32, item: TraktItemBox, percent: Float) { startProfiles.append(profileId); trail.append(.traktStart) }
+    func scrobbleStop(profileId: Int32, item: TraktItemBox, percent: Float) {
+        stopProfiles.append(profileId)
+        trail.append(.traktStop(percent: percent))
+    }
     func openTrackerTargets(context: PlaybackContext) -> TrackerScrobbleTargets? { Targets() }
     func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, profileId: Int32,
                          percent: Double, completion: (@MainActor () -> Void)?) {
         trackerDispatches.append((action, profileId))
+        trail.append(.tracker(action, percent: percent))
         completion?()
     }
 

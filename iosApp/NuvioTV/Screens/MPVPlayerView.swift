@@ -2730,9 +2730,8 @@ final class MPVTVPlayerViewController: UIViewController {
 
     /// `atSec` nil: the periodic save at the live position, refused while parked (M7). A teardown's
     /// flush passes the latch's position (`MPVTrackingFlow`), which may be the held one. `kind` nil: the
-    /// tracking flow's `.note` (no save, only the Trakt note below). The flow's `.saveOnly` (HW) makes no Trakt
-    /// note. An unowned viewing saves nothing (A1).
-    private func saveProgress(kind: PlaybackSaveKind?, atSec: Double? = nil, notesTrakt: Bool = true) {
+    /// tracking flow's `.note` (no save, only the Trakt note below). An unowned viewing saves nothing (A1).
+    private func saveProgress(kind: PlaybackSaveKind?, atSec: Double? = nil) {
         guard mpv != nil else { return }
         if atSec == nil, !parkBox.allows(.progressWrite, issuedGeneration: parkBox.generation) { return }
         #if DEBUG
@@ -2746,7 +2745,7 @@ final class MPVTVPlayerViewController: UIViewController {
         // (throttled in the outbox, nothing is sent) so a crash or force-quit still leaves one for
         // the next launch. Before the resume gate on purpose: a stream that turns out live (or a
         // placeholder clip) reports 0 here, which makes the outbox drop what this session wrote.
-        if notesTrakt, let item = traktScrobbleItem {
+        if let item = traktScrobbleItem {
             TraktScrobbleRepository.shared.noteSessionProgress(
                 profileId: ActiveProfileProvider.shared.activeProfileId,
                 item: item,
@@ -2783,7 +2782,6 @@ final class MPVTVPlayerViewController: UIViewController {
             switch call {
             case .start: start()
             case .save(let kind, let atSec): saveProgress(kind: kind, atSec: atSec)
-            case .saveOnly(let kind, let atSec): saveProgress(kind: kind, atSec: atSec, notesTrakt: false)
             case .note(let atSec): saveProgress(kind: nil, atSec: atSec)
             case .stop(let atSec): stopTraktScrobble(atSec: atSec)
             }
@@ -2906,11 +2904,6 @@ final class MPVTVPlayerViewController: UIViewController {
                 // Live: reopened at the live edge instead of "That's the end of".
             } else if !(snap.eof && handleEarlyEndOfFile(snap)) {
                 state.isEnded = snap.eof
-                // O2 HW: the end under the Up Next card (the cover's gate stays shut) saves the final now; the flow decides.
-                if snap.eof {
-                    run(trackingFlow.endOfFile(livePositionSec: reportedOrClockSec, durationSec: state.durationSec,
-                                               isLive: holdsLiveResume, underCard: state.upNextVisible?() == true))
-                }
             }
         }
 

@@ -2,6 +2,7 @@ package com.nuvio.app.features.watchstate
 
 import com.nuvio.app.features.watchprogress.WatchProgressCodec
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.Json
 import co.touchlab.kermit.LogWriter
 import co.touchlab.kermit.Logger
 import co.touchlab.kermit.Severity
@@ -19,9 +20,11 @@ import com.nuvio.app.core.identity.TransitionKind
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tracking.WatchProgressSource
+import com.nuvio.app.features.watched.StoredWatchedPayload
 import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.WatchedStorage
+import com.nuvio.app.features.watched.mergeWatchedSnapshot
 import com.nuvio.app.features.watched.watchedItemKey
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
 import com.nuvio.app.features.watching.sync.ProgressSyncRecord
@@ -589,6 +592,57 @@ class PlayerSaveBoundTest {
     @Test
     fun rC_aRemoteDeleteIsHonouredAfterTwoIdenticalFinalsAcknowledgedSecondFirst() =
         remoteDeleteIsHonouredAfterTwoIdenticalFinals("tt-rc-second-first", secondFirst = true)
+
+    private val watchedJson = Json { ignoreUnknownKeys = true }
+    private fun storedWatched(): StoredWatchedPayload =
+        watchedJson.decodeFromString(WatchedStorage.loadPayload(1).orEmpty().ifBlank { "{}" })
+    private fun watchedDirty(id: String) = watchedItemKey("movie", id) in storedWatched().dirtyWatchedKeys
+
+    /**
+     * R-C, the remote unwatch (end-final spec rev 2.1, section 6): a completing final with Nuvio as the source pushes
+     * the watched mark; its acknowledgement (WR's `recordSuccessfulPushLocked`) clears the mark's dirty key, so the
+     * watched snapshot pull's merge against a server without the mark (another device unwatched the title) drops it.
+     * The route (spec section 6): `forceSnapshotRefreshFromServer(1)` was tried first and does not reach this
+     * fixture's adapter (barrier mode tickets the pull), so the pull's public pure merge, `mergeWatchedSnapshot`, runs
+     * on the stored payload, as the progress `rC_` tests call theirs. Replaces a by-hand row.
+     */
+    @Test
+    fun rC_aRemoteUnwatchIsHonouredAfterACompletionFinalsWatchedPushSettles() {
+        val owner = owner()
+        joinWatchedLaunches("R-C unwatch final") { save(owner, PlayerSaveKind.Final, "tt-rc-unwatch", END_MS) }
+        assertTrue(eventually { watchedPushesOf("tt-rc-unwatch").size == 1 }, "the completion's watched push")
+        assertTrue(watchedInView("tt-rc-unwatch"), "fixture: the completion's local mark")
+        awaitBothPersisted("R-C unwatch push")
+        assertTrue(eventually { WatchedStorage.loadPayload(1).orEmpty().contains("tt-rc-unwatch") && !watchedDirty("tt-rc-unwatch") },
+                   "the push's acknowledgement cleared the dirty key: ${WatchedStorage.loadPayload(1)}")
+        val stored = storedWatched()
+        assertTrue(stored.items.any { it.id == "tt-rc-unwatch" }, "fixture: the mark is stored")
+        val merged = mergeWatchedSnapshot(serverItems = emptyList(), localItems = stored.items, dirtyKeys = stored.dirtyWatchedKeys)
+        assertTrue(merged.items.values.none { it.id == "tt-rc-unwatch" }, "the remote unwatch is honoured: the mark is dropped")
+        assertTrue(watchedItemKey("movie", "tt-rc-unwatch") !in merged.dirtyKeys, "nothing left dirty for it")
+        // The other side: had the acknowledgement not cleared it, the same merge would keep the mark.
+        val unacknowledged = mergeWatchedSnapshot(serverItems = emptyList(), localItems = stored.items,
+                                                  dirtyKeys = stored.dirtyWatchedKeys + watchedItemKey("movie", "tt-rc-unwatch"))
+        assertTrue(unacknowledged.items.values.any { it.id == "tt-rc-unwatch" }, "fixture: a dirty mark survives the merge")
+        assertTrue(watched.deleted.none { "tt-rc-unwatch" in it.second }, "nothing deleted on the server by this TV")
+    }
+
+    /**
+     * C5's stored outcome (end-final spec rev 2.1, section 6): Native's exit after a seek to the end writes the
+     * refreshed RAW position (100 ms before the end, as the Swift trail shows); the repository stores and pushes it
+     * completed at the duration (`normalizedCompletion`), and marks the title watched.
+     */
+    @Test
+    fun c5_aNearEndFinalIsStoredCompletedAtTheDuration() {
+        val owner = owner()
+        joinWatchedLaunches("C5") { save(owner, PlayerSaveKind.Final, "tt-c5", END_MS - 100) }
+        assertTrue(eventually { progressPushesOf("tt-c5").size == 1 }, "the final's push")
+        val local = assertNotNull(row("tt-c5"), "the local row")
+        assertTrue(local.isCompleted, "stored completed")
+        assertEquals(END_MS, local.lastPositionMs, "stored at the duration, not the raw position")
+        assertEquals(END_MS, progressPushesOf("tt-c5").single().entries.single().lastPositionMs, "pushed at the duration")
+        assertTrue(watchedInView("tt-c5"), "the completion's local mark")
+    }
 
     /**
      * HX (accepted limit, coordinator 12-20): a same-video stream swap ends the old engine with its own final, so one

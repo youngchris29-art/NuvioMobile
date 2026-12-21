@@ -379,8 +379,8 @@ final class PlaybackProgressRecorder: PlaybackRecording {
         )
     }
 
-    /// Record playback progress as a save of `kind` (O2 A2; only a signed-in `final` sends). A live
-    /// stream (`isLive`, from `LivePlaybackPolicy`) writes nothing, nor does an unowned viewing (A1).
+    /// Record playback progress as a save of `kind` (O2 A2; only a signed-in `final` sends): the Trakt note,
+    /// then `write`.
     func record(positionSec: Double, durationSec: Double, isPaused: Bool, speed: Double, kind: PlaybackSaveKind, isLive: Bool) {
         // BUG-231: keep the position as a provisional pending Trakt stop (throttled in the
         // outbox, nothing is sent), so a crash or force-quit still leaves one for the next launch.
@@ -393,6 +393,12 @@ final class PlaybackProgressRecorder: PlaybackRecording {
                 percent: Float(TrackerScrobblePolicy.stopPercent(positionSec: positionSec, durationSec: durationSec,
                                                                  isLive: isLive)))
         }
+        write(positionSec: positionSec, durationSec: durationSec, isPaused: isPaused, speed: speed, kind: kind, isLive: isLive)
+    }
+
+    /// `record`'s save half, with no Trakt note (end-final rev 2.1: Native's act after an end). A live stream
+    /// (`isLive`, from `LivePlaybackPolicy`) writes nothing, nor does an unowned viewing (A1).
+    func write(positionSec: Double, durationSec: Double, isPaused: Bool, speed: Double, kind: PlaybackSaveKind, isLive: Bool) {
         guard let snapshot = Self.progressSnapshot(positionSec: positionSec, durationSec: durationSec,
                                                    isPaused: isPaused, speed: speed, isLive: isLive) else { return }
         guard context.owner != nil, gate.allows(kind == .periodic ? "progress write" : "progress flush") else { return }

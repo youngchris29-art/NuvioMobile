@@ -6,11 +6,13 @@ import SharedCore
 ///
 /// - mpv (A4): `MPVTrackingFlow`, the pure tracking session of one mpv controller wrapping
 ///   `MPVTeardownStop` (start at the file's load, the latch at each disappearance, a fresh session at each
-///   reappearance). Cover, reappear, exit: two finals, two starts, two stops.
-/// - Native (A2, code r1 P2 1): `NativeTrackingFlow`, exhaustive over its events and states, and the REAL
-///   `NativePlaybackCoordinator` built headless over a recording backend (end, exit: one final at the end;
-///   end, Play Again, exit: two; fallback: a handoff, then mpv's final), with the Trakt and tracker counts. A
-///   lint pins that each Native lifecycle site of the audit forwards to the flow and nothing saves beside it.
+///   reappearance). Cover, reappear, exit: two finals, two starts, two stops. As at the round 1 tip (end-final
+///   spec rev 2.1, section 2: no end-of-file save).
+/// - Native (end-final spec rev 2.1, section 3): the REAL `NativePlaybackCoordinator` built headless over a
+///   recording backend whose ordered trail holds every note, write, start and stop. C1 to C16 assert the whole
+///   trail: the end saves nothing, the viewer's act after it (Play Again, the cover dismissed) saves one `final`
+///   with no note per set end flag, and every exit is `stop()`'s noted `final` (or `handoff`). A lint pins each
+///   Native lifecycle site and that nothing saves or stops beside them.
 /// - mpv has no recorder (its controller saves through `savePlayback` and drives Trakt itself), so its
 ///   sequences assert the flow's calls, which the controller's `run` executes one for one; the lints pin that
 ///   no save, start or stop is made outside `run` (the periodic poll save aside).
@@ -21,17 +23,8 @@ import SharedCore
 final class PlayerSaveCallPathTests: XCTestCase {
     private let duration = 3_000.0
 
-    /// Every save the calls make, the save-only end of file (HW) included.
     private func saves(_ calls: [MPVTrackingFlow.Call]) -> [PlaybackSaveKind] {
-        calls.compactMap {
-            switch $0 {
-            case .save(let kind, _), .saveOnly(let kind, _): return kind
-            default: return nil
-            }
-        }
-    }
-    private func notes(_ calls: [MPVTrackingFlow.Call]) -> Int {
-        calls.filter { if case .note = $0 { return true } else { return false } }.count
+        calls.compactMap { if case .save(let kind, _) = $0 { return kind } else { return nil } }
     }
     private func starts(_ calls: [MPVTrackingFlow.Call]) -> Int { calls.filter { $0 == .start }.count }
     private func stops(_ calls: [MPVTrackingFlow.Call]) -> Int {
@@ -79,137 +72,17 @@ final class PlayerSaveCallPathTests: XCTestCase {
                              + unknown.viewDidDisappear(livePositionSec: 60, ownerValid: true)), [])
     }
 
-    // MARK: mpv HW (audit H3): the end of file under the Up Next card
-
-    /// The flow's states for the end of file, as the events reach them.
-    private enum MPVState: CaseIterable {
-        case playing, endSaved, done, replaced, endSavedThenReplaced, discard
-    }
-
-    private func mpvFlow(_ state: MPVState) -> MPVTrackingFlow {
-        var flow = MPVTrackingFlow()
-        _ = flow.fileLoaded(durationSec: duration, isLive: false)
-        switch state {
-        case .playing: break
-        case .endSaved:
-            XCTAssertEqual(flow.endOfFile(livePositionSec: 2_990, durationSec: duration, isLive: false, underCard: true).count, 1)
-        case .done: _ = flow.viewDidDisappear(livePositionSec: 1_000, ownerValid: true)
-        case .replaced: flow.prepare(.replaced(positionSec: 120))
-        case .endSavedThenReplaced:
-            _ = flow.endOfFile(livePositionSec: 2_990, durationSec: duration, isLive: false, underCard: true)
-            flow.prepare(.replaced(positionSec: 120))
-        case .discard: flow.prepare(.discard)
-        }
-        XCTAssertEqual(flow.endSaved, state == .endSaved || state == .endSavedThenReplaced, "fixture \(state)")
-        return flow
-    }
-
-    /// Exhaustive: the end of file (under the card or not), the teardown, `deinit` and a reappearance in every state.
-    func testTheMPVEndOfFileTableEveryEventInEveryState() {
-        for state in MPVState.allCases {
-            for underCard in [true, false] {
-                var end = mpvFlow(state)
-                let saved = end.endOfFile(livePositionSec: 2_990, durationSec: duration, isLive: false, underCard: underCard)
-                XCTAssertEqual(saved, underCard && state == .playing ? [.saveOnly(kind: .final, atSec: duration)] : [],
-                               "end, card=\(underCard), \(state): a save-only final at the end (snapped), once, only under the card")
-                XCTAssertEqual(end.endSaved, (underCard && state == .playing) || state == .endSaved || state == .endSavedThenReplaced,
-                               "end, card=\(underCard), \(state)")
-            }
-
-            var exit = mpvFlow(state)
-            let teardown: [MPVTrackingFlow.Call]
-            switch state {
-            case .playing: teardown = [.save(kind: .final, atSec: 2_995), .stop(atSec: 2_995)]
-            case .endSaved: teardown = [.note(atSec: 2_995), .stop(atSec: 2_995)]   // no second final; note and stop as before
-            case .done, .discard: teardown = []
-            case .replaced, .endSavedThenReplaced: teardown = [.save(kind: .replaced, atSec: 120), .stop(atSec: 120)]
-            }
-            XCTAssertEqual(exit.viewDidDisappear(livePositionSec: 2_995, ownerValid: true), teardown, "disappear, \(state)")
-            XCTAssertEqual(exit.endOfFile(livePositionSec: 2_990, durationSec: duration, isLive: false, underCard: true), [],
-                           "an end after the teardown, \(state): the session is done")
-
-            var backstop = mpvFlow(state)
-            XCTAssertEqual(backstop.deinitialize(livePositionSec: 2_995, ownerValid: true),
-                           state == .done || state == .discard ? [] : [.stop(atSec: state == .replaced || state == .endSavedThenReplaced ? 120 : 2_995)],
-                           "deinit, \(state): the stop half only")
-
-            var again = mpvFlow(state)
-            _ = again.viewDidDisappear(livePositionSec: 2_995, ownerValid: true)
-            _ = again.reappear()
-            XCTAssertFalse(again.endSaved, "reappear, \(state): re-armed")
-            XCTAssertEqual(again.endOfFile(livePositionSec: 2_990, durationSec: duration, isLive: false, underCard: true),
-                           state == .playing || state == .endSaved || state == .done ? [.saveOnly(kind: .final, atSec: duration)] : [],
-                           "the replay's end, \(state): its own final (never after a replacement or a discard)")
-        }
-    }
-
-    func testMPVEndUnderTheCardThenTheViewersActionSavesOneFinalAndSendsTheStopOnce() {
-        var flow = MPVTrackingFlow()
-        var calls = flow.fileLoaded(durationSec: duration, isLive: false)
-        calls += flow.endOfFile(livePositionSec: 2_998, durationSec: duration, isLive: false, underCard: true)   // Still watching?
-        XCTAssertEqual(calls, [.start, .saveOnly(kind: .final, atSec: duration)], "saved before any action; no tracker call")
-        calls += flow.endOfFile(livePositionSec: 2_998, durationSec: duration, isLive: false, underCard: true)   // a second edge
-        calls += flow.viewDidDisappear(livePositionSec: 2_998, ownerValid: true)   // Play Next, Menu (then the cover) or exit
-        calls += flow.deinitialize(livePositionSec: 2_998, ownerValid: true)
-        XCTAssertEqual(saves(calls), [.final], "one final for the end")
-        XCTAssertEqual(stops(calls), 1, "the later action's Trakt stop, once")
-        XCTAssertEqual(notes(calls), 1, "its note, as at the tip")
-        XCTAssertEqual(calls.last, .stop(atSec: 2_998))
-    }
-
-    func testMPVEndUnderTheCardThenPlayAgainThenExitSavesTwoFinals() {
-        var flow = MPVTrackingFlow()
-        var calls = flow.fileLoaded(durationSec: duration, isLive: false)
-        calls += flow.endOfFile(livePositionSec: 2_998, durationSec: duration, isLive: false, underCard: true)
-        calls += flow.viewDidDisappear(livePositionSec: 2_998, ownerValid: true)   // card dismissed, the cover up
-        calls += flow.reappear()                                                   // Play Again
-        calls += flow.viewDidDisappear(livePositionSec: 120, ownerValid: true)     // Menu out of the replay
-        XCTAssertEqual(calls.filter { if case .start = $0 { return false }; if case .note = $0 { return false }; return true },
-                       [.saveOnly(kind: .final, atSec: duration), .stop(atSec: 2_998),
-                        .save(kind: .final, atSec: 120), .stop(atSec: 120)])
-        XCTAssertEqual(starts(calls), 2)
-
-        var ended = MPVTrackingFlow()
-        var replayEnd = ended.fileLoaded(durationSec: duration, isLive: false)
-        replayEnd += ended.endOfFile(livePositionSec: 2_998, durationSec: duration, isLive: false, underCard: true)
-        replayEnd += ended.viewDidDisappear(livePositionSec: 2_998, ownerValid: true)
-        replayEnd += ended.reappear()
-        replayEnd += ended.endOfFile(livePositionSec: 2_999, durationSec: duration, isLive: false, underCard: true)
-        replayEnd += ended.viewDidDisappear(livePositionSec: 2_999, ownerValid: true)
-        XCTAssertEqual(saves(replayEnd), [.final, .final], "the replay's own end saves its own final")
-        XCTAssertEqual(stops(replayEnd), 2)
-    }
-
-    func testMPVEndWithTheCoverShownIsUnchangedOneFinalFromTheCover() {
-        var flow = MPVTrackingFlow()
-        var calls = flow.fileLoaded(durationSec: duration, isLive: false)
-        calls += flow.endOfFile(livePositionSec: 2_998, durationSec: duration, isLive: false, underCard: false)
-        XCTAssertEqual(calls, [.start], "no card: the end saves nothing, the cover will")
-        calls += flow.viewDidDisappear(livePositionSec: 2_998, ownerValid: true)   // the cover goes up
-        calls += flow.deinitialize(livePositionSec: 2_998, ownerValid: true)       // Exit on the cover
-        XCTAssertEqual(calls, [.start, .save(kind: .final, atSec: 2_998), .stop(atSec: 2_998)])
-    }
-
-    func testMPVEndUnderTheCardOfALiveOrUnknownDurationStreamSavesNothing() {
-        var live = MPVTrackingFlow()
-        _ = live.fileLoaded(durationSec: duration, isLive: true)
-        XCTAssertEqual(live.endOfFile(livePositionSec: 2_998, durationSec: duration, isLive: true, underCard: true), [])
-        XCTAssertFalse(live.endSaved)
-        var unknown = MPVTrackingFlow()
-        _ = unknown.fileLoaded(durationSec: 0, isLive: false)
-        XCTAssertEqual(unknown.endOfFile(livePositionSec: 60, durationSec: 0, isLive: false, underCard: true), [])
-        XCTAssertFalse(unknown.endSaved)
-        XCTAssertEqual(saves(unknown.viewDidDisappear(livePositionSec: 60, ownerValid: true)), [])
-    }
-
     /// HY (accepted limit, audit H5): Native or Aether hands the viewing to mpv (its save a `handoff`), or a return
     /// replaces the controller (`replaced`), and the receiving mpv never loads (the failure alert, then close). It has
     /// no duration, so its teardown saves nothing: the viewing's last save is one that never sends. Accepted: the
     /// position stays on this TV, and the next viewing's final sends it.
     func testHY_aReceivingMPVThatNeverLoadedSavesNothingAtItsTeardown() {
-        var native = NativeTrackingFlow()
-        native.handOff()
-        XCTAssertEqual(native.stopped(positionSec: 700, durationSec: duration)?.kind, .handoff, "the sender's save does not send")
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        native.noteTick(positionSec: 700, durationSec: duration, paused: false)
+        native.markHandedOff()
+        native.stop()
+        XCTAssertEqual(backend.trail, [n(700), p(700), n(700), h(700)] + stopsAt(700), "the sender's save does not send")
 
         var receiver = MPVTrackingFlow()                      // no file-loaded, no duration
         receiver.media(durationSec: 0, isLive: false)         // viewDidDisappear's read
@@ -239,13 +112,12 @@ final class PlayerSaveCallPathTests: XCTestCase {
         let mpv = try O2Source.text("Screens/MPVPlayerView.swift")
         let runBody = try O2Source.body(of: "private func run(_ calls: [MPVTrackingFlow.Call]", in: mpv)
         for needle in ["saveProgress(kind: kind, atSec: atSec)", "saveProgress(kind: nil, atSec: atSec)",
-                       "saveProgress(kind: kind, atSec: atSec, notesTrakt: false)",
                        "stopTraktScrobble(atSec: atSec)", "case .start: start()"] {
             XCTAssertEqual(O2Source.count(needle, in: String(runBody)), 1, "run executes \(needle)")
         }
         // Each flow event, once, through run.
         for event in ["run(trackingFlow.fileLoaded(", "run(trackingFlow.reappear()", "run(teardown)",
-                      "run(trackingFlow.deinitialize(", "run(trackingFlow.endOfFile("] {
+                      "run(trackingFlow.deinitialize("] {
             XCTAssertEqual(O2Source.count(event, in: mpv), 1, "the controller runs \(event)")
         }
         XCTAssertEqual(O2Source.count("let teardown = trackingFlow.viewDidDisappear(", in: mpv), 1)
@@ -255,10 +127,11 @@ final class PlayerSaveCallPathTests: XCTestCase {
         let outside = mpv.replacingOccurrences(of: String(runBody), with: "")
         XCTAssertEqual(O2Source.count("saveProgress(", in: outside), 2, "the declaration and the poll's periodic save only")
         XCTAssertEqual(O2Source.count("saveProgress(kind: .periodic)", in: outside), 1, "the poll's save is periodic")
-        // HW: the Trakt note is skipped by run's save-only call alone, and only that call.
-        XCTAssertEqual(O2Source.count("notesTrakt", in: outside), 2, "the parameter and its gate on the note")
-        XCTAssertEqual(O2Source.count("if notesTrakt, let item = traktScrobbleItem {", in: mpv), 1)
-        XCTAssertEqual(O2Source.count("notesTrakt: false", in: mpv), 1, "run's save-only call")
+        // Rev 2.1 (HW gone): every save notes Trakt, as at the round 1 tip; no save-only call, no end-of-file save.
+        XCTAssertEqual(O2Source.count("if let item = traktScrobbleItem {", in: mpv), 1, "the note's one gate")
+        for gone in ["notesTrakt", "saveOnly", "endOfFile", "upNextVisible?() == true"] {
+            XCTAssertEqual(O2Source.count(gone, in: mpv), 0, "HW is gone from the controller: \(gone)")
+        }
         XCTAssertEqual(O2Source.count("stopTraktScrobble(", in: outside), 1, "the declaration only: every stop is the flow's")
         // Starts: the flow's two `start:` closures only (the file's load: every tracker; a reappearance: Trakt).
         let loadRun = try XCTUnwrap(O2Source.balanced(mpv, from: try XCTUnwrap(mpv.range(of: "run(trackingFlow.fileLoaded(")).lowerBound))
@@ -272,16 +145,14 @@ final class PlayerSaveCallPathTests: XCTestCase {
     }
 
     /// Each mpv lifecycle site of the audit (section 1) forwards its event to the flow, from the function the site
-    /// is: the file's load (m1), the poll (m2, the one direct periodic save; m3, the end of file, HW), every disappearance (m6, m9 to m12,
+    /// is: the file's load (m1), the poll (m2, the one direct periodic save), every disappearance (m6, m9 to m12,
     /// m15, m18), a reappearance (m7, m8), the replacement and the discard (m15, m16) and `deinit` (m19). Exact
     /// counts over unwrapped slices: a renamed or missing site fails.
     func testEveryMPVLifecycleSiteForwardsToTheFlow() throws {
         let mpv = try O2Source.text("Screens/MPVPlayerView.swift")
         let sites: [(signature: String, needles: [String])] = [
             ("private func onFileLoaded()", ["run(trackingFlow.fileLoaded(durationSec: state.durationSec, isLive: holdsLiveResume)"]),
-            ("private func refreshState()", ["saveProgress(kind: .periodic)",
-                                              "run(trackingFlow.endOfFile(livePositionSec: reportedOrClockSec, durationSec: state.durationSec,",
-                                              "isLive: holdsLiveResume, underCard: state.upNextVisible?() == true))"]),
+            ("private func refreshState()", ["saveProgress(kind: .periodic)"]),
             ("override func viewDidDisappear(_ animated: Bool)", [
                 "trackingFlow.media(durationSec: state.durationSec, isLive: holdsLiveResume)",
                 "let teardown = trackingFlow.viewDidDisappear(livePositionSec: reportedOrClockSec,", "run(teardown)"]),
@@ -301,96 +172,58 @@ final class PlayerSaveCallPathTests: XCTestCase {
         }
         XCTAssertEqual(O2Source.count("trackingFlow.prepare(", in: mpv), 2, "the replacement and the discard only")
         XCTAssertEqual(O2Source.count("trackingFlow.media(", in: mpv), 1)
-        // HW (m3): the end of file's rising edge forwards it, after `isEnded` is set (not on an early end or a live reconnect).
         let poll = String(try O2Source.body(of: "private func refreshState()", in: mpv))
-        let isEnded = try XCTUnwrap(poll.range(of: "                state.isEnded = snap.eof\n                // O2 HW:"), "the end edge")
-        let endRun = try XCTUnwrap(poll.range(of: "if snap.eof {\n                    run(trackingFlow.endOfFile("), "forwarded on the rising edge")
-        XCTAssertLessThan(isEnded.lowerBound, endRun.lowerBound)
-        XCTAssertEqual(O2Source.count("run(trackingFlow.", in: mpv), 4, "the load, a reappearance, deinit, the end of file")
-        XCTAssertEqual(O2Source.count("run(", in: mpv), 6, "run's declaration, the four flow runs and the teardown's")
+        XCTAssertEqual(O2Source.count("trackingFlow.", in: poll), 0, "the end of file forwards nothing (rev 2.1: HW gone)")
+        XCTAssertEqual(O2Source.count("run(trackingFlow.", in: mpv), 3, "the load, a reappearance, deinit")
+        XCTAssertEqual(O2Source.count("run(", in: mpv), 5, "run's declaration, the three flow runs and the teardown's")
     }
 
-    // MARK: Native (A2, code r1 P2 1)
-
-    private typealias Save = NativeTrackingFlow.Save
-
-    private func save(_ kind: PlaybackSaveKind, _ sec: Double, paused: Bool = true) -> Save {
-        Save(kind: kind, positionSec: sec, durationSec: duration, isPaused: paused)
-    }
-
-    /// The flow in each of its four states: (closed, handed off) as the events reach them.
-    private func flow(closed: Bool, handedOff: Bool) -> NativeTrackingFlow {
-        var flow = NativeTrackingFlow()
-        if closed { XCTAssertNotNil(flow.reachedEnd(positionSec: duration, durationSec: duration)) }
-        if handedOff { flow.handOff() }
-        XCTAssertEqual(flow.closed, closed)
-        XCTAssertEqual(flow.handedOff, handedOff)
-        return flow
-    }
-
-    /// Exhaustive: every event in every state, its save and the state after it.
-    func testTheNativeFlowTableEveryEventInEveryState() {
-        for closed in [false, true] {
-            for handedOff in [false, true] {
-                let state = "closed=\(closed) handedOff=\(handedOff)"
-                XCTAssertEqual(flow(closed: closed, handedOff: handedOff)
-                                .tick(positionSec: 300, durationSec: duration, isPaused: false),
-                               save(.periodic, 300, paused: false), "tick, \(state): always periodic")
-
-                var end = flow(closed: closed, handedOff: handedOff)
-                XCTAssertEqual(end.reachedEnd(positionSec: 2_990, durationSec: duration),
-                               closed || handedOff ? nil : save(.final, duration),
-                               "end, \(state): the viewing's final at the end (snapped within the slack), once")
-                XCTAssertEqual(end.closed, closed || !handedOff, "end, \(state)")
-
-                var replay = flow(closed: closed, handedOff: handedOff)
-                replay.replayFromStart()
-                XCTAssertEqual(replay.closed, closed && handedOff, "Play Again, \(state): re-armed unless handed off")
-                XCTAssertEqual(replay.handedOff, handedOff)
-
-                var mark = flow(closed: closed, handedOff: handedOff)
-                mark.handOff()
-                XCTAssertEqual(mark.closed, closed, "hand-off, \(state): the latch unchanged")
-                XCTAssertTrue(mark.handedOff)
-
-                var exit = flow(closed: closed, handedOff: handedOff)
-                XCTAssertEqual(exit.stopped(positionSec: 1_500, durationSec: duration),
-                               closed ? nil : save(handedOff ? .handoff : .final, 1_500),
-                               "stop, \(state): the exit's save unless the end saved this viewing's final")
-                XCTAssertTrue(exit.closed, "stop, \(state)")
-                XCTAssertNil(exit.stopped(positionSec: 1_600, durationSec: duration), "a second stop saves nothing")
-            }
+    /// Rev 2.1: the flow types hold no end-of-file or Native state (HW and `NativeTrackingFlow` are gone), and
+    /// `SaveKindRule`'s `.ended` is Native's act alone.
+    func testThePlaybackSaveKindFileHoldsNoEndOfFileOrNativeFlow() throws {
+        let kinds = try O2Source.text("Screens/Player/PlaybackSaveKind.swift")
+        for gone in ["endOfFile", "endSaved", "saveOnly", "NativeTrackingFlow", "(.mpv, .ended)"] {
+            XCTAssertEqual(O2Source.count(gone, in: kinds), 0, "gone: \(gone)")
+        }
+        XCTAssertEqual(O2Source.count("case (.native, .ended): return .final", in: kinds), 1)
+        for (path, text) in try O2Source.all() {
+            XCTAssertEqual(O2Source.count("NativeTrackingFlow", in: text), 0, "\(path) names the deleted flow")
         }
     }
 
-    func testTheNativeFlowSavesNothingWithoutADurationAndKeepsTheLatchOpen() {
-        var flow = NativeTrackingFlow()
-        XCTAssertNil(flow.tick(positionSec: 10, durationSec: 0, isPaused: false))
-        XCTAssertNil(flow.reachedEnd(positionSec: 10, durationSec: 0))
-        XCTAssertFalse(flow.closed, "an end with no duration saved nothing, so the exit still may")
-        XCTAssertNil(flow.stopped(positionSec: 10, durationSec: 0))
-        XCTAssertFalse(flow.closed)
-        XCTAssertEqual(flow.reachedEnd(positionSec: 1_000, durationSec: duration), save(.final, 1_000),
-                       "an end beyond the slack saves where the clock stopped")
-    }
+    // MARK: Native (end-final spec rev 2.1, section 3): the real coordinator, built headless, over the trail
 
-    // Controller level: the real coordinator, built headless (no player, no remux), over a recording backend.
+    private typealias Event = O2RecordingBackend.Event
 
-    private func coordinator(_ backend: O2RecordingBackend) -> NativePlaybackCoordinator {
+    private func pct(_ sec: Double) -> Double { TrackerScrobblePolicy.percent(positionSec: sec, durationSec: duration) }
+    /// A Trakt note at `sec` (the recorder's provisional stop, before a save).
+    private func n(_ sec: Double) -> Event { .note(percent: Float(pct(sec))) }
+    private func p(_ sec: Double) -> Event { .write(positionMs: Int64(sec * 1000), kind: .periodic) }
+    private func f(_ sec: Double) -> Event { .write(positionMs: Int64(sec * 1000), kind: .final) }
+    private func h(_ sec: Double) -> Event { .write(positionMs: Int64(sec * 1000), kind: .handoff) }
+    /// `stop()`'s Trakt stop, then its tracker stop, at `sec`.
+    private func stopsAt(_ sec: Double) -> [Event] { [.traktStop(percent: Float(pct(sec))), .tracker(.stop, percent: pct(sec))] }
+
+    /// The coordinator with its own once-only Trakt and tracker start done; the trail starts empty after them.
+    private func coordinator(_ backend: O2RecordingBackend, file: StaticString = #filePath, line: UInt = #line)
+        -> NativePlaybackCoordinator {
         let coordinator = NativePlaybackCoordinator(context: O2Fixture.context(owner: O2Fixture.owner()), backend: backend)
-        coordinator.restartStartTrackersOnce()   // the coordinator's own once-only Trakt and tracker start
+        coordinator.restartStartTrackersOnce()
         backend.finishBuild()
+        XCTAssertEqual(backend.trail, [.tracker(.start, percent: 0), .traktStart], "the setup: one tracker start, one Trakt start",
+                       file: file, line: line)
+        backend.trail.removeAll()
         return coordinator
     }
 
-    private func write(_ kind: PlaybackSaveKind, _ sec: Double) -> O2RecordingBackend.Write {
-        O2RecordingBackend.Write(positionMs: Int64(sec * 1000), kind: kind)
+    /// The end observer's two calls: the ended item's clock (`clock` nil: unavailable), then the end itself.
+    private func end(_ native: NativePlaybackCoordinator, clock: Double? = 3_000) {
+        native.refreshEndClock(currentSec: clock ?? .nan, durationSec: duration)
+        native.itemPlayedToEnd()
     }
 
-    private func assertOneStartAndOneStop(_ backend: O2RecordingBackend, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertEqual(backend.startProfiles.count, 1, "one Trakt start", file: file, line: line)
-        XCTAssertEqual(backend.stopProfiles.count, 1, "one Trakt stop, stop()'s", file: file, line: line)
-        XCTAssertEqual(backend.trackerDispatches.map(\.0), [.start, .stop], "one tracker start and stop", file: file, line: line)
+    private func tick(_ native: NativePlaybackCoordinator, _ sec: Double, paused: Bool = false) {
+        native.noteTick(positionSec: sec, durationSec: duration, paused: paused)
     }
 
     /// Code r2 P2 1: the end's position comes from the ended item's own clock, not the last 3 s tick; the refresh
@@ -398,107 +231,298 @@ final class PlayerSaveCallPathTests: XCTestCase {
     func testNativeEndClockReplacesTheLastTickAndAnUnavailableClockKeepsTheSample() {
         let backend = O2RecordingBackend()
         let native = coordinator(backend)
-        native.noteTick(positionSec: 1_000, durationSec: duration, paused: false)
-        let writesAfterTick = backend.writes
+        tick(native, 1_000)
         native.refreshEndClock(currentSec: 2_999, durationSec: duration)
         XCTAssertEqual(native.lastPositionSec, 2_999, "a seek to the end between ticks: the item's own time")
-        XCTAssertEqual(backend.writes, writesAfterTick, "the refresh saves nothing")
-        XCTAssertEqual(backend.stopProfiles.count, 0, "the refresh sends no Trakt stop")
-        XCTAssertEqual(backend.trackerDispatches.map(\.0), [.start], "and no tracker call")
+        XCTAssertEqual(backend.trail, [n(1_000), p(1_000)], "the refresh saves, notes and stops nothing")
         for (current, total) in [(Double.nan, duration), (2_500, Double.nan), (.infinity, duration), (2_500, 0)] {
             native.refreshEndClock(currentSec: current, durationSec: total)
             XCTAssertEqual(native.lastPositionSec, 2_999, "unavailable clock (\(current), \(total)): the last sample is kept")
         }
         XCTAssertEqual(native.durationSec, duration, "the duration is kept too")
+        XCTAssertEqual(backend.trail, [n(1_000), p(1_000)])
     }
 
-    /// H1: the end saves the final before any exit (the cover left up); the exit after it saves no second one.
-    func testNativeEndSavesTheFinalAndTheExitAfterItSavesNoSecond() {
+    /// C1: the end saves nothing and notes nothing; the exit saves its noted final at the end, then the stops.
+    func testC1_endThenExitSavesTheExitsFinalOnly() {
         let backend = O2RecordingBackend()
         let native = coordinator(backend)
-        native.noteTick(positionSec: 2_990, durationSec: duration, paused: false)
-        native.itemPlayedToEnd()
+        tick(native, 2_990)
+        end(native)
         XCTAssertTrue(native.didPlayToEnd)
-        XCTAssertEqual(backend.writes, [write(.periodic, 2_990), write(.final, duration)], "the final at the end, cover up")
-        XCTAssertEqual(backend.stopProfiles.count, 0, "the tracker stops stay stop()'s")
-        native.noteTick(positionSec: duration, durationSec: duration, paused: true)   // ticks under the cover
+        XCTAssertEqual(backend.trail, [n(2_990), p(2_990)], "the end saves nothing and notes nothing")
         native.stop()
-        XCTAssertEqual(backend.writes, [write(.periodic, 2_990), write(.final, duration), write(.periodic, duration)],
-                       "no second final at the exit")
-        assertOneStartAndOneStop(backend)
+        XCTAssertEqual(backend.trail, [n(2_990), p(2_990), n(3_000), f(3_000)] + stopsAt(3_000))
     }
 
-    /// H2: Play Again after the end; the first viewing's completion was pushed at the end, the replay's exit
-    /// saves its own final at the replay position.
-    func testNativeEndPlayAgainExitSavesTwoFinals() {
-        let backend = O2RecordingBackend()
-        let native = coordinator(backend)
-        native.noteTick(positionSec: 2_990, durationSec: duration, paused: false)
-        native.itemPlayedToEnd()
-        native.replayFromStart()
-        XCTAssertFalse(native.didPlayToEnd)
-        native.noteTick(positionSec: 120, durationSec: duration, paused: false)
-        native.stop()
-        XCTAssertEqual(backend.writes, [write(.periodic, 2_990), write(.final, duration), write(.periodic, 120),
-                                        write(.final, 120)])
-        assertOneStartAndOneStop(backend)
+    /// C2: Play Again fires the cover's binding (`clearEnded`) and `replayFromStart`, in an order reading does not
+    /// settle: one act final at the end, with no note, in either order; the replay's exit saves its own final.
+    func testC2_endPlayAgainExitSavesOneActFinalInEitherCallbackOrder() {
+        for coverFirst in [true, false] {
+            let backend = O2RecordingBackend()
+            let native = coordinator(backend)
+            tick(native, 2_990)
+            end(native)
+            if coverFirst {
+                native.clearEnded(); native.replayFromStart()
+            } else {
+                native.replayFromStart(); native.clearEnded()
+            }
+            XCTAssertFalse(native.didPlayToEnd)
+            XCTAssertEqual(backend.trail, [n(2_990), p(2_990), f(3_000)], "one act final, no note (coverFirst=\(coverFirst))")
+            tick(native, 120)
+            native.stop()
+            XCTAssertEqual(backend.trail, [n(2_990), p(2_990), f(3_000), n(120), p(120), n(120), f(120)] + stopsAt(120),
+                           "coverFirst=\(coverFirst)")
+        }
     }
 
-    func testNativePlayAgainThenASecondEndSavesTheReplaysFinalAtTheEnd() {
+    /// C3: Menu on the cover (back into the player), seek back, a tick lands, exit. Without a tick, the exit keeps
+    /// the last sample (the base's 3 s sample): the end's position again.
+    func testC3_endMenuDismissSeekBackExit() {
         let backend = O2RecordingBackend()
         let native = coordinator(backend)
-        native.noteTick(positionSec: duration, durationSec: duration, paused: false)
-        native.itemPlayedToEnd()
-        native.replayFromStart()
-        native.noteTick(positionSec: 2_995, durationSec: duration, paused: false)
-        native.itemPlayedToEnd()
+        tick(native, 2_990)
+        end(native)
+        native.clearEnded()
+        tick(native, 1_200)
         native.stop()
-        XCTAssertEqual(backend.kinds, [.periodic, .final, .periodic, .final])
-        XCTAssertEqual(backend.writes.last, write(.final, duration))
-        assertOneStartAndOneStop(backend)
+        XCTAssertEqual(backend.trail, [n(2_990), p(2_990), f(3_000), n(1_200), p(1_200), n(1_200), f(1_200)] + stopsAt(1_200))
+
+        let noTick = O2RecordingBackend()
+        let quick = coordinator(noTick)
+        tick(quick, 2_990)
+        end(quick)
+        quick.clearEnded()
+        quick.stop()
+        XCTAssertEqual(noTick.trail, [n(2_990), p(2_990), f(3_000), n(3_000), f(3_000)] + stopsAt(3_000), "no tick: the end's sample")
     }
 
-    func testNativeFallbackSavesAHandoffThenMPVsFinal() {
+    /// C4: Menu on the cover, then an immediate exit: two identical finals (the accepted shape), the act's without a note.
+    func testC4_endMenuDismissImmediateExitSavesTwoIdenticalFinals() {
         let backend = O2RecordingBackend()
         let native = coordinator(backend)
-        native.noteTick(positionSec: 300, durationSec: duration, paused: false)
+        tick(native, 2_990)
+        end(native)
+        native.clearEnded()
+        native.stop()
+        XCTAssertEqual(backend.trail, [n(2_990), p(2_990), f(3_000), n(3_000), f(3_000)] + stopsAt(3_000))
+    }
+
+    /// C5 (corrected, rev 2.1): a seek to the end between ticks. `stop()` writes `lastPositionSec` as it is, so the fake
+    /// sees the refreshed RAW position (2999.9 s), not a snapped one; the repository normalizes the stored row
+    /// (Kotlin `c5_aNearEndFinalIsStoredCompletedAtTheDuration`).
+    func testC5_aSeekToTheEndBetweenTicksExitsAtTheRefreshedRawPosition() {
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        tick(native, 1_500)
+        end(native, clock: 2_999.9)
+        native.stop()
+        XCTAssertEqual(backend.trail, [n(1_500), p(1_500), n(2_999.9), f(2_999.9)] + stopsAt(2_999.9))
+    }
+
+    /// C6: a second end after a consume sets the flag again, and its act sends one more final.
+    func testC6_aSecondEndAfterAConsumeGivesASecondActFinal() {
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        tick(native, 2_990)
+        end(native)
+        native.clearEnded()
+        tick(native, 2_000)
+        tick(native, 2_995)
+        end(native)
+        native.clearEnded()
+        native.stop()
+        XCTAssertEqual(backend.trail, [n(2_990), p(2_990), f(3_000), n(2_000), p(2_000), n(2_995), p(2_995), f(3_000),
+                                       n(3_000), f(3_000)] + stopsAt(3_000))
+    }
+
+    /// C7: a playing tick below the end clears the flag (moved into `noteTick`): the later cover write sends nothing.
+    func testC7_aPlayingTickBelowTheEndClearsTheFlag() {
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        tick(native, 2_990)
+        end(native)
+        tick(native, 1_200)
+        XCTAssertFalse(native.didPlayToEnd, "the playing tick cleared it")
+        native.clearEnded()
+        native.stop()
+        XCTAssertEqual(backend.trail, [n(2_990), p(2_990), n(1_200), p(1_200), n(1_200), f(1_200)] + stopsAt(1_200), "no act final")
+    }
+
+    /// C8: the fallback's Native part saves a handoff (mpv's exit is the final); handed off, an act after an end saves
+    /// nothing either.
+    func testC8_theFallbackSavesAHandoffAndNoActFinal() {
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        tick(native, 300)
         native.markHandedOff()
         native.stop()
-        XCTAssertEqual(backend.writes, [write(.periodic, 300), write(.handoff, 300)], "the fallback's native part: no final")
-        assertOneStartAndOneStop(backend)
+        XCTAssertEqual(backend.trail, [n(300), p(300), n(300), h(300)] + stopsAt(300), "the fallback's native part: no final")
 
         var mpv = MPVTrackingFlow()
         let mpvCalls = mpv.fileLoaded(durationSec: duration, isLive: false) + mpv.viewDidDisappear(livePositionSec: 700, ownerValid: true)
         XCTAssertEqual(saves(mpvCalls), [.final], "the whole viewing's one final is mpv's")
         XCTAssertEqual(starts(mpvCalls), 1)
         XCTAssertEqual(stops(mpvCalls), 1)
+
+        let ended = O2RecordingBackend()
+        let handed = coordinator(ended)
+        tick(handed, 2_990)
+        end(handed)
+        handed.markHandedOff()
+        handed.clearEnded()
+        handed.stop()
+        XCTAssertEqual(ended.trail, [n(2_990), p(2_990), n(3_000), h(3_000)] + stopsAt(3_000), "handed off: no act final")
     }
 
-    func testNativeMidPlayExitSavesOneFinalAndAStopBeforeTheDurationSavesNothing() {
+    /// C9: Back to Details: `stop()` runs from the screen's `onDisappear`; a cover binding written after it (or Play
+    /// Again) saves nothing more.
+    func testC9_theCoverWrittenAfterStopSavesNothing() {
         let backend = O2RecordingBackend()
         let native = coordinator(backend)
-        native.noteTick(positionSec: 1_500, durationSec: duration, paused: true)
+        tick(native, 2_990)
+        end(native)
         native.stop()
-        XCTAssertEqual(backend.writes, [write(.periodic, 1_500), write(.final, 1_500)])
-        assertOneStartAndOneStop(backend)
-
-        let early = O2RecordingBackend()
-        let unknown = coordinator(early)
-        unknown.itemPlayedToEnd()
-        unknown.stop()
-        XCTAssertEqual(early.writes, [], "no duration known: no save")
-        assertOneStartAndOneStop(early)
+        native.clearEnded()
+        native.replayFromStart()
+        XCTAssertEqual(backend.trail, [n(2_990), p(2_990), n(3_000), f(3_000)] + stopsAt(3_000))
     }
 
-    /// Two-sided lint over the Native sites of the lifecycle audit: each forwards its event to the flow, and no
-    /// recorder save is made outside `run` (the tracker stops stay in `stop()`, after its save, as at the tip).
-    func testEveryNativeLifecycleSiteForwardsToTheFlow() throws {
+    /// C10: no known duration: no save, no note; the Trakt and tracker stops still go.
+    func testC10_noDurationSavesNothingAndStillStops() {
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        end(native, clock: nil)
+        native.clearEnded()
+        native.stop()
+        XCTAssertEqual(backend.trail, [.traktStop(percent: 0), .tracker(.stop, percent: 0)])
+    }
+
+    /// C11 (the stated limit): a paused scrub back under Up Next's card leaves the flag set; the exit sends the
+    /// partial and nothing at the end. With the cover's Menu after the scrub, the act final is at the partial too.
+    func testC11_aPausedScrubUnderTheCardSendsOnlyThePartial() {
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        tick(native, 2_990)
+        end(native)
+        tick(native, 1_200, paused: true)
+        XCTAssertTrue(native.didPlayToEnd, "a paused tick does not clear it")
+        native.stop()
+        XCTAssertEqual(backend.trail, [n(2_990), p(2_990), n(1_200), p(1_200), n(1_200), f(1_200)] + stopsAt(1_200))
+
+        let covered = O2RecordingBackend()
+        let menu = coordinator(covered)
+        tick(menu, 2_990)
+        end(menu)
+        tick(menu, 1_200, paused: true)
+        menu.clearEnded()
+        menu.stop()
+        XCTAssertEqual(covered.trail, [n(2_990), p(2_990), n(1_200), p(1_200), f(1_200), n(1_200), f(1_200)] + stopsAt(1_200),
+                       "the act final at the partial (beyond the end's slack)")
+    }
+
+    /// C12 (rev 2.1, coordinator ruling, reversible): the end with its clock unavailable after a stale tick, then Menu
+    /// on the cover, then the exit: both writes at the stale sample. No full viewing is guessed from the end event.
+    func testC12_anUnavailableEndClockKeepsTheStaleSampleForTheActAndTheExit() {
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        tick(native, 1_500)
+        end(native, clock: nil)
+        native.clearEnded()
+        native.stop()
+        XCTAssertEqual(backend.trail, [n(1_500), p(1_500), f(1_500), n(1_500), f(1_500)] + stopsAt(1_500))
+    }
+
+    /// C13 (rev 2.1, the tracker claim): after the end-clock refresh, the stop-time note, the Trakt stop and the tracker
+    /// stop carry the refreshed end position, not the earlier sample; their sites and order are the base's.
+    func testC13_afterTheRefreshTheStopNoteAndTheStopsCarryTheEndPosition() {
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        tick(native, 1_500)
+        end(native, clock: 2_999.9)
+        native.clearEnded()
+        native.stop()
+        XCTAssertEqual(backend.trail, [n(1_500), p(1_500), f(3_000), n(2_999.9), f(2_999.9)] + stopsAt(2_999.9))
+        XCTAssertEqual(Array(backend.trail.suffix(2)),
+                       [.traktStop(percent: Float(2_999.9 / duration * 100)), .tracker(.stop, percent: 2_999.9 / duration * 100)],
+                       "the stops' payload: the refreshed position (about 99.997 %), not the tick's 50 %")
+        XCTAssertNotEqual(n(2_999.9), n(1_500))
+    }
+
+    /// C14 (rev 2.1): an app-issued seek (chapter pick, skip) clears the flag: no act final.
+    func testC14_anAppIssuedSeekClearsTheFlag() {
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        tick(native, 2_990)
+        end(native)
+        native.noteUserSeek(to: 600)
+        XCTAssertFalse(native.didPlayToEnd)
+        native.clearEnded()
+        native.stop()
+        XCTAssertEqual(backend.trail, [n(2_990), p(2_990), n(3_000), f(3_000)] + stopsAt(3_000), "no act final")
+    }
+
+    /// C15 (rev 2.1): the owner gate refuses the act (the profile changed); the refused act still clears the flag, and
+    /// the exit is attempted on its own: written once the owner is current again, nothing for the other profile.
+    func testC15_anOwnerRefusalAtTheActStillLetsTheExitTryItsFinal() {
+        let mine = PlaybackIdentity(accountKey: "user-fake-o2", profileId: 1)
+        let other = PlaybackIdentity(accountKey: "user-fake-o2", profileId: 2)
+        let saved = PlaybackIdentity.debugOverride
+        defer { PlaybackIdentity.debugOverride = saved }
+        for backToTheOwner in [true, false] {
+            PlaybackIdentity.debugOverride = mine
+            let backend = O2RecordingBackend()
+            let native = coordinator(backend)
+            tick(native, 2_990)
+            end(native)
+            PlaybackIdentity.debugOverride = other
+            native.clearEnded()
+            XCTAssertFalse(native.didPlayToEnd, "the refused act still cleared the flag")
+            XCTAssertEqual(backend.trail, [n(2_990), p(2_990)], "nothing for the other profile at the act")
+            if backToTheOwner { PlaybackIdentity.debugOverride = mine }
+            native.stop()
+            XCTAssertEqual(backend.trail, backToTheOwner ? [n(2_990), p(2_990), n(3_000), f(3_000)] + stopsAt(3_000) : [n(2_990), p(2_990)],
+                           "backToTheOwner=\(backToTheOwner)")
+        }
+    }
+
+    /// C16 (rev 2.1): two ends with no consume between them are one flag: one act final.
+    func testC16_twoEndsWithNoConsumeBetweenGiveOneActFinal() {
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        tick(native, 2_990)
+        end(native)
+        end(native)
+        native.clearEnded()
+        native.clearEnded()
+        native.replayFromStart()
+        native.stop()
+        XCTAssertEqual(backend.trail, [n(2_990), p(2_990), f(3_000), n(3_000), f(3_000)] + stopsAt(3_000))
+    }
+
+    func testNativeMidPlayExitSavesOneNotedFinal() {
+        let backend = O2RecordingBackend()
+        let native = coordinator(backend)
+        tick(native, 1_500, paused: true)
+        native.stop()
+        XCTAssertEqual(backend.trail, [n(1_500), p(1_500), n(1_500), f(1_500)] + stopsAt(1_500))
+    }
+
+    /// Two-sided lint over the Native sites of the lifecycle audit (rev 2.1): the tick saves `periodic` with its note,
+    /// the end saves nothing, the act after it (`consumeEnd`, from Play Again and the cover's binding) writes with no
+    /// note, and `stop()` runs `closeRecording`, the only place that saves a final with its note and sends the stops.
+    /// Exact counts over unwrapped slices: a renamed or missing site fails.
+    func testEveryNativeLifecycleSiteSavesThroughItsOneCall() throws {
         let screen = try O2Source.text("Screens/NativePlayerScreen.swift")
         let fallback = try XCTUnwrap(screen.range(of: "onFallback(coordinator.lastPositionSec"), "the fallback call")
         let mark = try XCTUnwrap(screen.range(of: "coordinator.markHandedOff()"), "the screen marks the hand-off")
         XCTAssertLessThan(mark.lowerBound, fallback.lowerBound, "n10: marked before onFallback, so the stop is a handoff")
         XCTAssertEqual(O2Source.count("coordinator.markHandedOff()", in: screen), 1)
         XCTAssertEqual(O2Source.count("onReplay: { coordinator.replayFromStart() }", in: screen), 1, "n6: Play Again")
+        XCTAssertEqual(O2Source.count("coordinator.clearEnded(); coordinator.noteReappeared()", in: screen), 1,
+                       "the cover's binding: Menu on the cover and its own dismiss")
+        XCTAssertEqual(O2Source.count("coordinator.clearEnded()", in: screen), 1)
         let disappear = try XCTUnwrap(screen.range(of: "        .onDisappear {\n            pauseCardTask?.cancel()"),
                                       "the screen's exit")
         let close = try XCTUnwrap(screen.range(of: "\n        }\n", range: disappear.upperBound..<screen.endIndex))
@@ -507,40 +531,115 @@ final class PlayerSaveCallPathTests: XCTestCase {
         XCTAssertEqual(O2Source.count("coordinator.stop()", in: screen), 1)
 
         let coordinator = try O2Source.text("Screens/NativePlaybackCoordinator.swift")
-        XCTAssertEqual(O2Source.count("NativeTrackingFlow()", in: coordinator), 1, "one flow per coordinator")
-        let endObserver = try O2Source.body(of: "private func installEndObserver(for item: AVPlayerItem)", in: coordinator)
-        XCTAssertEqual(O2Source.count("self.itemPlayedToEnd()", in: String(endObserver)), 1, "n3: the end observer")
-        let ended = try O2Source.body(of: "func itemPlayedToEnd()", in: coordinator)
-        XCTAssertEqual(O2Source.count("run(trackingFlow.reachedEnd(", in: String(ended)), 1)
-        let observe = try O2Source.body(of: "private func observePlayback(player: AVPlayer, item: AVPlayerItem", in: coordinator)
-        XCTAssertEqual(O2Source.count("self.noteTick(positionSec: pos, durationSec: dur, paused: paused)", in: String(observe)), 1,
-                       "n2: the tick")
-        let tick = try O2Source.body(of: "func noteTick(positionSec: Double, durationSec: Double, paused: Bool)", in: coordinator)
-        XCTAssertEqual(O2Source.count("run(trackingFlow.tick(", in: String(tick)), 1)
-        let replay = try O2Source.body(of: "func replayFromStart()", in: coordinator)
-        let rearm = try XCTUnwrap(replay.range(of: "trackingFlow.replayFromStart()"), "n6: Play Again re-arms")
-        let guardPlayer = try XCTUnwrap(replay.range(of: "guard let player"))
-        XCTAssertLessThan(rearm.lowerBound, guardPlayer.lowerBound, "re-armed before the player guard")
-        XCTAssertEqual(O2Source.count("func markHandedOff() { trackingFlow.handOff() }", in: coordinator), 1, "n10")
+        XCTAssertEqual(O2Source.count("trackingFlow", in: coordinator), 0, "no flow type beside the end flag (rev 2 section 3.2)")
+        XCTAssertEqual(O2Source.count("func markHandedOff() { handedOff = true }", in: coordinator), 1, "n10")
+        // stop(): the recorder half, once, with the hand-off mark.
         let stop = try O2Source.body(of: "func stop()", in: coordinator)
-        let stopped = try XCTUnwrap(stop.range(of: "run(trackingFlow.stopped(positionSec: lastPositionSec, durationSec: lastDurationSec))"))
-        let traktStop = try XCTUnwrap(stop.range(of: "recorder.stopTrakt("))
-        let trackerStop = try XCTUnwrap(stop.range(of: "recorder.stopTrackers("))
-        XCTAssertLessThan(stopped.lowerBound, traktStop.lowerBound, "the save, then the Trakt stop")
-        XCTAssertLessThan(traktStop.lowerBound, trackerStop.lowerBound, "then the tracker stop")
-        // Each flow event once in the file, and every save through `run`.
-        for event in ["trackingFlow.tick(", "trackingFlow.reachedEnd(", "trackingFlow.replayFromStart()",
-                      "trackingFlow.handOff()", "trackingFlow.stopped("] {
-            XCTAssertEqual(O2Source.count(event, in: coordinator), 1, "the coordinator runs \(event) once")
+        XCTAssertEqual(O2Source.count("Self.closeRecording(recorder, handedOff: handedOff,", in: String(stop)), 1)
+        XCTAssertEqual(O2Source.count("Self.closeRecording(", in: coordinator), 1, "stop()'s only")
+        let recording = try O2Source.body(of: "static func closeRecording(", in: coordinator)
+        for needle in ["recorder.record(", "recorder.stopTrakt(", "recorder.stopTrackers(", ".stop(handedOff: handedOff)"] {
+            XCTAssertEqual(O2Source.count(needle, in: String(recording)), 1, "closeRecording makes \(needle) once")
         }
-        XCTAssertEqual(O2Source.count("run(trackingFlow.", in: coordinator), 3, "tick, end and stop save through run")
-        let run = try O2Source.body(of: "private func run(_ save: NativeTrackingFlow.Save?)", in: coordinator)
-        XCTAssertEqual(O2Source.count("recorder.record(", in: String(run)), 1)
-        XCTAssertEqual(O2Source.count("recorder.record(", in: coordinator), 1, "no recorder save outside run")
-        XCTAssertEqual(O2Source.count("recorder.stopTrakt(", in: coordinator), 1, "the Trakt stop is stop()'s only")
-        XCTAssertEqual(O2Source.count("recorder.stopTrackers(", in: coordinator), 1, "the tracker stop is stop()'s only")
-        XCTAssertEqual(O2Source.count("kind: .", in: coordinator), 0, "no literal kind: the flow decides it")
+        let save = try XCTUnwrap(recording.range(of: "recorder.record("))
+        let traktStop = try XCTUnwrap(recording.range(of: "recorder.stopTrakt("))
+        let trackerStop = try XCTUnwrap(recording.range(of: "recorder.stopTrackers("))
+        XCTAssertLessThan(save.lowerBound, traktStop.lowerBound, "the save, then the Trakt stop")
+        XCTAssertLessThan(traktStop.lowerBound, trackerStop.lowerBound, "then the tracker stop")
+        // Outside closeRecording: the tick's noted save and the act's note-free write, and no stop.
+        let outside = coordinator.replacingOccurrences(of: String(recording), with: "")
+        XCTAssertEqual(O2Source.count("recorder.record(", in: outside), 1, "one direct noted save: the tick")
+        XCTAssertEqual(O2Source.count("recorder.write(", in: outside), 1, "one note-free write: the act after an end")
+        XCTAssertEqual(O2Source.count("recorder.write(", in: coordinator), 1)
+        XCTAssertEqual(O2Source.count("recorder.stopTrakt(", in: outside), 0, "a Trakt stop outside closeRecording")
+        XCTAssertEqual(O2Source.count("recorder.stopTrackers(", in: outside), 0, "a tracker stop outside closeRecording")
+        // n2: the tick, its periodic save and (rev 2 section 9.4) the flag clear, inside the test seam.
+        let observe = try O2Source.body(of: "private func observePlayback(player: AVPlayer, item: AVPlayerItem", in: coordinator)
+        XCTAssertEqual(O2Source.count("self.noteTick(positionSec: pos, durationSec: dur, paused: paused)", in: String(observe)), 1)
+        XCTAssertEqual(O2Source.count("didPlayToEnd = false", in: String(observe)), 0, "the clear moved into noteTick")
+        let tick = try O2Source.body(of: "func noteTick(positionSec: Double, durationSec: Double, paused: Bool)", in: coordinator)
+        XCTAssertEqual(O2Source.count("recorder.record(", in: String(tick)), 1)
+        XCTAssertEqual(O2Source.count("kind: .periodic", in: String(tick)), 1)
+        XCTAssertEqual(O2Source.count("if didPlayToEnd, positionSec < durationSec - 2, !paused { didPlayToEnd = false }",
+                                      in: String(tick)), 1, "a playing tick below the end clears the flag")
+        // n3: the end observer refreshes the clock, then the end sets the flag; no save, no note, no consume.
+        let endObserver = try O2Source.body(of: "private func installEndObserver(for item: AVPlayerItem)", in: coordinator)
+        let refresh = try XCTUnwrap(endObserver.range(of:
+            "self.refreshEndClock(currentSec: item.currentTime().seconds, durationSec: item.duration.seconds)"), "the clock refresh")
+        let ended = try XCTUnwrap(endObserver.range(of: "self.itemPlayedToEnd()"), "the end")
+        XCTAssertLessThan(refresh.lowerBound, ended.lowerBound)
+        XCTAssertEqual(O2Source.count("self.refreshEndClock(", in: coordinator), 1, "the observer's only")
+        let endBody = try O2Source.body(of: "func itemPlayedToEnd()", in: coordinator)
+        XCTAssertEqual(O2Source.count("recorder.", in: String(endBody)), 0, "the end saves and notes nothing")
+        XCTAssertEqual(O2Source.count("consumeEnd", in: String(endBody)), 0)
+        XCTAssertEqual(O2Source.count("didPlayToEnd = true", in: String(endBody)), 1)
+        XCTAssertEqual(O2Source.count(#"print("[NativePlayer] item played to end")"#, in: String(endBody)), 1, "the log line, as at the base")
+        XCTAssertEqual(O2Source.count(#"print("[NativePlayer] item played to end")"#, in: coordinator), 1)
+        // n6 and the cover: one consume, which reads and clears the flag before it writes.
+        XCTAssertEqual(O2Source.count("consumeEnd()", in: coordinator), 3, "the declaration, Play Again, the cover's binding")
+        let consume = try O2Source.body(of: "private func consumeEnd()", in: coordinator)
+        let readFlag = try XCTUnwrap(consume.range(of: "guard didPlayToEnd else { return }"))
+        let clearFlag = try XCTUnwrap(consume.range(of: "didPlayToEnd = false"))
+        let gates = try XCTUnwrap(consume.range(of: "guard !stopped, !handedOff,"))
+        let write = try XCTUnwrap(consume.range(of: "recorder.write("))
+        XCTAssertLessThan(readFlag.lowerBound, clearFlag.lowerBound)
+        XCTAssertLessThan(clearFlag.lowerBound, gates.lowerBound, "cleared before any gate, so a refused act still consumes")
+        XCTAssertLessThan(gates.lowerBound, write.lowerBound)
+        XCTAssertEqual(O2Source.count("event: .ended", in: String(consume)), 1)
+        XCTAssertEqual(O2Source.count("AetherFailurePlan.endPosition(positionSec: lastPositionSec, durationSec: lastDurationSec)",
+                                      in: String(consume)), 1, "the act snaps to the end within the slack")
+        let replay = try O2Source.body(of: "func replayFromStart()", in: coordinator)
+        let replayConsume = try XCTUnwrap(replay.range(of: "consumeEnd()"), "Play Again consumes")
+        let guardPlayer = try XCTUnwrap(replay.range(of: "guard let player"))
+        let seek = try XCTUnwrap(replay.range(of: "noteUserSeek(to: 0)"))
+        XCTAssertLessThan(replayConsume.lowerBound, guardPlayer.lowerBound, "first, before the player guard")
+        XCTAssertLessThan(replayConsume.lowerBound, seek.lowerBound, "before the seek clears the flag")
+        XCTAssertEqual(O2Source.count("didPlayToEnd = false", in: String(replay)), 0)
+        let clearEnded = try O2Source.body(of: "func clearEnded()", in: coordinator)
+        XCTAssertEqual(O2Source.count("consumeEnd()", in: String(clearEnded)), 1, "the cover's binding consumes")
+        XCTAssertEqual(O2Source.count("didPlayToEnd = false", in: String(clearEnded)), 0)
+        XCTAssertEqual(O2Source.count("kind: .", in: coordinator), 1, "one literal kind: the tick's periodic")
         XCTAssertEqual(O2Source.count("flush: true", in: coordinator), 0, "no flush flag left (A2: the kind replaces it)")
+    }
+
+    /// Rev 2 section 3.1: `write` is `record`'s save half with no Trakt note; it keeps every gate (the snapshot's live
+    /// and duration gate, the context's owner, the identity). `record` notes, then writes.
+    func testTheRecordersWriteMakesNoNoteAndKeepsEveryGate() throws {
+        let backend = O2RecordingBackend()
+        let recorder = PlaybackProgressRecorder(context: O2Fixture.context(owner: O2Fixture.owner()), owner: nil, backend: backend)
+        recorder.startTrakt(positionSec: 0, durationSec: duration)
+        backend.finishBuild()
+        backend.trail.removeAll()
+        recorder.write(positionSec: 600, durationSec: duration, isPaused: true, speed: 1, kind: .final, isLive: false)
+        XCTAssertEqual(backend.trail, [f(600)], "no note")
+        recorder.record(positionSec: 700, durationSec: duration, isPaused: false, speed: 1, kind: .periodic, isLive: false)
+        XCTAssertEqual(backend.trail, [f(600), n(700), p(700)], "record notes, then writes")
+        recorder.write(positionSec: 800, durationSec: duration, isPaused: true, speed: 1, kind: .final, isLive: true)
+        recorder.write(positionSec: 800, durationSec: 0, isPaused: true, speed: 1, kind: .final, isLive: false)
+        XCTAssertEqual(backend.trail, [f(600), n(700), p(700)], "a live stream or no duration writes nothing")
+
+        let unowned = O2RecordingBackend()
+        PlaybackProgressRecorder(context: O2Fixture.context(owner: nil), owner: nil, backend: unowned)
+            .write(positionSec: 600, durationSec: duration, isPaused: true, speed: 1, kind: .final, isLive: false)
+        XCTAssertEqual(unowned.trail, [], "an unowned viewing writes nothing (A1)")
+
+        final class Current { var identity = PlaybackIdentity(accountKey: "user-fake-o2", profileId: 1) }
+        let current = Current()
+        let gated = O2RecordingBackend()
+        let guarded = PlaybackProgressRecorder(context: O2Fixture.context(owner: O2Fixture.owner()), owner: current.identity,
+                                               identity: { current.identity }, backend: gated)
+        current.identity = PlaybackIdentity(accountKey: "user-fake-o2", profileId: 2)
+        guarded.write(positionSec: 600, durationSec: duration, isPaused: true, speed: 1, kind: .final, isLive: false)
+        XCTAssertEqual(gated.trail, [], "the identity gate refuses the write for another profile")
+
+        let source = try O2Source.text("Screens/PlaybackProgressRecorder.swift")
+        let record = try O2Source.body(of: "func record(positionSec: Double, durationSec: Double, isPaused: Bool, speed: Double, kind: PlaybackSaveKind, isLive: Bool) {",
+                                       in: source)
+        let note = try XCTUnwrap(record.range(of: "backend.noteSessionProgress("))
+        let call = try XCTUnwrap(record.range(of: "write(positionSec: positionSec, durationSec: durationSec, isPaused: isPaused, speed: speed,"))
+        XCTAssertLessThan(note.lowerBound, call.lowerBound, "record: the note, then its write")
+        XCTAssertEqual(O2Source.count("backend.writeProgress(", in: String(record)), 0, "record writes only through write")
+        XCTAssertEqual(O2Source.count("func write(", in: source), 1)
     }
 
     // MARK: T-A15 (Swift half)
