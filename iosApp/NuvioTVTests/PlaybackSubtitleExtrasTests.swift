@@ -11,7 +11,7 @@ final class PlaybackSubtitleExtrasTests: XCTestCase {
         PlaybackContext(
             url: URL(string: url)!, title: "Movie", contentType: "movie", parentMetaId: "tt1", videoId: "tt1",
             season: nil, episode: nil, poster: nil, background: nil, providerName: nil, providerAddonId: nil,
-            streamTitle: nil, streamSubtitle: nil, externalSubtitles: [],
+            streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: nil,
             fileSizeBytes: size, streamFilename: filename, videoHash: hash
         )
     }

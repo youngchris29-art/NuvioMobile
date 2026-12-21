@@ -13,7 +13,7 @@ final class NativeNowPlayingMetadataTests: XCTestCase {
             season: series ? 1 : nil, episode: series ? 4 : nil, poster: "https://img.example.com/p.jpg",
             background: nil, providerName: nil, providerAddonId: nil,
             streamTitle: "Release.1080p", streamSubtitle: nil, externalSubtitles: []
-        )
+        , owner: nil)
         ctx.synopsis = synopsis
         if series {
             ctx.episodes = [MetaVideo(id: "tt1:1:4", title: "Name", released: nil, available: true, thumbnail: nil,

@@ -14,7 +14,8 @@ import Foundation
 
 struct PlaybackHandoffLedger: Equatable {
     enum Effect: Equatable {
-        case flushResume(positionSec: Double)
+        /// O2 A3: `.final` from `finishTracking` (end, exit, `deinit`), `.handoff` from `handOff`.
+        case flushResume(positionSec: Double, kind: PlaybackSaveKind)
         case stopTrakt(positionSec: Double)
         case stopTrackers(positionSec: Double)
         case handOff(PlaybackHandoff)
@@ -26,11 +27,14 @@ struct PlaybackHandoffLedger: Equatable {
     /// Leaving the player (Menu exit, a context swap, the `deinit` backstop): one flush and the stops,
     /// once per player. A second call, or one after a handoff already closed tracking, emits nothing.
     mutating func finishTracking(positionSec: Double, durationSec: Double, everShowedFrame: Bool,
-                                 isLive: Bool = false) -> [Effect] {
+                                 isLive: Bool = false, fromHandOff: Bool = false) -> [Effect] {
         guard !trackingFinished else { return [] }
         trackingFinished = true
         var effects: [Effect] = []
-        if everShowedFrame, durationSec > 0, !isLive { effects.append(.flushResume(positionSec: positionSec)) }
+        if let kind = SaveKindRule.classify(engine: .aether, event: .ledgerFlush(fromHandOff: fromHandOff), isLive: isLive,
+                                            everShowedFrame: everShowedFrame, durationSec: durationSec) {
+            effects.append(.flushResume(positionSec: positionSec, kind: kind))
+        }
         effects.append(.stopTrakt(positionSec: positionSec))
         effects.append(.stopTrackers(positionSec: positionSec))
         return effects
@@ -53,9 +57,27 @@ struct PlaybackHandoffLedger: Equatable {
         handedOff = true
         let position = AetherFailurePlan.handoffPosition(positionSec)
         var effects = finishTracking(positionSec: position, durationSec: durationSec,
-                                     everShowedFrame: everShowedFrame, isLive: isLive)
+                                     everShowedFrame: everShowedFrame, isLive: isLive, fromHandOff: true)
         effects.append(.handOff(PlaybackHandoff(positionSec: position, secondsPlayed: secondsPlayed,
                                                 startedPlaying: everShowedFrame, kind: .local)))
         return effects
+    }
+
+    /// O2 A3: the controller's one way to run the ledger's tracking effects on its recorder (the flush with its
+    /// kind, then the Trakt and tracker stops). `.handOff` is the caller's (it stops the session first).
+    @MainActor
+    static func apply(_ effects: [Effect], to recorder: PlaybackRecording, durationSec: Double) {
+        for effect in effects {
+            switch effect {
+            case .flushResume(let sec, let kind):
+                recorder.record(positionSec: sec, durationSec: durationSec, isPaused: true, speed: 1, kind: kind, isLive: false)
+            case .stopTrakt(let sec):
+                recorder.stopTrakt(positionSec: sec, durationSec: durationSec, isLive: false)
+            case .stopTrackers(let sec):
+                recorder.stopTrackers(positionSec: sec, durationSec: durationSec, isLive: false)
+            case .handOff:
+                break
+            }
+        }
     }
 }

@@ -1241,6 +1241,7 @@ final class NextEpisodeEngine: ObservableObject {
             externalSubtitles: (stream.externalSubtitles).map { sub in
                 SubtitleFile(url: sub.url, language: sub.language, name: { let n: String? = sub.name; return n }())
             },
+            owner: context.owner,   // O2 A1: the same viewing goes on (never re-captured)
             bingeGroup: { let bg: String? = stream.behaviorHints.bingeGroup; return bg }(),
             episodes: episodes,
             synopsis: context.synopsis,
@@ -2737,6 +2738,7 @@ final class NextEpisodeEngine: ObservableObject {
             externalSubtitles: (stream.externalSubtitles).map { sub in
                 SubtitleFile(url: sub.url, language: sub.language, name: { let n: String? = sub.name; return n }())
             },
+            owner: context.owner,   // O2 A1: the same viewing goes on (never re-captured)
             bingeGroup: { let bg: String? = stream.behaviorHints.bingeGroup; return bg }(),
             episodes: episodes,
             // The next episode's own still/overview only — never the previous episode's.

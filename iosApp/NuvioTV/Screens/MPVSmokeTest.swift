@@ -59,6 +59,7 @@ struct MPVSmokeModifier: ViewModifier {
                         season: smokeSeries ? 1 : nil, episode: smokeSeries ? 1 : nil, poster: poster, background: nil,
                         providerName: nil, providerAddonId: nil,
                         streamTitle: "Smoke.Release.2160p.WEB-DL", streamSubtitle: nil, externalSubtitles: smokeSubtitles,
+                        owner: PlaybackOwner.capture(),
                         // Info-tab header content for headed sim checks (poster optional).
                         synopsis: "Headless smoke run. This synopsis exists so the native player's Info tab header can be checked in the simulator without a signed-in catalog."
                     )
@@ -178,7 +179,7 @@ enum AetherSmokeBreak {
             season: context.season, episode: context.episode, poster: context.poster, background: context.background,
             providerName: context.providerName, providerAddonId: context.providerAddonId,
             streamTitle: context.streamTitle, streamSubtitle: context.streamSubtitle,
-            externalSubtitles: context.externalSubtitles, synopsis: context.synopsis)
+            externalSubtitles: context.externalSubtitles, owner: PlaybackOwner.capture(), synopsis: context.synopsis)
         broken.startFromBeginning = context.startFromBeginning
         broken.resumeAtSec = context.resumeAtSec
         return broken

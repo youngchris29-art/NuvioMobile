@@ -26,7 +26,7 @@ final class PlaybackContextReplacementTests: XCTestCase {
             url: URL(string: "https://a.example/s1e2.mkv")!, title: "Episode 2", contentType: "series",
             parentMetaId: "tt1", videoId: "tt1:1:2", season: 1, episode: 2, poster: "poster", background: "bg",
             providerName: "Add-on first", providerAddonId: "addon:a", streamTitle: "first", streamSubtitle: nil,
-            externalSubtitles: [], bingeGroup: "grp-a", synopsis: "syn", episodeStill: "still", logo: "logo",
+            externalSubtitles: [], owner: nil, bingeGroup: "grp-a", synopsis: "syn", episodeStill: "still", logo: "logo",
             launchSource: .nextEpisode, streamKey: listed.playbackStreamKey, startFromBeginning: true,
             listedStream: listed)
         ctx.sourceFallback = PlayerSourceFallbackTried(keys: ["k-first"], attempts: 0)
@@ -97,7 +97,7 @@ final class PlaybackContextReplacementTests: XCTestCase {
         let manual = PlaybackContext(
             url: URL(string: "https://a.example/m.mkv")!, title: "M", contentType: "movie", parentMetaId: "tt9",
             videoId: "tt9", season: nil, episode: nil, poster: nil, background: nil, providerName: nil,
-            providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [])
+            providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: nil)
         XCTAssertNil(manual.sourceFallback)
         XCTAssertEqual(manual.launchSource, .manual)
     }

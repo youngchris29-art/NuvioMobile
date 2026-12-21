@@ -28,7 +28,6 @@ import com.nuvio.app.features.watchprogress.PlayerSaveKind
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.WatchProgressStorage
-import com.nuvio.app.features.watchprogress.savePlayback
 import com.nuvio.app.features.watchprogress.sweepSession
 import com.nuvio.app.features.watchprogress.sweepSnapshot
 import com.nuvio.app.features.watchprogress.watchProgressPayloadKey

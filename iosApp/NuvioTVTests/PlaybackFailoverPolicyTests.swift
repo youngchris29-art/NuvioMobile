@@ -17,7 +17,7 @@ final class PlaybackFailoverPolicyTests: XCTestCase {
         PlaybackContext(
             url: URL(string: url)!, title: "Movie", contentType: "movie", parentMetaId: "tt1", videoId: "tt1",
             season: nil, episode: nil, poster: nil, background: nil, providerName: nil, providerAddonId: nil,
-            streamTitle: nil, streamSubtitle: nil, externalSubtitles: [],
+            streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: nil,
             requestHeaders: headers, attempt: attempt
         )
     }
@@ -495,7 +495,7 @@ final class PlaybackReturnAlertTests: XCTestCase {
         var ctx = PlaybackContext(url: URL(string: "https://example.invalid/a.mkv")!, title: "T", contentType: "movie",
                                   parentMetaId: "tt1", videoId: videoId, season: nil, episode: nil, poster: nil,
                                   background: nil, providerName: nil, providerAddonId: nil, streamTitle: nil,
-                                  streamSubtitle: nil, externalSubtitles: [])
+                                  streamSubtitle: nil, externalSubtitles: [], owner: nil)
         ctx.launchSource = source
         ctx.attempt = 2
         return ctx

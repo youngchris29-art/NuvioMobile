@@ -29,9 +29,6 @@ import com.nuvio.app.features.watchprogress.ProviderOwnerRig
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.WatchProgressStorage
-import com.nuvio.app.features.watchprogress.localEntriesForVideo
-import com.nuvio.app.features.watchprogress.restoreLocalEntriesForVideo
-import com.nuvio.app.features.watchprogress.savePlayback
 import com.nuvio.app.features.watchprogress.sweepSession
 import com.nuvio.app.features.watchprogress.sweepSnapshot
 import com.nuvio.app.features.watchprogress.watchProgressPayloadKey
@@ -55,9 +52,8 @@ import kotlin.test.assertTrue
  * ([ProviderOwnerRig]: slots 1 and 2, both stamped, slot 1 loaded), with recording sync adapters (no
  * network). Every save goes through `WatchProgressRepository.savePlayback(owner, kind, session, snapshot)`.
  *
- * Step 1 (tests first): `savePlayback` and the owner-bound baseline and undo are stubs doing exactly
- * what the tip does today (PlayerSaveStep1Stubs.kt), so each test's tip-true assertions come first and
- * the Stage A assertions after them; the first failing line names what Stage A has still to change.
+ * Written first against stubs doing exactly what the tip did (step 1), so each test's tip-true assertions
+ * come first and the Stage A assertions after them.
  *
  * Real time: T-A11 and T-A14 wait out the 5 s retry window (no clock seam, as ScrobbleRetryOwnershipRealTimeTest).
  * Ids, accounts and rows are made up.

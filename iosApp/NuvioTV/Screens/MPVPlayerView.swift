@@ -383,7 +383,7 @@ final class MPVTVPlayerViewController: UIViewController {
     }
     private var savedResumeThisSession = false
     /// The local entries for this video (every parent id) when this session first saved.
-    private var resumeEntriesBeforeSession: [WatchProgressEntry] = []
+    private var resumeEntriesBeforeSession: [WatchProgressEntry]? = []
     /// P5 N1: main only. The audio delay's saved / stream-hint / session parts for this file.
     private var audioDelayParts = AudioDelayParts(savedMs: 0, streamMs: nil, sessionAdjustMs: 0)
     /// P5 B20: `eventQueue` only. The `af` value last handed to mpv ("" = none).
@@ -558,8 +558,9 @@ final class MPVTVPlayerViewController: UIViewController {
     private var returnDeferred = false
     /// The viewer is leaving this player (`viewWillDisappear` with `isLeavingPlayer`).
     private var isLeaving = false
-    /// One flush and stop per tracking session; replaced and discard dispositions (§3.6).
-    private var teardownStop = MPVTeardownStop()
+    /// One flush and stop per tracking session; replaced and discard dispositions (§3.6). O2 A4: the latch
+    /// inside the tracking flow, which also decides each save's kind and each session's start.
+    private var trackingFlow = MPVTrackingFlow()
     /// Main: the play/pause the viewer last asked for. The display-mode release and the live reconnect
     /// apply `pause = !desiredPlaying` (§3.3, §3.7); `togglePause`, `replay` and the start option write it.
     private var desiredPlaying = true
@@ -877,11 +878,10 @@ final class MPVTVPlayerViewController: UIViewController {
             // display mode. Replay plays on this controller, so restore both; a real exit keeps
             // today's teardown (deliberately not gated on `isLeavingPlayer`, unproven on hardware).
             // spec-mpv-return r3-1: a new tracking session, so its own exit flushes and stops once.
-            teardownStop.beginSession()
-            if fileLoaded {
+            run(trackingFlow.reappear(), start: {
                 applyDisplayCriteriaIfEnabled()
                 startTraktScrobble()
-            }
+            })
         }
         // A return decided while covered waits for the player to be in front again (§3.4 row 6).
         if returnDeferred, let snap = returnSnapshot {
@@ -958,7 +958,7 @@ final class MPVTVPlayerViewController: UIViewController {
         super.viewDidDisappear(animated)
         // Spec mpv-sidecar-headers §6 (design r3): leaving, replaced or discarded ends the subtitle
         // side-loads before anything else (no `sub-add`, track switch or file write after this).
-        if isLeavingPlayer || teardownStop.disposition != .normal { closeSideLoads() }
+        if isLeavingPlayer || trackingFlow.disposition != .normal { closeSideLoads() }
         if isLeavingPlayer {
             closeFailover()
             // r1 P3 #6: no job runs out its pass and no connection stays open under the next screen.
@@ -972,15 +972,14 @@ final class MPVTVPlayerViewController: UIViewController {
         transportInput.viewDidDisappear()
         // spec-mpv-return §3.6: one flush and stop per tracking session; a replaced controller writes
         // at its held position, a discarded one (or one whose owner changed since) writes nothing.
-        let teardown = teardownStop.next(.viewDidDisappear, livePositionSec: reportedOrClockSec,
-                                         ownerValid: creationOwner == PlaybackIdentity.current())
-        if teardownStop.disposition != .normal {
-            print("[MPVReturn] teardown g=\(parkBox.generation) disposition=\(teardownStop.disposition.logToken) stop=\(teardown == .none ? 0 : 1) lease=\(lease.owner == leaseToken ? "held" : "transferred") subtitles=\(teardownStop.disposition == .discard ? "cleared" : "kept")")
+        // O2 A4: the save's kind (a normal exit or any cover is a `final`, a replacement `replaced`).
+        trackingFlow.media(durationSec: state.durationSec, isLive: holdsLiveResume)
+        let teardown = trackingFlow.viewDidDisappear(livePositionSec: reportedOrClockSec,
+                                                     ownerValid: creationOwner == PlaybackIdentity.current())
+        if trackingFlow.disposition != .normal {
+            print("[MPVReturn] teardown g=\(parkBox.generation) disposition=\(trackingFlow.disposition.logToken) stop=\(teardown.isEmpty ? 0 : 1) lease=\(lease.owner == leaseToken ? "held" : "transferred") subtitles=\(trackingFlow.disposition == .discard ? "cleared" : "kept")")
         }
-        if case .flushAndStop(let atSec) = teardown {
-            saveProgress(flush: true, atSec: atSec)
-            stopTraktScrobble(atSec: atSec)
-        }
+        run(teardown)
         // Code r3-3: this controller's stops (if any) now hold the chain themselves.
         releaseTeardownHold?()
         releaseTeardownHold = nil
@@ -1689,7 +1688,9 @@ final class MPVTVPlayerViewController: UIViewController {
         // stops settled (one stop at the held position, then this session's start).
         // (Every controller of the screen, r4 re-read: a local retry may follow a replaced controller
         // whose stops are still settling; an idle chain runs it at once.)
-        chain.whenIdle { [weak self] in self?.startTrackingSessions() }
+        run(trackingFlow.fileLoaded(durationSec: state.durationSec, isLive: holdsLiveResume), start: {
+            chain.whenIdle { [weak self] in self?.startTrackingSessions() }
+        })
         applyReturnTuningAfterLoad()
         armReturnSubtitleDeadline()
     }
@@ -1962,7 +1963,7 @@ final class MPVTVPlayerViewController: UIViewController {
         // The other trackers close on the same two teardown paths (viewDidDisappear + deinit);
         // idempotent, and independent of whether a Trakt item was ever built. Code r3-3: a replaced
         // controller's stops hold the chain (which keeps the tracker session alive) until they settle.
-        let replaced: Bool = { if case .replaced = teardownStop.disposition { return true }; return false }()
+        let replaced: Bool = { if case .replaced = trackingFlow.disposition { return true }; return false }()
         let tracker = trackerScrobble
         let trackerSettled: (@MainActor () -> Void)? = replaced
             ? chain.hold(tracker, onAbandon: { tracker.abandonDeferredStop() }) : nil
@@ -2704,8 +2705,9 @@ final class MPVTVPlayerViewController: UIViewController {
         }
     }
 
+    /// O2 A5: the slot is the viewing's owner's (`savePlayback` binds it to the owner either way).
     private lazy var session = WatchProgressPlaybackSession(
-        profileId: ActiveProfileProvider.shared.activeProfileId,
+        profileId: context.owner?.ref.slot ?? 0,
         contentType: context.contentType,
         parentMetaId: context.parentMetaId,
         parentMetaType: context.contentType,
@@ -2727,8 +2729,9 @@ final class MPVTVPlayerViewController: UIViewController {
     )
 
     /// `atSec` nil: the periodic save at the live position, refused while parked (M7). A teardown's
-    /// flush passes the latch's position (`MPVTeardownStop`), which may be the held one.
-    private func saveProgress(flush: Bool = false, atSec: Double? = nil) {
+    /// flush passes the latch's position (`MPVTrackingFlow`), which may be the held one. `kind` nil: the
+    /// tracking flow's `.note` (no save, only the Trakt note below). An unowned viewing saves nothing (A1).
+    private func saveProgress(kind: PlaybackSaveKind?, atSec: Double? = nil) {
         guard mpv != nil else { return }
         if atSec == nil, !parkBox.allows(.progressWrite, issuedGeneration: parkBox.generation) { return }
         #if DEBUG
@@ -2750,10 +2753,12 @@ final class MPVTVPlayerViewController: UIViewController {
                                                                          isLive: holdsLiveProgress))
             ) { _, _ in }
         }
-        guard LivePlaybackPolicy.shouldSaveResume(isLive: holdsLiveResume, positionSec: position, durationSec: duration) else { return }
+        guard let kind, let owner = context.owner,
+              LivePlaybackPolicy.shouldSaveResume(isLive: holdsLiveResume, positionSec: position, durationSec: duration) else { return }
         if !savedResumeThisSession {
             savedResumeThisSession = true
-            resumeEntriesBeforeSession = WatchProgressRepository.shared.localEntriesForVideo(videoId: context.videoId)
+            // O2 A7: read for the owner; refused, no baseline (the undo then does nothing).
+            resumeEntriesBeforeSession = WatchProgressRepository.shared.localEntriesForVideo(owner: owner, videoId: context.videoId)
         }
 
         let snapshot = PlayerPlaybackSnapshot(
@@ -2767,10 +2772,19 @@ final class MPVTVPlayerViewController: UIViewController {
             videoWidth: Int32(truncatingIfNeeded: cachedProps().videoW),
             videoHeight: Int32(truncatingIfNeeded: cachedProps().videoH)
         )
-        if flush {
-            WatchProgressRepository.shared.flushPlaybackProgress(session: session, snapshot: snapshot, syncRemote: false)
-        } else {
-            WatchProgressRepository.shared.upsertPlaybackProgress(session: session, snapshot: snapshot, syncRemote: false)
+        WatchProgressRepository.shared.savePlayback(owner: owner, kind: kind.shared, session: session, snapshot: snapshot)
+    }
+
+    /// O2 A4: runs the tracking flow's calls. `start` is the caller's: the file's load starts every tracker,
+    /// a reappearance Trakt only (as at the tip).
+    private func run(_ calls: [MPVTrackingFlow.Call], start: () -> Void = {}) {
+        for call in calls {
+            switch call {
+            case .start: start()
+            case .save(let kind, let atSec): saveProgress(kind: kind, atSec: atSec)
+            case .note(let atSec): saveProgress(kind: nil, atSec: atSec)
+            case .stop(let atSec): stopTraktScrobble(atSec: atSec)
+            }
         }
     }
 
@@ -2780,7 +2794,8 @@ final class MPVTVPlayerViewController: UIViewController {
     /// own timestamps kept, no watched cascade, and never a tracker's remote progress.
     private func undoSessionResumeSaves() {
         savedResumeThisSession = false
-        WatchProgressRepository.shared.restoreLocalEntriesForVideo(videoId: context.videoId,
+        guard let owner = context.owner else { return }
+        WatchProgressRepository.shared.restoreLocalEntriesForVideo(owner: owner, videoId: context.videoId,
                                                                    entries: resumeEntriesBeforeSession)
     }
 
@@ -2904,7 +2919,7 @@ final class MPVTVPlayerViewController: UIViewController {
         let now = ProcessInfo.processInfo.systemUptime
         if !snap.paused, now - lastSaveUptime > 5 {
             lastSaveUptime = now
-            saveProgress()
+            saveProgress(kind: .periodic)
             logStartupStatsIfNeeded()
             reportHealthyIfNeeded()
         }
@@ -4099,11 +4114,10 @@ final class MPVTVPlayerViewController: UIViewController {
         // through the latch (the stop half only; `deinit` writes no progress).
         for observer in returnObservers { NotificationCenter.default.removeObserver(observer) }
         let inputs = deinitTeardownInputs()
-        let teardown = teardownStop.next(.deinitialize, livePositionSec: inputs.positionSec, ownerValid: inputs.ownerValid)
-        if case .flushAndStop(let atSec) = teardown { stopTraktScrobble(atSec: atSec) }
+        run(trackingFlow.deinitialize(livePositionSec: inputs.positionSec, ownerValid: inputs.ownerValid))
         releaseTeardownHold?()
         // The fresh controller owns the shared repository after a replacement (M11).
-        if case .replaced = teardownStop.disposition {} else { SubtitleRepository.shared.clear() }
+        if case .replaced = trackingFlow.disposition {} else { SubtitleRepository.shared.clear() }
         destroyPlayer()
     }
 
@@ -4144,7 +4158,7 @@ final class MPVTVPlayerViewController: UIViewController {
         let started = ProcessInfo.processInfo.systemUptime
         // spec-mpv-return §3.6 (M14): a replaced controller's destroy is timed and a stuck one logged;
         // nothing waits for it.
-        let replaced = teardownStop.disposition != .normal
+        let replaced = trackingFlow.disposition != .normal
         let generation = parkBox.generation
         let done = MPVDestroyFlag()
         eventQueue.async {
@@ -5220,7 +5234,7 @@ extension MPVTVPlayerViewController {
     // MARK: Park (§3.2, best-effort)
 
     private func parkForBackground() {
-        guard mpv != nil, !isLeaving, teardownStop.disposition == .normal else { return }
+        guard mpv != nil, !isLeaving, trackingFlow.disposition == .normal else { return }
         let parkStarted = ProcessInfo.processInfo.systemUptime
         #if DEBUG
         if MPVReturnDebug.ownerFlip == "beforeHome" { MPVReturnDebug.flipIdentity(reason: "beforeHome") }
@@ -5336,7 +5350,7 @@ extension MPVTVPlayerViewController {
     /// `.abandon`: the owner changed (before Home or while away). Nothing is written; the player exits.
     private func abandonAfterReturn() {
         returnSnapshot = nil
-        teardownStop.prepare(.discard)
+        trackingFlow.prepare(.discard)
         lease.clearAll()
         debugPublishReturnProbe("abandoned")
         onExit?()
@@ -5363,7 +5377,7 @@ extension MPVTVPlayerViewController {
         // Code r3-3: the fresh controller's starts wait until this one's stops are registered and settled.
         releaseTeardownHold = chain.hold()
         displayCriteriaEpoch &+= 1
-        teardownStop.prepare(.replaced(positionSec: heldPositionSec))
+        trackingFlow.prepare(.replaced(positionSec: heldPositionSec))
         #if DEBUG
         if MPVReturnDebug.fault == "stuckOldQueue" {
             print("[MPVReturn] DEBUG stuckOldQueue: the old queue is held 12 s")

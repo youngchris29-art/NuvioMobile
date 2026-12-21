@@ -10,7 +10,7 @@ final class PlaybackHandoffLedgerTests: XCTestCase {
         var ledger = PlaybackHandoffLedger()
         let effects = ledger.handOff(positionSec: 312.4, secondsPlayed: 95, durationSec: 7_200, everShowedFrame: true)
         XCTAssertEqual(effects, [
-            .flushResume(positionSec: 312.4),
+            .flushResume(positionSec: 312.4, kind: .handoff),
             .stopTrakt(positionSec: 312.4),
             .stopTrackers(positionSec: 312.4),
             .handOff(PlaybackHandoff(positionSec: 312.4, secondsPlayed: 95, startedPlaying: true, kind: .local)),
@@ -31,7 +31,7 @@ final class PlaybackHandoffLedgerTests: XCTestCase {
         // stop is at the end; a later teardown without a Play Again sends nothing more.
         var ledger = PlaybackHandoffLedger()
         XCTAssertEqual(ledger.finishTracking(positionSec: 3_000, durationSec: 3_000, everShowedFrame: true), [
-            .flushResume(positionSec: 3_000), .stopTrakt(positionSec: 3_000), .stopTrackers(positionSec: 3_000),
+            .flushResume(positionSec: 3_000, kind: .final), .stopTrakt(positionSec: 3_000), .stopTrackers(positionSec: 3_000),
         ])
         XCTAssertEqual(ledger.finishTracking(positionSec: 300, durationSec: 3_000, everShowedFrame: true), [],
                        "teardown with no Play Again")
@@ -44,7 +44,7 @@ final class PlaybackHandoffLedgerTests: XCTestCase {
         XCTAssertTrue(ledger.beginReplay(), "the replay opens a new watch")
         XCTAssertFalse(ledger.trackingFinished, "progress and the replay's first-frame sessions are accepted again")
         XCTAssertEqual(ledger.finishTracking(positionSec: 1_200, durationSec: 3_000, everShowedFrame: true), [
-            .flushResume(positionSec: 1_200), .stopTrakt(positionSec: 1_200), .stopTrackers(positionSec: 1_200),
+            .flushResume(positionSec: 1_200, kind: .final), .stopTrakt(positionSec: 1_200), .stopTrackers(positionSec: 1_200),
         ])
         XCTAssertEqual(ledger.finishTracking(positionSec: 1_300, durationSec: 3_000, everShowedFrame: true), [],
                        "the deinit backstop after the exit")
@@ -76,10 +76,10 @@ final class PlaybackHandoffLedgerTests: XCTestCase {
         ])
         var noDuration = PlaybackHandoffLedger()
         XCTAssertFalse(noDuration.finishTracking(positionSec: 30, durationSec: 0, everShowedFrame: true)
-            .contains(.flushResume(positionSec: 30)))
+            .contains { if case .flushResume = $0 { return true } else { return false } })
         var noFrame = PlaybackHandoffLedger()
         XCTAssertFalse(noFrame.finishTracking(positionSec: 30, durationSec: 600, everShowedFrame: false)
-            .contains(.flushResume(positionSec: 30)))
+            .contains { if case .flushResume = $0 { return true } else { return false } })
     }
 
     func testALiveStreamWritesNoResume() {

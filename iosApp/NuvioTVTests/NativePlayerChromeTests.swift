@@ -14,7 +14,7 @@ final class NativePlayerChromeTests: XCTestCase {
             url: URL(string: "https://cdn.example.com/a.mkv")!, title: "Show", contentType: "series",
             parentMetaId: "tt1", videoId: "tt1:1:4", season: 1, episode: 4, poster: nil,
             background: nil, providerName: nil, providerAddonId: nil,
-            streamTitle: nil, streamSubtitle: nil, externalSubtitles: [])
+            streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: nil)
         return PlayerTopPanelModel(info: PlayerPanelInfo(header: NativeInfoHeader(context: context)))
     }
 

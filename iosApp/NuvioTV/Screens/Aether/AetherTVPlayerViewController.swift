@@ -395,7 +395,7 @@ final class AetherTVPlayerViewController: UIViewController {
         } else {
             // A cover over the player (the post-play card): Replay comes back here. Progress is
             // flushed (a no-op once the end closed the tracker sessions, `handleEnded`).
-            recordProgress(flush: true)
+            recordProgress(kind: .cover)
         }
     }
 
@@ -865,7 +865,7 @@ final class AetherTVPlayerViewController: UIViewController {
         }
         if playing, now - lastSaveUptime > 5 {
             lastSaveUptime = now
-            recordProgress(flush: false)
+            recordProgress(kind: .periodic)
             reportHealthyIfNeeded()
         }
         updateSkipPrompt(position: positionMirror, duration: transportDurationSec, paused: pausedMirror)
@@ -1177,10 +1177,9 @@ final class AetherTVPlayerViewController: UIViewController {
             if failoverReported { return }
         }
         print("[AetherPlayer] ended at \(String(format: "%.1f", position))")
-        recorder.record(positionSec: position, durationSec: transportDurationSec, isPaused: true, speed: 1,
-                        flush: true, isLive: false)
         // Review r3: the watch is complete here, so the Trakt and tracker sessions close at the end
         // position (mpv closes them when the post-play cover goes up). Play Again reopens them.
+        // O2 A3: the end's one save is the ledger's `final` flush (no direct save: one push per watch).
         finishTracking(positionSec: position)
         state.isEnded = true
     }
@@ -1219,10 +1218,10 @@ final class AetherTVPlayerViewController: UIViewController {
         viewing.secondsPlayed(beforeFallback: secondsPlayedBeforeFallback)
     }
 
-    func recordProgress(flush: Bool) {
+    func recordProgress(kind: PlaybackSaveKind) {
         guard everShowedFrame, !trackingFinished else { return }
         recorder.record(positionSec: positionMirror, durationSec: transportDurationSec, isPaused: pausedMirror,
-                        speed: state.playbackSpeed, flush: flush, isLive: false)
+                        speed: state.playbackSpeed, kind: kind, isLive: false)
     }
 
     private func startTrackingIfNeeded() {
@@ -1238,22 +1237,9 @@ final class AetherTVPlayerViewController: UIViewController {
                                            everShowedFrame: everShowedFrame))
     }
 
-    /// Runs the ledger's tracking effects. `.handOff` is the caller's (it stops the session first).
+    /// Runs the ledger's tracking effects (`PlaybackHandoffLedger.apply`, O2 A3). `.handOff` is the caller's.
     private func apply(_ effects: [PlaybackHandoffLedger.Effect]) {
-        let duration = transportDurationSec
-        for effect in effects {
-            switch effect {
-            case .flushResume(let sec):
-                recorder.record(positionSec: sec, durationSec: duration, isPaused: true, speed: 1,
-                                flush: true, isLive: false)
-            case .stopTrakt(let sec):
-                recorder.stopTrakt(positionSec: sec, durationSec: duration, isLive: false)
-            case .stopTrackers(let sec):
-                recorder.stopTrackers(positionSec: sec, durationSec: duration, isLive: false)
-            case .handOff:
-                break
-            }
-        }
+        PlaybackHandoffLedger.apply(effects, to: recorder, durationSec: transportDurationSec)
     }
 
     // MARK: - Start watchdog

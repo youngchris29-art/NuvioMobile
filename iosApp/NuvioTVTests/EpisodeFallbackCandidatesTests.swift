@@ -120,7 +120,7 @@ final class EpisodeFallbackCandidatesTests: XCTestCase {
         let ctx = PlaybackContext(
             url: URL(string: "https://a.example/x.mkv")!, title: "x", contentType: "series", parentMetaId: "tt1",
             videoId: "tt1:1:2", season: 1, episode: 2, poster: nil, background: nil, providerName: nil,
-            providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [])
+            providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: nil)
         XCTAssertTrue(EpisodeFallbackCandidates.ranked(streams: [stream("a")], context: ctx, settings: nil,
                                                        tried: PlayerSourceFallbackTried(keys: [], attempts: 0),
                                                        failed: nil).isEmpty)

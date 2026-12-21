@@ -55,7 +55,7 @@ final class NextEpisodeEngineTests: XCTestCase {
             parentMetaId: "tt1", videoId: "tt1:1:1",
             season: 1, episode: 1, poster: nil, background: nil, providerName: nil, providerAddonId: nil,
             streamTitle: nil, streamSubtitle: nil, externalSubtitles: []
-        )
+        , owner: nil)
         context.episodes = episodes
         return context
     }

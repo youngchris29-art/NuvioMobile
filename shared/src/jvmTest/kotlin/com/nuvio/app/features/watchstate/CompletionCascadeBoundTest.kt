@@ -23,6 +23,7 @@ import com.nuvio.app.features.watched.WatchedStorage
 import com.nuvio.app.features.watching.application.WatchingActions
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
+import com.nuvio.app.features.watchprogress.PlayerSaveKind
 import com.nuvio.app.features.watchprogress.RecordingSyncAdapter
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
@@ -44,6 +45,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -64,8 +66,8 @@ import kotlin.test.assertTrue
  *     the wipe erases both;
  *  2. nothing loaded (invariant): Held, Unloaded and the wipe's clear step running; a completion
  *     writes neither store, changes neither file and loads nothing (a sentinel on disk never shows);
- *  3. a characterisation of the tip (O2 inverts it): a late completion after the next account opened
- *     in the same slot writes into that account.
+ *  3. (inverted by O2 Stage A) a late player completion after the next account opened in the same
+ *     slot is refused: it is bound to the old account's owner.
  */
 class CompletionCascadeBoundTest {
     private class RecordingAdapter : WatchedSyncAdapter {
@@ -406,21 +408,23 @@ class CompletionCascadeBoundTest {
         assertTrue(adapter.pushed.none { "tt-during-clear" in it.second }, adapter.pushed.toString())
     }
 
-    // =========================================== B-T7 rev 4.13 (3): characterisation (O2 inverts)
+    // =========================================== B-T7 rev 4.13 (3): inverted by O2 Stage A (T-A4, L1)
 
     /**
-     * Characterisation, not an invariant: this pins the tip's behaviour. Account A's player session
-     * for slot 1 outlives a wipe; account B opens on slot 1; A's late completed save then lands and
-     * is written into B's slot 1, both stores (progress since O1a; watched through the tip's in-section
-     * stamp: the cascade leaf binds to the section's loaded ref, which is B's). Owner: O2, which
-     * captures the ref at session start and inverts this test (the save is then dropped).
+     * Was a characterisation of the tip (O2 inverts): account A's player session for slot 1 outlives a
+     * wipe; account B opens on slot 1; A's late completed save then landed in B's slot 1, both stores.
+     * O2 Stage A captures the viewing's owner at the pick and binds the player's save to it
+     * (`savePlayback`, A5), so A's late final is now refused: nothing in B's view or files, nothing sent
+     * (PlayerSaveBoundTest T-A4 is the same row with the push and the log line). The unbound
+     * `upsertPlaybackProgress` stays the external return's path and is not a player save.
      */
     @Test
-    fun characterisationALateCompletionAfterTheNextAccountOpenedInTheSameSlotWritesIntoIt_O2Inverts() {
+    fun aLateCompletionOfThePreviousAccountsPlayerIsRefusedAfterTheNextOpenedTheSameSlot_O2() {
         val id = "tt-late-a"
         val sessionOfA = sweepSession(id, profileId = 1)
         completeThroughTheUpsert("tt-a-own", syncRemote = false)
-        awaitBothPersisted("characterisation, account A")
+        awaitBothPersisted("account A")
+        val ownerOfA = assertNotNull(PlaybackOwner.capture(), "fixture: A's owner capture")
 
         wipe {
             memoryClear()
@@ -430,13 +434,14 @@ class CompletionCascadeBoundTest {
         val loaded = WatchStateOwner.loadStateForTest()
         assertTrue(loaded is LoadState.Loaded && loaded.ref.account == other && loaded.ref.slot == 1, "B is not loaded on slot 1: $loaded")
 
-        WatchProgressRepository.upsertPlaybackProgress(sessionOfA, sweepSnapshot(1_200_000L), syncRemote = true)
+        WatchProgressRepository.savePlayback(ownerOfA, PlayerSaveKind.Final, sessionOfA, sweepSnapshot(1_200_000L))
 
-        assertTrue(progressInView(id), "today's tip writes A's late progress row into B's view (O2 inverts)")
-        assertTrue(watchedInView(id), "today's tip writes A's late watched mark into B's view (O2 inverts)")
-        awaitBothPersisted("characterisation, account B")
-        assertTrue(progressPersisted(1, id), "today's tip persists A's late progress row into B's slot 1 file (O2 inverts)")
-        assertTrue(persisted(1, id), "today's tip persists A's late watched mark into B's slot 1 file (O2 inverts)")
+        assertFalse(progressInView(id), "A's late progress row is in B's view")
+        assertFalse(watchedInView(id), "A's late watched mark is in B's view")
+        awaitBothPersisted("account B")
+        assertFalse(progressPersisted(1, id), "A's late progress row reached B's slot 1 file")
+        assertFalse(persisted(1, id), "A's late watched mark reached B's slot 1 file")
+        assertTrue(adapter.pushed.none { id in it.second }, "A's late mark was pushed: ${adapter.pushed}")
         assertFalse(progressPersisted(1, "tt-a-own") || persisted(1, "tt-a-own"), "A's own data survived the wipe")
     }
 

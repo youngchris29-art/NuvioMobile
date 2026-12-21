@@ -554,7 +554,7 @@ final class NativeRestartWiringTests: XCTestCase {
             url: URL(string: "https://cdn.example.com/b.mkv")!, title: "Show", contentType: "series",
             parentMetaId: "tt1", videoId: "tt1:1:5", season: 1, episode: 5, poster: nil,
             background: nil, providerName: nil, providerAddonId: nil,
-            streamTitle: "Release.1080p", streamSubtitle: nil, externalSubtitles: [])
+            streamTitle: "Release.1080p", streamSubtitle: nil, externalSubtitles: [], owner: nil)
         onPlayNext(next)
         XCTAssertTrue(latch.committed)
         XCTAssertEqual(handed, ["tt1:1:5"], "the hand-off itself is forwarded unchanged")

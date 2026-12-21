@@ -14,7 +14,7 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
         final class Targets: TrackerScrobbleTargets {}
 
         var notes = 0
-        var writes: [(positionMs: Int64, flush: Bool)] = []
+        var writes: [(positionMs: Int64, kind: PlaybackSaveKind)] = []
         var builds = 0
         var starts = 0
         var stops = 0
@@ -24,8 +24,8 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
         private var trackerCompletion: (@MainActor () -> Void)?
 
         func noteSessionProgress(profileId: Int32, item: TraktItemBox, percent: Float) { notes += 1 }
-        func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, flush: Bool) {
-            writes.append((snapshot.positionMs, flush))
+        func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, kind: PlaybackSaveKind) {
+            writes.append((snapshot.positionMs, kind))
         }
         func buildTraktItem(context: PlaybackContext, completion: @escaping @MainActor (TraktItemBox?) -> Void) {
             builds += 1
@@ -57,7 +57,8 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
         PlaybackContext(
             url: URL(string: "https://example.com/film.mkv")!, title: "Movie", contentType: "movie", parentMetaId: "tt1",
             videoId: "tt1", season: nil, episode: nil, poster: nil, background: nil, providerName: nil, providerAddonId: nil,
-            streamTitle: nil, streamSubtitle: nil, externalSubtitles: [])
+            streamTitle: nil, streamSubtitle: nil, externalSubtitles: [],
+            owner: O2Fixture.owner())   // an owned viewing: O2's owner check passes, the identity guard decides
     }
 
     private func recorder(owner: PlaybackIdentity?) -> PlaybackProgressRecorder {
@@ -71,14 +72,14 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
 
     func testProgressWritesPassForTheOwnerAndStopAfterAnIdentityChange() {
         let r = recorder(owner: owner)
-        r.record(positionSec: 600, durationSec: 3600, isPaused: false, speed: 1, flush: false, isLive: false)
+        r.record(positionSec: 600, durationSec: 3600, isPaused: false, speed: 1, kind: .periodic, isLive: false)
         XCTAssertEqual(backend.writes.count, 1)
         changeProfile()
-        r.record(positionSec: 610, durationSec: 3600, isPaused: false, speed: 1, flush: false, isLive: false)
-        r.record(positionSec: 620, durationSec: 3600, isPaused: true, speed: 1, flush: true, isLive: false)
+        r.record(positionSec: 610, durationSec: 3600, isPaused: false, speed: 1, kind: .periodic, isLive: false)
+        r.record(positionSec: 620, durationSec: 3600, isPaused: true, speed: 1, kind: .final, isLive: false)
         XCTAssertEqual(backend.writes.count, 1, "neither the periodic write nor the teardown flush lands on the new profile")
         current = PlaybackIdentity(accountKey: "signed-out", profileId: 1)
-        r.record(positionSec: 630, durationSec: 3600, isPaused: true, speed: 1, flush: true, isLive: false)
+        r.record(positionSec: 630, durationSec: 3600, isPaused: true, speed: 1, kind: .final, isLive: false)
         XCTAssertEqual(backend.writes.count, 1)
     }
 
@@ -89,7 +90,7 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
         r.startTrakt(positionSec: 600, durationSec: 3600)
         backend.finishBuild()
         XCTAssertEqual(backend.starts, 1)
-        r.record(positionSec: 610, durationSec: 3600, isPaused: false, speed: 1, flush: false, isLive: false)
+        r.record(positionSec: 610, durationSec: 3600, isPaused: false, speed: 1, kind: .periodic, isLive: false)
         XCTAssertEqual(backend.notes, 1)
         r.stopTrakt(positionSec: 620, durationSec: 3600, isLive: false)
         XCTAssertEqual(backend.stops, 1)
@@ -112,7 +113,7 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
         backend.finishBuild()
         XCTAssertEqual(backend.starts, 0, "the start goes out after the await: checked there")
         current = owner
-        r.record(positionSec: 610, durationSec: 3600, isPaused: false, speed: 1, flush: false, isLive: false)
+        r.record(positionSec: 610, durationSec: 3600, isPaused: false, speed: 1, kind: .periodic, isLive: false)
         XCTAssertEqual(backend.notes, 0, "no item was kept")
         r.stopTrakt(positionSec: 620, durationSec: 3600, isLive: false)
         XCTAssertEqual(backend.stops, 0)
@@ -123,7 +124,7 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
         r.startTrakt(positionSec: 600, durationSec: 3600)
         backend.finishBuild()
         changeProfile()
-        r.record(positionSec: 610, durationSec: 3600, isPaused: false, speed: 1, flush: false, isLive: false)
+        r.record(positionSec: 610, durationSec: 3600, isPaused: false, speed: 1, kind: .periodic, isLive: false)
         r.stopTrakt(positionSec: 620, durationSec: 3600, isLive: false)
         XCTAssertEqual(backend.notes, 0)
         XCTAssertEqual(backend.stops, 0)
@@ -176,7 +177,7 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
     func testWithoutAnOwnerEveryCallPasses() {
         let r = recorder(owner: nil)
         changeProfile()
-        r.record(positionSec: 600, durationSec: 3600, isPaused: false, speed: 1, flush: true, isLive: false)
+        r.record(positionSec: 600, durationSec: 3600, isPaused: false, speed: 1, kind: .final, isLive: false)
         r.startTrakt(positionSec: 600, durationSec: 3600)
         backend.finishBuild()
         r.stopTrakt(positionSec: 620, durationSec: 3600, isLive: false)

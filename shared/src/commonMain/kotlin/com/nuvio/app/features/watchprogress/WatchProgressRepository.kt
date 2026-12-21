@@ -10,6 +10,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
+import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.identity.IdentityRuntime
@@ -19,6 +20,7 @@ import com.nuvio.app.features.watchstate.OwnedStore
 import com.nuvio.app.features.watchstate.OwnerGuard
 import com.nuvio.app.features.watchstate.OwnerPersistQueue
 import com.nuvio.app.features.watchstate.OwnerTxn
+import com.nuvio.app.features.watchstate.PlaybackOwner
 import com.nuvio.app.features.watchstate.PersistQueueControl
 import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.SectionResult
@@ -1738,6 +1740,48 @@ object WatchProgressRepository {
         upsert(session = session, snapshot = snapshot, persist = true, syncRemote = syncRemote)
     }
 
+    /**
+     * O2 Stage A, A5: a built-in player's save, bound to the viewing's [owner]. One top-level section on
+     * `Binding.Profile(owner.ref)` writes the row (and a completing final's watched mark) into the owner's
+     * slot, or nothing; only a signed-in `Final` sends ([FinalSaveDecision]). Refused, deferred or
+     * phase-rejected: nothing written or sent, one `player save dropped` line.
+     *
+     * Callable inside an owner section too (the section nests in the caller's commit hold; its pushes
+     * start after the outermost unlock). There it must never wait on a section it is itself inside, nor
+     * suspend on the profile lane; it does neither, and it loads no inputs (`ensureLoaded` skips inside a
+     * section, which is how a test reaches "tracking settings not loaded").
+     */
+    fun savePlayback(
+        owner: PlaybackOwner,
+        kind: PlayerSaveKind,
+        session: WatchProgressPlaybackSession,
+        snapshot: PlayerPlaybackSnapshot,
+    ) {
+        ensureLoaded()
+        val slot = owner.ref.slot
+        val sends = FinalSaveDecision.sends(kind, owner.ref.account)
+        val result = WatchStateOwner.section(Binding.Profile(owner.ref), "savePlayback") {
+            upsert(session = session.copy(profileId = slot), snapshot = snapshot, persist = true, syncRemote = sends)
+            if (kind != PlayerSaveKind.Final) return@section
+            val provider = activeProgressProvider()
+            when {
+                owner.ref.account is AccountKey.Guest -> log.i { "[WatchState] final local key=${session.videoId} slot=$slot reason=guest" }
+                sends -> log.i { "[WatchState] final queued key=${session.videoId} slot=$slot" }
+            }
+            if (sends && provider != null && isWatchProgressComplete(snapshot.positionMs, snapshot.durationMs, snapshot.isEnded)) {
+                val watched = if (provider.ownsCompletedHistoryProjection) "provider" else "source"
+                log.i { "[WatchState] final completed key=${session.videoId} slot=$slot watched=$watched" }
+            }
+        }
+        val reason = when (result) {
+            is SectionResult.Done -> return
+            is SectionResult.Refused -> result.reason.name
+            is SectionResult.Deferred -> result.reason.name
+            is SectionResult.PhaseRejected -> result.reason.name
+        }
+        log.i { "[WatchState] player save dropped kind=${kind.name.lowercase()} key=${session.videoId} slot=$slot reason=$reason" }
+    }
+
     fun clearProgress(videoId: String, parentMetaId: String? = null) {
         clearProgress(videoIds = listOf(videoId), parentMetaId = parentMetaId)
     }
@@ -1856,6 +1900,25 @@ object WatchProgressRepository {
      * server copy is not pushed from tvOS). A tracker's own remote progress is never touched.
      * For the tvOS mpv player undoing the resume saves of a stream that turned live.
      */
+    /** O2 A7: [localEntriesForVideo] read in `Binding.Profile(owner.ref)`; refused, null (no baseline). */
+    fun localEntriesForVideo(owner: PlaybackOwner, videoId: String): List<WatchProgressEntry>? {
+        ensureLoaded()
+        val result = WatchStateOwner.section(Binding.Profile(owner.ref), "liveUndoBaseline") {
+            localEntriesSnapshot().filter { it.videoId == videoId }
+        }
+        return (result as? SectionResult.Done)?.value
+    }
+
+    /** O2 A7: the late-live undo into the owner's profile only; a null baseline (a refused read) does nothing. */
+    fun restoreLocalEntriesForVideo(owner: PlaybackOwner, videoId: String, entries: List<WatchProgressEntry>?) {
+        if (entries == null) {
+            log.i { "[WatchState] live undo skipped key=$videoId slot=${owner.ref.slot} reason=baseline" }
+            return
+        }
+        ensureLoaded()
+        WatchStateOwner.section(Binding.Profile(owner.ref), "restoreLocalEntries") { restoreLocalEntriesForVideo(videoId, entries) }
+    }
+
     fun restoreLocalEntriesForVideo(videoId: String, entries: List<WatchProgressEntry>) {
         ensureLoaded()
         if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
@@ -2149,6 +2212,8 @@ object WatchProgressRepository {
         scope.launch {
             runCatching {
                 syncAdapter.push(profileId = profileId, entries = listOf(entry))
+                // O2 A8: the push's outcome, for the box pass (barrier mode: a built-in player's final or the external return).
+                if (IdentityGate.barrierMode) log.d { "[WatchState] final push ok key=${entry.videoId} slot=$profileId" }
                 recordSuccessfulPush(
                     profileId = profileId,
                     operationGeneration = operationGeneration,
@@ -2157,6 +2222,7 @@ object WatchProgressRepository {
             }.onFailure { e ->
                 log.e(e) { "Failed to push watch progress scrobble" }
                 if (IdentityGate.barrierMode) {
+                    log.d { "[WatchState] final push failed key=${entry.videoId} slot=$profileId" }
                     // The rollback and the retry read and write the loaded profile's rows: bound to the push's load, a switch drops them.
                     val seq = operationGeneration ?: return@onFailure
                     WatchStateOwner.section(Binding.Load(seq), "scrobbleRollback") {

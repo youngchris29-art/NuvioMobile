@@ -632,6 +632,11 @@ final class NativePlaybackCoordinator: ObservableObject {
         pollForFirstSegment(remux: remux)
     }
 
+    /// O2 A2: set by the screen just before it hands this viewing to mpv (`onFallback`), so the `stop()` that
+    /// follows saves a `handoff`, not a `final`.
+    private(set) var handedOff = false
+    func markHandedOff() { handedOff = true }
+
     /// Ends the watch: the return is cancelled, the final record and the Trakt/tracker stops go out
     /// (from `lastPositionSec`, which a return holds at the authoritative position), then the pipeline is
     /// torn down. Behaviour unchanged by the split (spec 5.2.1).
@@ -645,13 +650,22 @@ final class NativePlaybackCoordinator: ObservableObject {
         styleWatcher?.cancel(); styleWatcher = nil
         styleFollower.stop()
         if let held = heldPositionSec { lastPositionSec = held }
-        if lastDurationSec > 0 {
-            recorder.record(positionSec: lastPositionSec, durationSec: lastDurationSec, isPaused: true, speed: 1,
-                            flush: true, isLive: holdsLiveProgress)
-        }
-        recorder.stopTrakt(positionSec: lastPositionSec, durationSec: lastDurationSec, isLive: holdsLiveProgress)
-        recorder.stopTrackers(positionSec: lastPositionSec, durationSec: lastDurationSec, isLive: holdsLiveProgress)
+        Self.closeRecording(recorder, handedOff: handedOff, positionSec: lastPositionSec, durationSec: lastDurationSec,
+                            isLive: holdsLiveProgress)
         teardownPipeline(keepPlayer: false)
+    }
+
+    /// The recorder half of `stop()` (O2 A2): the save of `.stop(handedOff:)`'s kind once the duration is known
+    /// (the live gate stays the recorder's), then the Trakt and tracker stops.
+    static func closeRecording(_ recorder: PlaybackRecording, handedOff: Bool, positionSec: Double,
+                               durationSec: Double, isLive: Bool) {
+        if let kind = SaveKindRule.classify(engine: .native, event: .stop(handedOff: handedOff), isLive: false,
+                                            everShowedFrame: true, durationSec: durationSec) {
+            recorder.record(positionSec: positionSec, durationSec: durationSec, isPaused: true, speed: 1, kind: kind,
+                            isLive: isLive)
+        }
+        recorder.stopTrakt(positionSec: positionSec, durationSec: durationSec, isLive: isLive)
+        recorder.stopTrackers(positionSec: positionSec, durationSec: durationSec, isLive: isLive)
     }
 
     /// The pipeline half of `stop()` (spec 5.2.1): tasks, observers, the player's item, the loopback
@@ -1599,7 +1613,7 @@ final class NativePlaybackCoordinator: ObservableObject {
                         self.lastPositionSec = pos
                         self.lastDurationSec = dur
                         if self.didPlayToEnd, pos < dur - 2, player.timeControlStatus == .playing { self.didPlayToEnd = false }
-                        self.recorder.record(positionSec: pos, durationSec: dur, isPaused: paused, speed: 1, flush: false,
+                        self.recorder.record(positionSec: pos, durationSec: dur, isPaused: paused, speed: 1, kind: .periodic,
                                              isLive: self.holdsLiveProgress)
                         self.refreshActiveAudioTrack()
                         if self.audibleGroup == nil { self.handleMediaSelectionChange(item: item, player: player) }

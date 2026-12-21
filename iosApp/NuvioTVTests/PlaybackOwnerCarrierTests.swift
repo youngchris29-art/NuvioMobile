@@ -95,7 +95,16 @@ final class PlaybackOwnerCarrierTests: XCTestCase {
         XCTAssertEqual(O2Source.count("ActiveProfileProvider", in: String(session)), 0,
                        "the recorder's session takes its slot from the owner (A5)")
         XCTAssertEqual(O2Source.count("syncRemote: false", in: recorder), 0, "an unbound player save is left in the recorder")
-        XCTAssertGreaterThanOrEqual(O2Source.count("savePlayback(", in: recorder), 1, "the recorder saves through savePlayback")
+        XCTAssertEqual(O2Source.count("savePlayback(", in: recorder), 1, "the recorder saves through savePlayback, once")
+        // The live backend's implementation (the protocol's requirement above it has no body).
+        let write = try O2Source.body(of: "func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, kind: PlaybackSaveKind) {",
+                                      in: recorder)
+        XCTAssertEqual(O2Source.count("savePlayback(", in: String(write)), 1, "the live backend's write is the save")
+        XCTAssertEqual(O2Source.count("guard let owner = context.owner", in: String(write)), 1, "the backend saves only an owned viewing")
+        XCTAssertEqual(O2Source.count("PlaybackProgressRecorder.playbackSession(for: context, profileId: owner.ref.slot)", in: String(write)), 1,
+                       "the session's slot is the owner's")
+        XCTAssertEqual(O2Source.count("flushPlaybackProgress(", in: recorder) + O2Source.count("upsertPlaybackProgress(", in: recorder), 0,
+                       "an unbound save is left in the recorder")
 
         let mpv = try O2Source.text("Screens/MPVPlayerView.swift")
         let lazySession = try XCTUnwrap(mpv.range(of: "private lazy var session = WatchProgressPlaybackSession("),
@@ -108,10 +117,13 @@ final class PlaybackOwnerCarrierTests: XCTestCase {
     /// T-A15's tie: the recorder refuses a progress write for an unowned viewing before it reaches the backend.
     func testTheRecorderChecksTheOwnerBeforeItWrites() throws {
         let recorder = try O2Source.text("Screens/PlaybackProgressRecorder.swift")
-        let record = try O2Source.body(of: "func record(positionSec:", in: recorder)
+        // The implementation (`… isLive: Bool) {`), not the protocol's requirement, which comes first.
+        let record = try O2Source.body(of: "func record(positionSec: Double, durationSec: Double, isPaused: Bool, speed: Double, kind: PlaybackSaveKind, isLive: Bool) {",
+                                       in: recorder)
         let ownerCheck = try XCTUnwrap(record.range(of: "context.owner"), "record() checks the context's owner")
         let write = try XCTUnwrap(record.range(of: "backend.writeProgress("), "the write")
         XCTAssertLessThan(ownerCheck.lowerBound, write.lowerBound)
+        XCTAssertEqual(O2Source.count("backend.writeProgress(", in: recorder), 1, "a second write path beside record()")
     }
 
     // MARK: Picker route (A9)

@@ -77,7 +77,7 @@ final class PlayerInsightsLoaderTests: XCTestCase {
         PlaybackContext(url: URL(string: "https://x.test/v.mkv")!, title: "T", contentType: "series",
                         parentMetaId: "tt1", videoId: "tt1:2:3", season: season, episode: episode, poster: nil,
                         background: nil, providerName: nil, providerAddonId: nil, streamTitle: nil,
-                        streamSubtitle: nil, externalSubtitles: [])
+                        streamSubtitle: nil, externalSubtitles: [], owner: nil)
     }
 
     // (a) Pins the generation token. The Gate ignores cancellation, so A's fetch still returns

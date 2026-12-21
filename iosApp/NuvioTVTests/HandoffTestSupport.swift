@@ -79,7 +79,7 @@ enum HandoffFixtures {
             url: URL(string: "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_ts/master.m3u8")!,
             title: "Title", contentType: "movie", parentMetaId: "tt1", videoId: "tt1", season: nil, episode: nil,
             poster: nil, background: nil, providerName: nil, providerAddonId: nil, streamTitle: nil,
-            streamSubtitle: nil, externalSubtitles: [])
+            streamSubtitle: nil, externalSubtitles: [], owner: nil)
     }
 
     /// A listed context (a picker row), with `stamp` as its request stamp.
@@ -89,7 +89,7 @@ enum HandoffFixtures {
         return PlaybackContext(
             url: URL(string: "https://a.example/row.mkv")!, title: "Title", contentType: "movie", parentMetaId: "tt1",
             videoId: "tt1", season: nil, episode: nil, poster: nil, background: nil, providerName: "Add-on",
-            providerAddonId: "addon:a", streamTitle: "row", streamSubtitle: nil, externalSubtitles: [],
+            providerAddonId: "addon:a", streamTitle: "row", streamSubtitle: nil, externalSubtitles: [], owner: nil,
             streamKey: listed.playbackStreamKey, listedStream: listed, requestStamp: stamp)
     }
 

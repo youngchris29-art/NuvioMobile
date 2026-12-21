@@ -29,7 +29,7 @@ extension PlaybackIdentity {
 protocol PlaybackRecording: AnyObject {
     func pendingResumePercent() -> Double?
     func resumePositionSec(actualDurationSec: Double) -> Double?
-    func record(positionSec: Double, durationSec: Double, isPaused: Bool, speed: Double, flush: Bool, isLive: Bool)
+    func record(positionSec: Double, durationSec: Double, isPaused: Bool, speed: Double, kind: PlaybackSaveKind, isLive: Bool)
     func startTrakt(positionSec: Double, durationSec: Double)
     func stopTrakt(positionSec: Double, durationSec: Double, isLive: Bool)
     func startTrackers(positionSec: Double, durationSec: Double)
@@ -53,7 +53,8 @@ enum TrackerScrobbleDispatch: Sendable, Equatable { case start, stop }
 @MainActor
 protocol PlaybackRecorderBackend: AnyObject {
     func noteSessionProgress(profileId: Int32, item: TraktItemBox, percent: Float)
-    func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, flush: Bool)
+    /// O2 A5: an owned viewing's save (`context.owner` is set: the recorder checks it first).
+    func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, kind: PlaybackSaveKind)
     func buildTraktItem(context: PlaybackContext, completion: @escaping @MainActor (TraktItemBox?) -> Void)
     func scrobbleStart(profileId: Int32, item: TraktItemBox, percent: Float)
     func scrobbleStop(profileId: Int32, item: TraktItemBox, percent: Float)
@@ -74,14 +75,11 @@ final class LivePlaybackRecorderBackend: PlaybackRecorderBackend {
                                                            progressPercent: percent) { _, _ in }
     }
 
-    func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, flush: Bool) {
-        let session = progressSession ?? PlaybackProgressRecorder.playbackSession(for: context)
+    func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, kind: PlaybackSaveKind) {
+        guard let owner = context.owner else { return }
+        let session = progressSession ?? PlaybackProgressRecorder.playbackSession(for: context, profileId: owner.ref.slot)
         progressSession = session
-        if flush {
-            WatchProgressRepository.shared.flushPlaybackProgress(session: session, snapshot: snapshot, syncRemote: false)
-        } else {
-            WatchProgressRepository.shared.upsertPlaybackProgress(session: session, snapshot: snapshot, syncRemote: false)
-        }
+        WatchProgressRepository.shared.savePlayback(owner: owner, kind: kind.shared, session: session, snapshot: snapshot)
     }
 
     func buildTraktItem(context: PlaybackContext, completion: @escaping @MainActor (TraktItemBox?) -> Void) {
@@ -356,9 +354,10 @@ final class PlaybackProgressRecorder: PlaybackRecording {
     /// The progress-write session for `context`. Also what the stream picker hands the shared
     /// external-player return (`ExternalPlaybackReturn.prepare`) for an Infuse launch, so a
     /// position Infuse reports back lands on the same progress entry the built-in player writes.
-    static func playbackSession(for context: PlaybackContext) -> WatchProgressPlaybackSession {
+    /// O2 A5: `profileId` is the owner's slot for a player save; the external return passes the active one.
+    static func playbackSession(for context: PlaybackContext, profileId: Int32) -> WatchProgressPlaybackSession {
         WatchProgressPlaybackSession(
-            profileId: ActiveProfileProvider.shared.activeProfileId,
+            profileId: profileId,
             contentType: context.contentType,
             parentMetaId: context.parentMetaId,
             parentMetaType: context.contentType,
@@ -380,9 +379,9 @@ final class PlaybackProgressRecorder: PlaybackRecording {
         )
     }
 
-    /// Record playback progress. `flush` forces an immediate write (use on teardown). A live
-    /// stream (`isLive`, from `LivePlaybackPolicy`) writes nothing.
-    func record(positionSec: Double, durationSec: Double, isPaused: Bool, speed: Double, flush: Bool, isLive: Bool) {
+    /// Record playback progress as a save of `kind` (O2 A2; only a signed-in `final` sends). A live
+    /// stream (`isLive`, from `LivePlaybackPolicy`) writes nothing, nor does an unowned viewing (A1).
+    func record(positionSec: Double, durationSec: Double, isPaused: Bool, speed: Double, kind: PlaybackSaveKind, isLive: Bool) {
         // BUG-231: keep the position as a provisional pending Trakt stop (throttled in the
         // outbox, nothing is sent), so a crash or force-quit still leaves one for the next launch.
         // Before the gate below on purpose: a live stream or a placeholder clip reports 0 here,
@@ -396,8 +395,8 @@ final class PlaybackProgressRecorder: PlaybackRecording {
         }
         guard let snapshot = Self.progressSnapshot(positionSec: positionSec, durationSec: durationSec,
                                                    isPaused: isPaused, speed: speed, isLive: isLive) else { return }
-        guard gate.allows(flush ? "progress flush" : "progress write") else { return }
-        backend.writeProgress(context: context, snapshot: snapshot, flush: flush)
+        guard context.owner != nil, gate.allows(kind == .periodic ? "progress write" : "progress flush") else { return }
+        backend.writeProgress(context: context, snapshot: snapshot, kind: kind)
     }
 
     /// Pure form of `record`'s gate and snapshot: nil when nothing may be written

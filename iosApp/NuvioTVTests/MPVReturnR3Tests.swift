@@ -71,7 +71,7 @@ final class TrackerReturnChainTests: XCTestCase {
         var shared: ((String) -> Void)?
 
         func noteSessionProgress(profileId: Int32, item: TraktItemBox, percent: Float) {}
-        func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, flush: Bool) {}
+        func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, kind: PlaybackSaveKind) {}
         func buildTraktItem(context: PlaybackContext, completion: @escaping @MainActor (TraktItemBox?) -> Void) {}
         func scrobbleStart(profileId: Int32, item: TraktItemBox, percent: Float) {}
         func scrobbleStop(profileId: Int32, item: TraktItemBox, percent: Float) {}
@@ -87,7 +87,7 @@ final class TrackerReturnChainTests: XCTestCase {
     private func context() -> PlaybackContext {
         PlaybackContext(url: URL(string: "https://example.invalid/a.mkv")!, title: "T", contentType: "movie",
                         parentMetaId: "tt1", videoId: "tt1", season: nil, episode: nil, poster: nil, background: nil,
-                        providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [])
+                        providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: nil)
     }
 
     /// The old session's start is still in flight when the replacement happens: its stop is deferred
@@ -273,7 +273,7 @@ final class TrackerOwnerGateTests: XCTestCase {
     private func context() -> PlaybackContext {
         PlaybackContext(url: URL(string: "https://example.invalid/a.mkv")!, title: "T", contentType: "movie",
                         parentMetaId: "tt1", videoId: "tt1", season: nil, episode: nil, poster: nil, background: nil,
-                        providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [])
+                        providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: nil)
     }
 
     /// r4-2: the identity changes while the old start is in flight: the deferred stop is dropped, and
@@ -397,7 +397,7 @@ final class PlayerReturnRecoveryStartTests: XCTestCase {
     private func context() -> PlaybackContext {
         var c = PlaybackContext(url: URL(string: "https://example.invalid/a.mkv")!, title: "T", contentType: "movie",
                                 parentMetaId: "tt1", videoId: "tt1", season: nil, episode: nil, poster: nil, background: nil,
-                                providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [])
+                                providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: nil)
         c.launchSource = .autoPlay
         return c
     }
@@ -496,7 +496,7 @@ final class TrackerChainAbandonTests: XCTestCase {
     private func context() -> PlaybackContext {
         PlaybackContext(url: URL(string: "https://example.invalid/a.mkv")!, title: "T", contentType: "movie",
                         parentMetaId: "tt1", videoId: "tt1", season: nil, episode: nil, poster: nil, background: nil,
-                        providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [])
+                        providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: nil)
     }
 
     func testATimedOutHoldDropsTheTrackerSessionsDeferredStop() {

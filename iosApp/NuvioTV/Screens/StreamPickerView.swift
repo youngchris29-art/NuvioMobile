@@ -399,6 +399,7 @@ struct StreamPickerView: View {
             externalSubtitles: (stream?.externalSubtitles ?? []).map { sub in
                 SubtitleFile(url: sub.url, language: sub.language, name: { let n: String? = sub.name; return n }())
             },
+            owner: PlaybackOwner.capture(),   // O2 A1: a fresh pick captures the viewing's owner
             bingeGroup: { let bg: String? = stream?.behaviorHints.bingeGroup; return bg }(),
             episodes: episodes.isEmpty ? fetchedEpisodes : episodes,
             synopsis: synopsis,
@@ -1783,7 +1784,8 @@ struct StreamPickerView: View {
                 sourceUrl: urlString,
                 // `listedStream: listed` so a ytId-only stream's session stores no expiring link.
                 playbackSession: PlaybackProgressRecorder.playbackSession(
-                    for: context(url: sourceURL, stream: stream, listedStream: listed)),
+                    for: context(url: sourceURL, stream: stream, listedStream: listed),
+                    profileId: ActiveProfileProvider.shared.activeProfileId),
                 durationMs: externalDurationMs(progress: progress).map { KotlinLong(value: $0) }
             )
             let callbacks = ExternalPlaybackCallbacks.shared.build(

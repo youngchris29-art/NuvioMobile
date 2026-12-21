@@ -63,7 +63,8 @@ nonisolated enum RemuxSmokeTest {
                 parentMetaId: "smoke", videoId: smokeVideoId,
                 season: nil, episode: nil, poster: nil, background: nil,
                 providerName: nil, providerAddonId: nil,
-                streamTitle: nil, streamSubtitle: nil, externalSubtitles: smokeSubs
+                streamTitle: nil, streamSubtitle: nil, externalSubtitles: smokeSubs,
+                owner: PlaybackOwner.capture()
             )
             let coordinator = NativePlaybackCoordinator(context: context)
             self.coordinator = coordinator

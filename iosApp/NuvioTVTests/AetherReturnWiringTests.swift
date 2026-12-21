@@ -48,7 +48,7 @@ final class AetherReturnWiringTests: XCTestCase {
         var records = 0, traktStarts = 0, traktStops = 0, trackerStarts = 0, trackerStops = 0
         func pendingResumePercent() -> Double? { nil }
         func resumePositionSec(actualDurationSec: Double) -> Double? { nil }
-        func record(positionSec: Double, durationSec: Double, isPaused: Bool, speed: Double, flush: Bool, isLive: Bool) { records += 1 }
+        func record(positionSec: Double, durationSec: Double, isPaused: Bool, speed: Double, kind: PlaybackSaveKind, isLive: Bool) { records += 1 }
         func startTrakt(positionSec: Double, durationSec: Double) { traktStarts += 1 }
         func stopTrakt(positionSec: Double, durationSec: Double, isLive: Bool) { traktStops += 1 }
         func startTrackers(positionSec: Double, durationSec: Double) { trackerStarts += 1 }

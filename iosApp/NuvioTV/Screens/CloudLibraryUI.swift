@@ -164,7 +164,8 @@ final class CloudLibraryViewModel: ObservableObject {
             providerAddonId: "cloud:\(item.providerId)",
             streamTitle: title,
             streamSubtitle: item.name == title ? nil : item.name,
-            externalSubtitles: []
+            externalSubtitles: [],
+            owner: PlaybackOwner.capture()   // O2 A1: a fresh open captures the viewing's owner
         )
         context.pressToken = pressToken
         // Scope identity W5 (CK (a)): a `Start` check on the press token, immediately before the

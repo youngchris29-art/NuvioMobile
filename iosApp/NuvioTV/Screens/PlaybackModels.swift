@@ -117,6 +117,10 @@ struct PlaybackContext: Identifiable {
     let streamTitle: String?
     let streamSubtitle: String?
     let externalSubtitles: [SubtitleFile]
+    /// O2 A1: whose viewing this is, captured once at a fresh pick or open (`PlaybackOwner.capture`), copied by
+    /// every continuation (an engine fallback, a source fallback, Up Next). nil = unowned: no save. No default,
+    /// so every construction decides.
+    let owner: PlaybackOwner?
     /// Binge group of the playing stream (steers next-episode auto-select toward the same release).
     var bingeGroup: String? = nil
     /// All episodes of the parent series (empty for movies) — enables next-episode autoplay.
@@ -274,6 +278,7 @@ extension PlaybackContext {
             externalSubtitles: stream.externalSubtitles.map { sub in
                 SubtitleFile(url: sub.url, language: sub.language, name: { let n: String? = sub.name; return n }())
             },
+            owner: owner,
             bingeGroup: { let bg: String? = stream.behaviorHints.bingeGroup; return bg }(),
             episodes: episodes,
             synopsis: synopsis,

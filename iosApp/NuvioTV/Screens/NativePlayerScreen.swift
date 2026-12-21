@@ -172,6 +172,8 @@ struct NativePlayerScreen: View {
                         // Review r2 #1: "started" comes from readiness, not from the play clock —
                         // a mid-play fallback inside the first tick, or while paused/buffering,
                         // reads 0 played seconds yet the link demonstrably worked.
+                        // O2 A2: the stop at this screen's disappearance saves a `handoff`; mpv's exit is the `final`.
+                        coordinator.markHandedOff()
                         onFallback(coordinator.lastPositionSec, coordinator.secondsPlayed, coordinator.readyUptime != nil)
                     } else {
                         if let onPlaybackFailed {
