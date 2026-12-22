@@ -15,6 +15,9 @@ import SwiftUI
     @Published var pos: Double = 0
     /// Swipe scrubs that ended in a commit (each also bumps `commits` through `issueCommit`).
     @Published var scrubs = 0
+    /// Exact stages a newer press cancelled while they were still pending (S6 review r2): a keyframes
+    /// rejection or the stage running clears the pending stage without counting.
+    @Published var exactCancels = 0
     /// Aether only: the engine's session-cache ledger and the resident span (`AetherCacheProbe.text`);
     /// empty on mpv.
     @Published var cache = ""
@@ -33,7 +36,7 @@ struct SeekProbeLabel: View {
     @ObservedObject var probe: SeekProbe
 
     var body: some View {
-        Text(verbatim: "commits=\(probe.commits) lastTarget=\(String(format: "%.0f", probe.lastTarget)) stages=\(probe.stages) speed=\(String(format: "%.1f", probe.speed)) mode=\(probe.modeName) chip=\(probe.chip ? 1 : 0) paused=\(probe.paused ? 1 : 0) pos=\(String(format: "%.1f", probe.pos)) scrubs=\(probe.scrubs)\(probe.cache.isEmpty ? "" : " " + probe.cache)\(probe.ret.isEmpty ? "" : " " + probe.ret)")
+        Text(verbatim: "commits=\(probe.commits) lastTarget=\(String(format: "%.0f", probe.lastTarget)) stages=\(probe.stages) speed=\(String(format: "%.1f", probe.speed)) mode=\(probe.modeName) chip=\(probe.chip ? 1 : 0) paused=\(probe.paused ? 1 : 0) pos=\(String(format: "%.1f", probe.pos)) scrubs=\(probe.scrubs) xcancel=\(probe.exactCancels)\(probe.cache.isEmpty ? "" : " " + probe.cache)\(probe.ret.isEmpty ? "" : " " + probe.ret)")
             .font(.system(size: 8))
             .opacity(0.011)
             .accessibilityIdentifier("debug_seekProbe")

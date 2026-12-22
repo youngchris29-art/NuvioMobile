@@ -1235,6 +1235,9 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
     }
 
     func cancelExactStage() {
+        #if DEBUG
+        if pendingExact != nil { state.seekProbe.exactCancels += 1 }
+        #endif
         exactWork?.cancel()
         exactWork = nil
         pendingExact?.deadline.cancel()

@@ -110,6 +110,9 @@ final class PlayerTransportUITests: XCTestCase {
         // (S6 review r1).
         Thread.sleep(forTimeInterval: 5.0)
         var p = probe(app)
+        // `xcancel` (DEBUG) counts a press that cancelled a still-pending exact stage; a keyframes
+        // rejection clears the stage without counting, so "k" alone cannot tell the two apart (S6 review r2).
+        XCTAssertEqual(p["xcancel"], "1", "the second press must cancel a pending exact stage: \(probeText(app))")
         XCTAssertEqual(p["stages"], "k", "exact stage should have been cancelled: \(probeText(app))")
         XCTAssertEqual(p["commits"], "1", probeText(app))
         remote.press(.right, forDuration: 1.5)

@@ -507,6 +507,8 @@ final class InlineTrailerCardModel: ObservableObject {
     private(set) var gateStartAt: TimeInterval?
     private(set) var gateVia: String?
     private(set) var gateDelay: TrailerStartDelay?
+    /// The `InlineTrailerDebugLog` card-dwell number of this model's latest dwell (0 on a hero host).
+    private var gateDwellNo = 0
     #endif
 
     /// Probe spelling of this model's host.
@@ -623,6 +625,9 @@ final class InlineTrailerCardModel: ObservableObject {
         // focus loss.
         collapseStage(trigger: "redwell")
         setPhase(.dwelling)
+        #if DEBUG
+        gateDwellNo = hostsTile ? InlineTrailerDebugLog.shared.noteCardDwell() : 0
+        #endif
         let key = TrailerResolutionCache.key(type: item.type, id: item.id)
         // O1s M1 (Codex r1): the cache epoch is taken when the chain is armed, not when a queued step
         // runs, and handed to every step after it, so a step that starts after the session ended stores nothing.
@@ -682,7 +687,7 @@ final class InlineTrailerCardModel: ObservableObject {
         gateDelay = delay
         let rest = restAt.map { String(format: "%.2f", $0) } ?? "-"
         InlineTrailerDebugLog.shared.note(
-            "event=gate host=\(hostTag) key=\(key) delay=\(delay.rawValue) rest=\(rest) start=\(String(format: "%.2f", startAt)) via=\(via)"
+            "event=gate host=\(hostTag) key=\(key) delay=\(delay.rawValue) rest=\(rest) start=\(String(format: "%.2f", startAt)) via=\(via) dwell=\(gateDwellNo)"
         )
         #endif
     }

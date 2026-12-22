@@ -7258,7 +7258,7 @@ struct TrailerCardGateDebugLabel: View {
     @ObservedObject private var log = InlineTrailerDebugLog.shared
 
     var body: some View {
-        Text(verbatim: "debug_trailerCardGate n=\(log.cardGateCount) \(log.lastCardGate)")
+        Text(verbatim: "debug_trailerCardGate n=\(log.cardGateCount) dwells=\(log.cardDwellCount) \(log.lastCardGate)")
             .font(.system(size: 8))
             .opacity(0.011)
             .accessibilityIdentifier("debug_trailerCardGate")

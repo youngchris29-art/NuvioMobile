@@ -437,6 +437,14 @@ final class InlineTrailerDebugLog: ObservableObject {
     private(set) var abortCount = 0
     @Published private(set) var lastCardGate = "-"
     private(set) var cardGateCount = 0
+    /// Card dwells started so far; each card gate line carries the number of its own dwell (`dwell=`),
+    /// so a reader can tell the latest dwell's gate from an earlier card's (S6 review r2).
+    @Published private(set) var cardDwellCount = 0
+
+    func noteCardDwell() -> Int {
+        cardDwellCount += 1
+        return cardDwellCount
+    }
 
     private init() {}
 

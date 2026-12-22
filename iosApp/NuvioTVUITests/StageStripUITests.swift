@@ -783,26 +783,29 @@ final class StageStripUITests: XCTestCase {
         try requireStrip(app, geo)
         pause(3.0)
         var gateLine: String?
-        // One snapshot gives the count and the line together, so a later gate cannot swap the line
-        // between the two reads (S6 review r1).
-        func cardGate() -> (n: Int, line: String) {
+        // One snapshot gives the gate count, the card-dwell count and the last gate line together
+        // (S6 review r1).
+        func cardGate() -> (n: Int, dwells: Int, line: String) {
             let text = label(app, "debug_trailerCardGate")
             let line = text.range(of: "event=gate").map { String(text[$0.lowerBound...]) } ?? ""
-            return (Self.int(text, "n") ?? 0, line)
+            return (Self.int(text, "n") ?? 0, Self.int(text, "dwells") ?? 0, line)
         }
         for attempt in 0..<3 where gateLine == nil {
-            let before = cardGate().n
             let focusBefore = stripFocus(app)
+            let dwellsBefore = cardGate().dwells
             remote.press(attempt == 1 ? .up : .down)
-            // The gate must be the paged-to card's: a newer gate whose key (`<type>:<id>`) ends in the
-            // item id of the strip's new focus (`<rowKey>/<itemId>`). The previous card's dwell can
-            // still fire after `before` was read; its key names the old card (S6 review r1).
+            // The gate must be the paged-to card's own (S6 review r1, r2): stamped (`dwell=`) with a dwell
+            // that started after this press and is still the newest one, on the card the strip now
+            // focuses (gate key `<type>:<id>` ends in the item id of `foc=<rowKey>/<itemId>`). A late
+            // gate from the card just left carries a dwell number from before the press, even when
+            // the next row shows the same title.
             _ = poll(4.0, step: 0.25) {
                 let foc = stripFocus(app)
                 guard foc != focusBefore, let slash = foc.lastIndex(of: "/") else { return false }
                 let itemId = String(foc[foc.index(after: slash)...])
                 let gate = cardGate()
-                guard !itemId.isEmpty, gate.n > before,
+                guard !itemId.isEmpty, let stamp = Self.int(gate.line, "dwell"),
+                      stamp > dwellsBefore, stamp == gate.dwells,
                       let key = Self.token(gate.line, "key"), key.hasSuffix(":" + itemId) else { return false }
                 gateLine = gate.line
                 return true
