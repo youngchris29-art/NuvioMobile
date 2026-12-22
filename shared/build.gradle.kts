@@ -464,8 +464,11 @@ val trackerEdgeTestClasses = listOf(
 val jvmTestTrackerEdgeIsolated = tasks.register<Test>("jvmTestTrackerEdgeIsolated") {
     description = "Runs the fake-tracker-edge classes, each in its own JVM (O2 B1b test isolation)."
     group = "verification"
-    testClassesDirs = files(jvmTestTask.map { it.testClassesDirs })
-    classpath = files(jvmTestTask.map { it.classpath })
+    // The task's own file collections (built by the test compile), not `files(jvmTestTask.map { … })`:
+    // a provider mapped from the task carries a dependency on jvmTest itself, so a single-class run
+    // here would run the whole jvmTest suite first.
+    testClassesDirs = jvmTestTask.get().testClassesDirs
+    classpath = jvmTestTask.get().classpath
     trackerEdgeTestClasses.forEach { filter.includeTestsMatching(it) }
     forkEvery = 1
     reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/jvmTest/isolated-tracker-edge"))
