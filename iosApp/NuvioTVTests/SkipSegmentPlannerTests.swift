@@ -10,6 +10,9 @@ import SharedCore
 /// (`now:` in seconds); the planner has none of its own.
 @MainActor
 final class SkipSegmentPlannerTests: XCTestCase {
+    /// The skip button's own intro key (R7), not the Settings toggle's "Skip Intro".
+    private static let introChipLabel = String(localized: "player.chip.skipIntro", defaultValue: "Skip Intro")
+
 
     private func interval(_ start: Double, _ end: Double, _ type: String) -> SkipInterval {
         SkipInterval(startTime: start, endTime: end, type: type, provider: "test")
@@ -37,7 +40,7 @@ final class SkipSegmentPlannerTests: XCTestCase {
     func testChipOffersIntroSkipToIntervalEnd() {
         var p = planner([interval(0, 90, "op")])
         let d = tick(&p, 10, at: 0)
-        XCTAssertEqual(d.prompt, SkipPrompt(label: String(localized: "Skip Intro"), targetSec: 90))
+        XCTAssertEqual(d.prompt, SkipPrompt(label: Self.introChipLabel, targetSec: 90))
         XCTAssertNil(d.autoSkipTargetSec)
     }
 
@@ -90,7 +93,7 @@ final class SkipSegmentPlannerTests: XCTestCase {
         XCTAssertEqual(SkipSegmentPlanner.label(for: "mixed-ed", skipsToPostCredits: false), String(localized: "Skip Outro"))
         XCTAssertEqual(SkipSegmentPlanner.label(for: "recap", skipsToPostCredits: false), String(localized: "Skip Recap"))
         XCTAssertEqual(SkipSegmentPlanner.label(for: "ed", skipsToPostCredits: true), String(localized: "Skip to Post-Credits"))
-        XCTAssertEqual(SkipSegmentPlanner.label(for: "unknown", skipsToPostCredits: false), String(localized: "Skip Intro"))
+        XCTAssertEqual(SkipSegmentPlanner.label(for: "unknown", skipsToPostCredits: false), Self.introChipLabel)
     }
 
     // MARK: - Auto-skip
@@ -237,7 +240,7 @@ final class SkipSegmentPlannerTests: XCTestCase {
             let now = Double(k) * 0.5
             lastPrompt = tick(&chip, now, at: now).prompt
         }
-        XCTAssertEqual(lastPrompt?.label, String(localized: "Skip Intro"))
+        XCTAssertEqual(lastPrompt?.label, Self.introChipLabel)
     }
 
     /// 4
@@ -586,7 +589,7 @@ final class SkipSegmentPlannerTests: XCTestCase {
         p.autoHidesChip = true
         XCTAssertEqual(tick(&p, 88.5, at: 0).prompt?.targetSec, 175)
         p.setIntervals([chapterInterval(90, 180, "intro")])
-        XCTAssertEqual(tick(&p, 88.5, at: 0.5).prompt, SkipPrompt(label: String(localized: "Skip Intro"), targetSec: 180))
+        XCTAssertEqual(tick(&p, 88.5, at: 0.5).prompt, SkipPrompt(label: Self.introChipLabel, targetSec: 180))
         XCTAssertNotNil(tick(&p, 90.5, at: 2.5).prompt)
         XCTAssertNotNil(tick(&p, 99, at: 9.9).prompt)
         XCTAssertNil(tick(&p, 99.1, at: 10).prompt)
