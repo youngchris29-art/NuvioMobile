@@ -440,6 +440,44 @@ jvmTestTask.configure {
     finalizedBy(jvmTestComposeIsolated)
 }
 
+// O2 B1b (test-only): the classes that sign trackers in against a fake tracker edge (FakeTraktHttps or
+// B1bTrackerRig) and then assert on that edge's requests or a tracker store's slot. LibraryRepository's
+// process-wide observers, once any earlier class starts them, rerun on every later sign-in change: a
+// Trakt library refresh sends GET /users/me/lists to the next class's fake, and a connected-provider
+// read moves MDBList's store back to the active slot under a test that set it apart (the A8C5 gate,
+// 12-22). Each of these classes runs in a fresh JVM (forkEvery = 1), so none inherits another class's
+// observers. `jvmTest` is finalized by it, as with jvmTestComposeIsolated; XML under jvmTest's results
+// folder (subfolder `isolated-tracker-edge`). Single classes: `:shared:jvmTestTrackerEdgeIsolated --tests …`.
+val trackerEdgeTestClasses = listOf(
+    "ExternalReturnOwnerTest",
+    "TrackerBoundReadTest",
+    "TrackerSendWindowTest",
+    "TrackingScrobbleCoordinatorOwnerTest",
+    "TraktActionGuardTest",
+    "TraktFlowOwnerRound6Test",
+    "TraktFlowOwnerTest",
+    "TraktOwnerCredentialTest",
+    "TraktRefusedHeadersProgressTest",
+    "TraktWatchedUnavailableTest",
+    "WatchedRefusedHeadersTest",
+).map { "com.nuvio.app.features.watchstate.$it" }
+val jvmTestTrackerEdgeIsolated = tasks.register<Test>("jvmTestTrackerEdgeIsolated") {
+    description = "Runs the fake-tracker-edge classes, each in its own JVM (O2 B1b test isolation)."
+    group = "verification"
+    testClassesDirs = files(jvmTestTask.map { it.testClassesDirs })
+    classpath = files(jvmTestTask.map { it.classpath })
+    trackerEdgeTestClasses.forEach { filter.includeTestsMatching(it) }
+    forkEvery = 1
+    reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/jvmTest/isolated-tracker-edge"))
+    reports.html.required.set(false)
+    outputs.upToDateWhen { false }
+    mustRunAfter(jvmTestTask, jvmTestComposeIsolated)
+}
+jvmTestTask.configure {
+    trackerEdgeTestClasses.forEach { filter.excludeTestsMatching(it) }
+    finalizedBy(jvmTestTrackerEdgeIsolated)
+}
+
 // O2 B1a (docs/batch-open-reports-spec-o2.md 2.6.2, I9; fork-only): the compile-fail harness. Each
 // sample in compile-fail/trakt is one direct form of a current-profile Trakt read; compiled against
 // the jvm main classes (as a friend, so `internal` is visible and only the guard can refuse it), each
