@@ -1,4 +1,8 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.features.watchstate
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.identity.CredentialContext
@@ -43,7 +47,7 @@ class WatchedRefreshCredentialGuardTest {
         // Loaded as the fan-out's own step, which always re-reads storage: a job still running from an
         // earlier test may have loaded slot 1 before the seed, and a plain ensureLoaded would keep that.
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
-        assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-1", TraktAuthRepository.currentAccountSlug())
     }
 
     @AfterTest
@@ -68,6 +72,6 @@ class WatchedRefreshCredentialGuardTest {
         watcher.cancel()
         assertFalse(ran)
         assertEquals(listOf<String?>("user-1"), seen.distinct(), "published usernames: $seen")
-        assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-1", TraktAuthRepository.currentAccountSlug())
     }
 }

@@ -1,12 +1,20 @@
+@file:OptIn(TrackerCredentialIssuer::class, ExperimentalObjCRefinement::class)
+
 package com.nuvio.app.features.trakt
 
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.core.identity.CredentialContext
+import com.nuvio.app.core.identity.CurrentProfileCredentials
+import com.nuvio.app.core.identity.TrackerCredentialIssuer
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.features.watchstate.CredentialLoadGate
+import com.nuvio.app.features.watchstate.OwnerGate
+import com.nuvio.app.features.watchstate.PlaybackOwner
+import kotlin.experimental.ExperimentalObjCRefinement
+import kotlin.native.HiddenFromObjC
 import com.nuvio.app.features.watchstate.rules.FlowOwnerDecision
 import com.nuvio.app.features.watchstate.rules.FlowOwnerKey
 import com.nuvio.app.features.watchstate.rules.FlowOwnerVerdict
@@ -167,7 +175,12 @@ object TraktAuthRepository : TrackingAuthProvider {
      * a different account; a token invalidation followed by a reconnect to the same user still
      * replays.
      */
-    fun currentUserSlug(): String? = authState.userSlug?.takeIf(String::isNotBlank)
+    private fun currentUserSlug(): String? = authState.userSlug?.takeIf(String::isNotBlank)
+
+    /** "replay, B2" (B14): the loaded profile's slug for the replay's and the Slot path's entries, until B2. */
+    @CurrentProfileCredentials
+    @HiddenFromObjC
+    internal fun currentAccountSlug(): String? = currentUserSlug()
 
     fun snapshot(profileId: Int = ProfileRepository.activeProfileId): TraktAuthUiState {
         ensureLoaded(profileId)
@@ -405,19 +418,46 @@ object TraktAuthRepository : TrackingAuthProvider {
     private fun isTraktAuthCallback(url: String): Boolean =
         url == TraktConfig.REDIRECT_URI || url.startsWith("${TraktConfig.REDIRECT_URI}?")
 
-    suspend fun authorizedHeaders(profileId: Int = currentProfileId): Map<String, String>? =
-        try { authorizedHeadersChecked(profileId) } catch (_: TraktHeadersRefused) { null }
+    /**
+     * O2 B1a (spec 2.5.2, R9; 2.6.2, I9): the issuer of a viewing's Trakt credential. The token, the
+     * slug and the sign-in's generation are read in the commit section that admits [owner]'s slot and
+     * checks `OwnerGate.holds(owner)`; null when it does not hold, is signed out or has no token.
+     */
+    @HiddenFromObjC
+    suspend fun credentialFor(owner: PlaybackOwner): TraktCredential? = accessTokenFor(TokenAsk.Owned(owner)).credential
 
     /**
-     * Spec 2.6.2 (O1a r5): as [authorizedHeaders], but a lookup the gate refused throws
-     * [TraktHeadersRefused] instead of returning null, so a caller keeps what it has.
+     * O2 B1a (r9b): the current profile's credential, for the listed callers only (the opt-in), in the
+     * three shapes they had: null on a refusal, a throw ([TraktCurrentCredential.orThrow]), the class.
+     * Replaces the four current-profile accessors, which are gone (I9).
      */
-    internal suspend fun authorizedHeadersChecked(profileId: Int = currentProfileId): Map<String, String>? =
-        accessTokenFor(TokenAsk.Slot(profileId)).token?.let(::bearerHeaders)
+    @CurrentProfileCredentials
+    @HiddenFromObjC
+    suspend fun credentialForCurrent(): TraktCurrentCredential = credentialForSlot(currentProfileId)
 
-    /** O1b D7 (H18): as [authorizedHeadersChecked], with the lookup's class; headers only for `Token`. */
-    internal suspend fun classifiedHeaders(profileId: Int = currentProfileId): Pair<TraktTokenClass, Map<String, String>?> =
-        accessTokenFor(TokenAsk.Slot(profileId)).let { it.tokenClass to it.token?.let(::bearerHeaders) }
+    /** [credentialForCurrent] for a named slot (beta.30's `Slot` ask, the tests' slot reads). */
+    @CurrentProfileCredentials
+    @HiddenFromObjC
+    internal suspend fun credentialForSlot(profileId: Int): TraktCurrentCredential = try {
+        val found = accessTokenFor(TokenAsk.Slot(profileId))
+        TraktCurrentCredential(found.tokenClass, found.credential, refused = false)
+    } catch (_: TraktHeadersRefused) {
+        TraktCurrentCredential(TraktTokenClass.Unavailable(TraktTokenUnavailableCause.NotOwned), null, refused = true)
+    }
+
+    /**
+     * O2 B1a (2.4.4 item 6): [owner]'s Trakt connection, read in one commit section while it holds;
+     * null when it does not hold or no account is connected. The slug stamps a queued stop (R8).
+     */
+    @HiddenFromObjC
+    fun connectionFor(owner: PlaybackOwner): TraktOwnerConnection? = IdentityLocks.withCommit {
+        val connected = hasRequiredCredentials() && admit(owner.ref.slot) && OwnerGate.holds(owner) && authState.isAuthenticated
+        if (connected) TraktOwnerConnection(currentUserSlug()) else null
+    }
+
+    /** The credential of the token just read for [slot], in the section that read it. */
+    private fun credentialOf(slot: Int, token: String): TraktCredential =
+        TraktCredential(slot, profileGeneration, liveAccount(), bearerHeaders(token), currentUserSlug())
 
     /** O1a r6 (R8): a flow's own send: the token of the sign-in [owner] holds, or null. */
     private suspend fun authorizedHeadersFor(owner: FlowOwner): Map<String, String>? =
@@ -622,6 +662,9 @@ object TraktAuthRepository : TrackingAuthProvider {
     private sealed interface TokenAsk {
         data class Slot(val id: Int) : TokenAsk
         data class Owner(val owner: FlowOwner) : TokenAsk
+
+        /** O2 B1a: a viewing's owner, admitted only while `OwnerGate.holds(owner)` (refused, not thrown). */
+        data class Owned(val owner: PlaybackOwner) : TokenAsk
     }
 
     /**
@@ -635,27 +678,31 @@ object TraktAuthRepository : TrackingAuthProvider {
      */
     private suspend fun accessTokenFor(ask: TokenAsk): TokenFor = refreshMutex.withLock {
         if (!hasRequiredCredentials()) return@withLock TokenFor(TraktTokenClass.SignedOut)
-        val profileId = when (ask) { is TokenAsk.Slot -> ask.id; is TokenAsk.Owner -> ask.owner.slot }
+        val profileId = when (ask) { is TokenAsk.Slot -> ask.id; is TokenAsk.Owner -> ask.owner.slot; is TokenAsk.Owned -> ask.owner.ref.slot }
         var spender: FlowOwner? = null
+        var issued: TraktCredential? = null
         val (step, spend) = IdentityLocks.withCommit {
             val admitted = when (ask) {
                 is TokenAsk.Slot -> admit(profileId)
                 is TokenAsk.Owner -> holds(ask.owner, "tokenFor")
+                is TokenAsk.Owned -> admit(profileId) && OwnerGate.holds(ask.owner)
             }
             val fresh = currentProfileId == profileId && !isTokenExpiredOrExpiring(authState)
             if (!admitted && ask is TokenAsk.Slot && !fresh) throw TraktHeadersRefused()
             val step = TraktTokenClass.beforeRefresh(
                 clientCredentials = true,
-                ownerAskRefused = !admitted && ask is TokenAsk.Owner,
+                ownerAskRefused = !admitted && ask !is TokenAsk.Slot,
                 authenticated = authState.isAuthenticated,
                 fresh = fresh,
                 accessTokenBlank = authState.accessToken.isNullOrBlank(),
                 refreshTokenBlank = authState.refreshToken.isNullOrBlank(),
             )
             if (step == TraktTokenStep.Refresh) spender = FlowOwner(profileId, ANY_GENERATION, liveAccount())
-            step to if (fresh) authState.accessToken?.trim() else authState.refreshToken
+            val token = if (fresh) authState.accessToken?.trim() else authState.refreshToken
+            if (step == TraktTokenStep.Done(TraktTokenClass.Token) && token != null) issued = credentialOf(profileId, token)
+            step to token
         }
-        if (step is TraktTokenStep.Done) return@withLock TokenFor(step.tokenClass, spend?.takeIf { step.tokenClass == TraktTokenClass.Token })
+        if (step is TraktTokenStep.Done) return@withLock TokenFor(step.tokenClass, spend?.takeIf { step.tokenClass == TraktTokenClass.Token }, issued)
         val refreshToken = checkNotNull(spend)
         fun exit(exit: TraktRefreshExit, token: String? = null) = TokenFor(TraktTokenClass.afterRefresh(exit), token)
         val refreshOwner = spender ?: return@withLock exit(TraktRefreshExit.NoRefreshOwner)
@@ -707,6 +754,7 @@ object TraktAuthRepository : TrackingAuthProvider {
             json.decodeFromString<TraktTokenResponse>(response.body)
         }.getOrNull() ?: return@withLock exit(TraktRefreshExit.ParseFailure)
 
+        var refreshed: TraktCredential? = null
         if (!writeFor(refreshOwner, "tokenRefresh", refreshToken) {
         authState = authState.copy(
             accessToken = parsed.accessToken,
@@ -714,14 +762,19 @@ object TraktAuthRepository : TrackingAuthProvider {
             tokenType = parsed.tokenType,
             createdAt = parsed.createdAt,
             expiresIn = parsed.expiresIn,
-        ) }) return@withLock exit(TraktRefreshExit.WriteRefused)
+        )
+        // O2 B1a: the refreshed token's credential, read in the write's own section. An Owned ask is
+        // issued only if its owner still holds here; a refresh is otherwise kept for the next ask.
+        val token = parsed.accessToken.trim()
+        if (token.isNotBlank() && (ask !is TokenAsk.Owned || OwnerGate.holds(ask.owner))) refreshed = credentialOf(refreshOwner.slot, token)
+        }) return@withLock exit(TraktRefreshExit.WriteRefused)
         publish()
         parsed.accessToken.trim().takeIf { it.isNotBlank() }
-            ?.let { exit(TraktRefreshExit.Accepted, it) } ?: exit(TraktRefreshExit.AcceptedBlankToken)
+            ?.let { TokenFor(TraktTokenClass.afterRefresh(TraktRefreshExit.Accepted), it, refreshed) } ?: exit(TraktRefreshExit.AcceptedBlankToken)
     }
 
-    /** O1b D7: [accessTokenFor]'s class, with the token only for [TraktTokenClass.Token]. */
-    private class TokenFor(val tokenClass: TraktTokenClass, val token: String? = null)
+    /** O1b D7: [accessTokenFor]'s class, with the token (and, O2 B1a, its credential) only for [TraktTokenClass.Token]. */
+    private class TokenFor(val tokenClass: TraktTokenClass, val token: String? = null, val credential: TraktCredential? = null)
 
     /** D7: true only when `establish` admitted the clear of [refreshToken]'s sign-in. */
     private suspend fun invalidateCredentials(refreshOwner: FlowOwner, refreshToken: String): Boolean {

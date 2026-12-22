@@ -1,4 +1,8 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.core.identity
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import com.nuvio.app.core.account.AccountDataCleaner
 import com.nuvio.app.core.account.AccountDataCleanerProvider
@@ -141,7 +145,7 @@ class PublishHookCredentialContextTest {
                 CredentialLoadGate.load("trakt", s, null, loaded = { false }) { run.contextlessGateLoaderRan = true }
             TraktAuthRepository.ensureLoaded(s)
             MdbListTracker.ensureLoaded(s)
-            run.traktUserAfterContextless = TraktAuthRepository.currentUserSlug()
+            run.traktUserAfterContextless = TraktAuthRepository.currentAccountSlug()
             run.mdbSlotAfterContextless = MdbListTracker.store.scope().profileId
             run.mdbTokenAfterContextless = MdbListTracker.store.authorization()?.tokens?.accessToken
             // T65 (a), (c): the fan-out's `traktAuth` and `mdbListAccount` steps.
@@ -150,7 +154,7 @@ class PublishHookCredentialContextTest {
                 TraktAuthRepository.onProfileChanged(s, ctx)
                 MdbListTracker.onProfileChanged(s, ctx)
             }
-            run.traktUserAfterContext = TraktAuthRepository.currentUserSlug()
+            run.traktUserAfterContext = TraktAuthRepository.currentAccountSlug()
             run.mdbSlotAfterContext = MdbListTracker.store.scope().profileId
             run.mdbTokenAfterContext = MdbListTracker.store.authorization()?.tokens?.accessToken
             seen += run
@@ -237,7 +241,7 @@ class PublishHookCredentialContextTest {
             MdbListTracker.store.selectProfile(1)
         }
         IdentityImmediate.accountWipe { AccountDataCleanerProvider.cleaner.wipe() }
-        assertNull(TraktAuthRepository.currentUserSlug(), "T65 A then B: the wipe left A's Trakt sign-in in memory")
+        assertNull(TraktAuthRepository.currentAccountSlug(), "T65 A then B: the wipe left A's Trakt sign-in in memory")
         assertTrue(MdbListTracker.store.authorization() == null, "T65 A then B: the wipe left A's MDBList token in memory")
 
         // B's own data, then B's accept publishes B (the serial changed with the new session).

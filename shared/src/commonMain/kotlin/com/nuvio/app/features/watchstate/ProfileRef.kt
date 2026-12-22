@@ -37,6 +37,18 @@ sealed interface Incarnation {
 data class ProfileRef(val account: AccountKey, val slot: Int, val incarnation: Incarnation) {
     override fun toString(): String = "ProfileRef($account, slot=$slot, $incarnation)"
 
+    /**
+     * O2 B1a (2.2 B3): the Trakt queue's owner stamp: the account's storage key, the slot, and the
+     * server id or `guest`. Written only to this TV's queue file; never logged.
+     */
+    fun queueStamp(): String {
+        val server = when (incarnation) {
+            is Incarnation.Server -> incarnation.id
+            Incarnation.Guest -> "guest"
+        }
+        return "${account.storageKey() ?: "none"}|$slot|$server"
+    }
+
     companion object {
         /** The ref of [row] under [account], or null when the row has no incarnation (2.10, Held). */
         fun of(account: AccountKey, row: NuvioProfile): ProfileRef? =

@@ -1,4 +1,8 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.features.watchstate
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.identity.CredentialContext
@@ -58,7 +62,7 @@ class TraktCredentialGuardTest {
         // Loaded as the fan-out's own step, which always re-reads storage: a job still running from an
         // earlier test may have loaded slot 1 before the seed, and a plain ensureLoaded would keep that.
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
-        assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-1", TraktAuthRepository.currentAccountSlug())
     }
 
     @AfterTest
@@ -91,10 +95,10 @@ class TraktCredentialGuardTest {
 
     /** What the next send carries: the credential the store holds right now. */
     private suspend fun assertStillSlotOne() {
-        assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-1", TraktAuthRepository.currentAccountSlug())
         assertEquals("user-1", TraktAuthRepository.uiState.value.username)
         if (TraktAuthRepository.hasRequiredCredentials()) {
-            val headers = TraktAuthRepository.authorizedHeaders()
+            val headers = TraktAuthRepository.credentialForCurrent().credential?.headers
             assertEquals("Bearer access-1", headers?.get("Authorization"))
         }
     }
@@ -137,10 +141,10 @@ class TraktCredentialGuardTest {
     fun controlTheFanOutsOwnContextLoadsItsSlotWhileApplying() = runTest {
         applying()
         CredentialContext.during(2) { TraktAuthRepository.onProfileChanged(2, it) }
-        assertEquals("slug-2", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-2", TraktAuthRepository.currentAccountSlug())
         assertEquals("user-2", TraktAuthRepository.uiState.value.username)
         if (TraktAuthRepository.hasRequiredCredentials()) {
-            assertEquals("Bearer access-2", TraktAuthRepository.authorizedHeaders(2)?.get("Authorization"))
+            assertEquals("Bearer access-2", TraktAuthRepository.credentialForSlot(2).credential?.headers?.get("Authorization"))
         }
     }
 
@@ -152,7 +156,7 @@ class TraktCredentialGuardTest {
         TraktAuthRepository.clearLocalState()
         TraktAuthRepository.onProfileChanged(1)
         TraktAuthRepository.ensureLoaded(1)
-        assertNull(TraktAuthRepository.currentUserSlug())
+        assertNull(TraktAuthRepository.currentAccountSlug())
         assertFalse(TraktAuthRepository.isAuthenticated.value)
     }
 
@@ -168,7 +172,7 @@ class TraktCredentialGuardTest {
         // The account-published fan-out's traktAuth step: its own context, the slot it is publishing.
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
         assertTrue(TraktAuthRepository.isAuthenticated.value)
-        assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-1", TraktAuthRepository.currentAccountSlug())
 
         // Right after the window the requested source resolves to Trakt, not NUVIO_SYNC.
         assertEquals(

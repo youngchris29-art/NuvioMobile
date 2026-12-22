@@ -55,7 +55,7 @@ final class O2RecordingBackend: PlaybackRecorderBackend {
 
     var kinds: [PlaybackSaveKind] { writes.map(\.kind) }
 
-    func noteSessionProgress(profileId: Int32, item: TraktItemBox, percent: Float) { trail.append(.note(percent: percent)) }
+    func noteSessionProgress(owner: PlaybackOwner, item: TraktItemBox, percent: Float) { trail.append(.note(percent: percent)) }
     func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, kind: PlaybackSaveKind) {
         writes.append(Write(positionMs: snapshot.positionMs, kind: kind))
         trail.append(.write(positionMs: snapshot.positionMs, kind: kind))
@@ -63,9 +63,9 @@ final class O2RecordingBackend: PlaybackRecorderBackend {
     func buildTraktItem(context: PlaybackContext, completion: @escaping @MainActor (TraktItemBox?) -> Void) {
         buildCompletion = completion
     }
-    func scrobbleStart(profileId: Int32, item: TraktItemBox, percent: Float) { startProfiles.append(profileId); trail.append(.traktStart) }
-    func scrobbleStop(profileId: Int32, item: TraktItemBox, percent: Float) {
-        stopProfiles.append(profileId)
+    func scrobbleStart(owner: PlaybackOwner, item: TraktItemBox, percent: Float) { startProfiles.append(owner.ref.slot); trail.append(.traktStart) }
+    func scrobbleStop(owner: PlaybackOwner, item: TraktItemBox, percent: Float) {
+        stopProfiles.append(owner.ref.slot)
         trail.append(.traktStop(percent: percent))
     }
     func openTrackerTargets(context: PlaybackContext) -> TrackerScrobbleTargets? { Targets() }

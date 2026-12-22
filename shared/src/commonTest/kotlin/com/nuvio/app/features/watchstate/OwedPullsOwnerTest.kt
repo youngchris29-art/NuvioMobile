@@ -1,4 +1,10 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.features.watchstate
+
+import com.nuvio.app.features.trakt.TraktCredentialFixture
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import com.nuvio.app.core.identity.BarrierEvent
 import com.nuvio.app.core.identity.BarrierState
@@ -136,7 +142,7 @@ class OwedPullsOwnerTest {
             throw AssertionError("OwedPullsOwnerTest: a Trakt request was attempted (/$path)")
         }
         PersistedSignInKeys.blank("OwedPullsOwnerTest")
-        TraktProgressRepository.headersProvider = { null }
+        TraktProgressRepository.headersProvider = { TraktCredentialFixture.answer(null) }
         TraktProgressRepository.getHook = { url, _ -> refused(url) }
         TraktProgressRepository.rawHook = { _, url, _, _ -> refused(url) }
     }

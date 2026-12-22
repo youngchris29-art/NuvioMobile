@@ -1,5 +1,6 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.RawHttpResponse
@@ -313,10 +314,11 @@ object TraktLibraryRepository {
 
     /**
      * Test seam: the active profile's Trakt request headers, null when signed out or the token
-     * could not be refreshed. Production always reads [TraktAuthRepository.authorizedHeaders].
+     * could not be refreshed. Production reads [TraktAuthRepository.credentialForCurrent].
      */
+    @OptIn(CurrentProfileCredentials::class)
     internal var authorizedHeadersSource: suspend () -> Map<String, String>? = {
-        TraktAuthRepository.authorizedHeaders()
+        TraktAuthRepository.credentialForCurrent().credential?.headers
     }
 
     /** Test seam: the list-tab loader [ensureListTabs] runs (production: [preloadListTabs]). */

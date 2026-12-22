@@ -1,4 +1,8 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.features.watchstate
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import co.touchlab.kermit.LogWriter
 import co.touchlab.kermit.Logger
@@ -124,7 +128,7 @@ class TraktFlowOwnerRound6Test {
     private fun signInThroughFanOut(slot: Int, state: TraktAuthState) {
         TraktAuthStorage.savePayload(slot, payload(state))
         CredentialContext.during(slot) { TraktAuthRepository.onProfileChanged(slot, it) }
-        assertEquals(state.userSlug, TraktAuthRepository.currentUserSlug())
+        assertEquals(state.userSlug, TraktAuthRepository.currentAccountSlug())
         drainTraktAuthLaunches()
         fake.requests.clear()
     }
@@ -145,7 +149,7 @@ class TraktFlowOwnerRound6Test {
         val y = payload(state("access-y", "refresh-y", "slug-y", expired = false))
         TraktAuthStorage.savePayload(1, y)
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
-        assertEquals("slug-y", TraktAuthRepository.currentUserSlug(), "Y was not loaded through the store")
+        assertEquals("slug-y", TraktAuthRepository.currentAccountSlug(), "Y was not loaded through the store")
         return y
     }
 
@@ -238,7 +242,7 @@ class TraktFlowOwnerRound6Test {
         assertEquals(emptyList(), paths(), "no revoke, no other request, for a superseded owner")
         assertEquals(y, TraktAuthStorage.loadPayload(1), "Y's stored payload moved")
         assertEquals(yStops, TraktPendingScrobbleStopStorage.load(1), "Y's pending stops were cleared")
-        assertEquals("slug-y", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-y", TraktAuthRepository.currentAccountSlug())
         assertTrue(TraktAuthRepository.isAuthenticated.value)
         assertTrue(logs.any { it.contains("site=disconnect") && it.contains("why=NewSignIn") }, "the drop was not logged with why=NewSignIn: ${logs.filter { it.contains("dropped") }}")
     }
@@ -312,15 +316,15 @@ class TraktFlowOwnerRound6Test {
         val refresh = fake.hold("/oauth/token", 500, "{}")
 
         val outcome: Result<Map<String, String>?> = runBlocking {
-            val a = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { TraktAuthRepository.authorizedHeaders(1) }
+            val a = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { TraktAuthRepository.credentialForSlot(1).credential?.headers }
             assertTrue(refresh.awaitArrived(), "A's refresh never reached the server")
             // B is parked on the refresh mutex that A's in-flight refresh holds: no timing involved.
             val b = async(start = CoroutineStart.UNDISPATCHED) {
-                runCatching { TraktAuthRepository.authorizedHeadersChecked(1) }
+                runCatching { TraktAuthRepository.credentialForSlot(1).orThrow()?.headers }
             }
             assertFalse(b.isCompleted, "the second lookup must be waiting on the mutex")
             switchTo(2, open)
-            assertEquals("slug-b", TraktAuthRepository.currentUserSlug(), "slot 2's fresh sign-in is held")
+            assertEquals("slug-b", TraktAuthRepository.currentAccountSlug(), "slot 2's fresh sign-in is held")
             refresh.release()
             withTimeout(30_000) { a.await() }
             withTimeout(30_000) { b.await() }
@@ -342,8 +346,8 @@ class TraktFlowOwnerRound6Test {
         signInThroughFanOut(1, state("access-x", "refresh-x", "slug-x", expired = false))
         closedByAuthWindow()
 
-        val headers = runBlocking { withTimeout(30_000) { TraktAuthRepository.authorizedHeadersChecked(1) } }
-        val refusedForOther = runBlocking { withTimeout(30_000) { runCatching { TraktAuthRepository.authorizedHeadersChecked(2) } } }
+        val headers = runBlocking { withTimeout(30_000) { TraktAuthRepository.credentialForSlot(1).orThrow()?.headers } }
+        val refusedForOther = runBlocking { withTimeout(30_000) { runCatching { TraktAuthRepository.credentialForSlot(2).orThrow()?.headers } } }
 
         assertTrue(headers?.get("Authorization") == "Bearer access-x", "the held slot's fresh token must still be served")
         assertTrue(refusedForOther.exceptionOrNull() is TraktHeadersRefused, "a slot that is not held is refused, not served from the held one")
@@ -370,7 +374,7 @@ class TraktFlowOwnerRound6Test {
         TraktAuthStorage.savePayload(1, y)
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
         assertTrue(generation() > generationBefore, "the reload must bump the generation")
-        assertEquals("slug-y", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-y", TraktAuthRepository.currentAccountSlug())
 
         val result = runBlocking { withTimeout(30_000) { callWithOwner("refreshUserSettings", ownerX) } }
         drainTraktAuthLaunches()
@@ -436,7 +440,7 @@ class TraktFlowOwnerRound6Test {
         val generationBefore = generation()
         fake.reply("/oauth/token", 400, "{}")
 
-        val headers = runBlocking { withTimeout(30_000) { TraktAuthRepository.authorizedHeaders(1) } }
+        val headers = runBlocking { withTimeout(30_000) { TraktAuthRepository.credentialForSlot(1).credential?.headers } }
         drainTraktAuthLaunches()
 
         assertNull(headers, "a rejected refresh answers no headers")
@@ -480,7 +484,7 @@ class TraktFlowOwnerRound6Test {
         assertTrue(generation() > generationBefore, "the deviceToken install bumps the generation")
         assertTrue(TraktAuthRepository.isAuthenticated.value)
         assertEquals("user-slug-x", TraktAuthRepository.uiState.value.username, "the flow's own username fetch must land")
-        assertEquals("slug-x", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-x", TraktAuthRepository.currentAccountSlug())
         val stored = TraktAuthStorage.loadPayload(1).orEmpty()
         assertTrue(stored.contains("user-slug-x"), "the username must reach storage")
 

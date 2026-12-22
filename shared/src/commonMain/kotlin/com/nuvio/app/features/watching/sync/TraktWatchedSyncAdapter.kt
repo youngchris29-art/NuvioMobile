@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watching.sync
 
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.addons.httpRequestRaw
@@ -8,6 +9,7 @@ import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingWatchedProvider
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.features.trakt.TraktAuthRepository
+import com.nuvio.app.features.trakt.TraktCredential
 import com.nuvio.app.features.trakt.TraktTokenClass
 import com.nuvio.app.features.trakt.TraktTokenUnavailableCause
 import com.nuvio.app.features.trakt.TraktEpisodeMappingService
@@ -64,7 +66,8 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
         pageSize: Int,
     ): List<WatchedItem> {
         // Spec 2.6.2 (O1a r5): a refusal throws to the caller's catch, keeping the stored items and keys.
-        val (tokenClass, found) = TraktAuthRepository.classifiedHeaders()
+        @OptIn(CurrentProfileCredentials::class)
+        val (tokenClass, found) = TraktAuthRepository.credentialForCurrent().let { answer -> answer.orThrow(); answer.tokenClass to answer.credential?.headers }
         // O1b D7 (H18): in barrier mode only a sign-out reads as an empty pull; Unavailable fails it.
         if (IdentityGate.barrierMode && tokenClass is TraktTokenClass.Unavailable) throw TraktPullUnavailable(tokenClass.cause)
         val headers = found ?: run {
@@ -170,7 +173,9 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
         items: Collection<WatchedItem>,
     ) {
         if (items.isEmpty()) return
-        val headers = TraktAuthRepository.authorizedHeaders() ?: return
+        @OptIn(CurrentProfileCredentials::class)
+        val credential = TraktAuthRepository.credentialForCurrent().credential ?: return
+        val headers = credential.headers
 
         val movies = mutableListOf<TraktHistoryMovieRequestDto>()
         val shows = mutableListOf<TraktHistoryShowRequestDto>()
@@ -271,7 +276,7 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
                     it.type.trim().lowercase() !in listOf("movie", "film")
             }
             if (episodeItems.isNotEmpty()) {
-                retryWithRemappedEpisodes(headers, episodeItems)
+                retryWithRemappedEpisodes(credential, episodeItems)
             }
         }
         if (shows.isNotEmpty()) {
@@ -280,9 +285,10 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
     }
 
     private suspend fun retryWithRemappedEpisodes(
-        headers: Map<String, String>,
+        credential: TraktCredential,
         items: Collection<WatchedItem>,
     ) {
+        val headers = credential.headers
         val remappedShows = mutableListOf<TraktHistoryShowRequestDto>()
 
         for (item in items) {
@@ -294,6 +300,7 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
                 videoId = null,
                 season = season,
                 episode = episode,
+                credential = credential,
             ) ?: continue
             if (mapped.season == season && mapped.episode == episode) continue
 
@@ -369,7 +376,9 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
         items: Collection<WatchedItem>,
     ) {
         if (items.isEmpty()) return
-        val headers = TraktAuthRepository.authorizedHeaders() ?: return
+        @OptIn(CurrentProfileCredentials::class)
+        val credential = TraktAuthRepository.credentialForCurrent().credential ?: return
+        val headers = credential.headers
 
         val movies = mutableListOf<TraktHistoryMovieRequestDto>()
         val shows = mutableListOf<TraktHistoryShowRequestDto>()
@@ -438,7 +447,7 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
                 (responseBody?.deleted?.episodes ?: 0) == 0
         )
         if (shouldRetryRemap) {
-            retryDeleteWithRemappedEpisodes(headers, episodeItems)
+            retryDeleteWithRemappedEpisodes(credential, episodeItems)
         }
         if (shows.isNotEmpty()) {
             TraktWatchedShowSnapshotRepository.clear()
@@ -446,9 +455,10 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
     }
 
     private suspend fun retryDeleteWithRemappedEpisodes(
-        headers: Map<String, String>,
+        credential: TraktCredential,
         items: Collection<WatchedItem>,
     ) {
+        val headers = credential.headers
         val remappedShowDtos = mutableListOf<TraktHistoryShowRequestDto>()
 
         for (item in items) {
@@ -460,6 +470,7 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
                 videoId = null,
                 season = season,
                 episode = episode,
+                credential = credential,
             ) ?: continue
             if (mapped.season == season && mapped.episode == episode) continue
 

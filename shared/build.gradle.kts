@@ -439,3 +439,60 @@ jvmTestTask.configure {
     filter.excludeTestsMatching(composeIsolatedTestClass)
     finalizedBy(jvmTestComposeIsolated)
 }
+
+// O2 B1a (docs/batch-open-reports-spec-o2.md 2.6.2, I9; fork-only): the compile-fail harness. Each
+// sample in compile-fail/trakt is one direct form of a current-profile Trakt read; compiled against
+// the jvm main classes (as a friend, so `internal` is visible and only the guard can refuse it), each
+// must fail with exactly one error naming its guard (the sample's `// expect:` line). The control
+// sample, the owner-bound form, must compile, so a broken classpath cannot pass the harness.
+// `jvmTest` is finalized by it, so the gate command is unchanged.
+val traktCompileFailCompiler: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = true
+}
+dependencies {
+    traktCompileFailCompiler("org.jetbrains.kotlin:kotlin-compiler-embeddable:${libs.versions.kotlin.get()}")
+}
+val traktCompileFail = tasks.register("traktCompileFail") {
+    description = "Checks that the four direct current-profile Trakt reads do not compile (O2 B1a, I9)."
+    group = "verification"
+    dependsOn("compileKotlinJvm")
+    val samplesDir = layout.projectDirectory.dir("compile-fail/trakt")
+    val mainClasses = layout.buildDirectory.dir("classes/kotlin/jvm/main")
+    val workDir = layout.buildDirectory.dir("compile-fail/trakt")
+    val compilerJars: FileCollection = traktCompileFailCompiler
+    val compileJars: FileCollection = configurations.getByName("jvmCompileClasspath")
+    val javaHome = System.getProperty("java.home")
+    inputs.dir(samplesDir)
+    inputs.files(mainClasses)
+    outputs.upToDateWhen { false }
+    doLast {
+        val classes = mainClasses.get().asFile
+        val classpath = (listOf(classes) + compileJars.files).joinToString(File.pathSeparator) { it.absolutePath }
+        val samples = samplesDir.asFile.listFiles { file -> file.extension == "kt" }.orEmpty().sortedBy { it.name }
+        check(samples.size == 5) { "traktCompileFail: expected four samples and the control, found ${samples.map { it.name }}" }
+        val failures = mutableListOf<String>()
+        for (sample in samples) {
+            val expect = sample.readLines().firstOrNull { it.startsWith("// expect:") }?.removePrefix("// expect:")?.trim()
+            val out = workDir.get().asFile.resolve(sample.nameWithoutExtension).apply { deleteRecursively(); mkdirs() }
+            val process = ProcessBuilder(
+                "$javaHome/bin/java", "-Xmx768m", "-cp", compilerJars.files.joinToString(File.pathSeparator) { it.absolutePath },
+                "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                "-no-stdlib", "-no-reflect", "-cp", classpath, "-Xfriend-paths=${classes.absolutePath}",
+                "-d", out.absolutePath, sample.absolutePath,
+            ).redirectErrorStream(true).start()
+            val text = process.inputStream.bufferedReader().readText()
+            val exit = process.waitFor()
+            val errors = text.lines().filter { "error:" in it }
+            when {
+                expect == null && exit != 0 -> failures += "${sample.name}: the control did not compile:\n$text"
+                expect != null && exit == 0 -> failures += "${sample.name}: compiled; expected an error naming '$expect'"
+                expect != null && (errors.size != 1 || !errors.single().contains(expect, ignoreCase = true)) ->
+                    failures += "${sample.name}: expected exactly one error naming '$expect', got:\n${errors.joinToString("\n")}"
+            }
+            logger.lifecycle("traktCompileFail ${sample.name}: ${if (expect == null) "control" else "refused"} (exit $exit)")
+        }
+        if (failures.isNotEmpty()) throw GradleException("traktCompileFail:\n" + failures.joinToString("\n\n"))
+    }
+}
+jvmTestTask.configure { finalizedBy(traktCompileFail) }

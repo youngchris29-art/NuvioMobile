@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 import com.nuvio.app.features.tmdb.TmdbService
 import com.nuvio.app.features.trakt.TraktScrobbleRepository
 import com.nuvio.app.features.watchprogress.WatchProgressClock
@@ -103,8 +104,9 @@ internal fun PlayerScreenRuntime.snapshotTraktScrobbleItemInputs() = TraktScrobb
     episodeTitle = activeEpisodeTitle,
 )
 
+@OptIn(CurrentProfileCredentials::class)
 private suspend fun TraktScrobbleItemInputs.buildItem() =
-    TraktScrobbleRepository.buildItem(
+    TraktScrobbleRepository.buildItemCurrent(
         contentType = contentType,
         parentMetaId = parentMetaId,
         videoId = videoId,
@@ -133,7 +135,8 @@ internal fun PlayerScreenRuntime.emitTraktScrobbleStart() {
             return@launch
         }
         currentTraktScrobbleItem = item
-        TraktScrobbleRepository.scrobbleStart(
+        @OptIn(CurrentProfileCredentials::class)
+        TraktScrobbleRepository.scrobbleStartCurrent(
             profileId = profileId,
             item = item,
             progressPercent = currentPlaybackProgressPercent(),
@@ -150,7 +153,8 @@ internal fun PlayerScreenRuntime.emitTraktScrobbleStop(progressPercent: Float? =
     val inputsSnapshot = snapshotTraktScrobbleItemInputs()
     scope.launch(NonCancellable) {
         val item = itemSnapshot ?: inputsSnapshot.buildItem() ?: return@launch
-        TraktScrobbleRepository.scrobbleStop(
+        @OptIn(CurrentProfileCredentials::class)
+        TraktScrobbleRepository.scrobbleStopCurrent(
             profileId = profileId,
             item = item,
             progressPercent = percent,

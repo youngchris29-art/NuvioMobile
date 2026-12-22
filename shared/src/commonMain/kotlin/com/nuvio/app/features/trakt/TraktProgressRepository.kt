@@ -1,5 +1,8 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.core.identity.CurrentProfileCredentials
+import com.nuvio.app.features.watchstate.OwnerGate
+import com.nuvio.app.features.watchstate.PlaybackOwner
 import com.nuvio.app.features.watchstate.rules.VersionedRows
 import com.nuvio.app.features.watchstate.rules.versionedRows
 import co.touchlab.kermit.Logger
@@ -135,14 +138,20 @@ object TraktProgressRepository {
         { url, headers -> httpGetTextWithHeaders(url = url, headers = headers) }
     internal var rawHook: suspend (String, String, Map<String, String>, String) -> RawHttpResponse =
         { method, url, headers, body -> httpRequestRaw(method = method, url = url, headers = headers, body = body) }
-    internal var headersProvider: suspend () -> Map<String, String>? = { TraktAuthRepository.authorizedHeadersChecked() }
+    /** O2 B1a (r9b): the current profile's answer, for the unbound refreshes only (B25). */
+    @OptIn(CurrentProfileCredentials::class)
+    internal var headersProvider: suspend () -> TraktCurrentCredential = { TraktAuthRepository.credentialForCurrent() }
     internal var authenticatedProvider: () -> Boolean = { TraktAuthRepository.isAuthenticated.value }
     internal var addonMetaFetcher: suspend (String, String) -> MetaDetails? =
         { type, id -> MetaDetailsRepository.fetch(type = type, id = id) }
 
-    /** Spec 2.6.2 (O1a r5): a refused lookup reads as no headers on the paths that only return. */
-    private suspend fun headersOrNull(): Map<String, String>? =
-        try { headersProvider() } catch (_: TraktHeadersRefused) { null }
+    /** Spec 2.6.2 (O1a r5): a refused lookup reads as no credential on the paths that only return. */
+    @OptIn(CurrentProfileCredentials::class)
+    private suspend fun currentCredentialOrNull(): TraktCredential? = headersProvider().credential
+
+    /** O1a r5: [currentCredentialOrNull], but a refused lookup throws [TraktHeadersRefused]. */
+    @OptIn(CurrentProfileCredentials::class)
+    private suspend fun currentCredentialOrThrow(): TraktCredential? = headersProvider().orThrow()
 
     private suspend fun transportGet(url: String, headers: Map<String, String>): String = getHook(url, headers)
 
@@ -153,11 +162,16 @@ object TraktProgressRepository {
         body: String,
     ): RawHttpResponse = rawHook(method, url, headers, body)
 
+    @OptIn(CurrentProfileCredentials::class)
+    private fun resetCurrentCredentialProvider() {
+        headersProvider = { TraktAuthRepository.credentialForCurrent() }
+    }
+
     /** Tests: puts the seams back to the real transport. */
     internal fun resetSeamsForTest() {
         getHook = { url, headers -> httpGetTextWithHeaders(url = url, headers = headers) }
         rawHook = { method, url, headers, body -> httpRequestRaw(method = method, url = url, headers = headers, body = body) }
-        headersProvider = { TraktAuthRepository.authorizedHeadersChecked() }
+        resetCurrentCredentialProvider()
         authenticatedProvider = { TraktAuthRepository.isAuthenticated.value }
         addonMetaFetcher = { type, id -> MetaDetailsRepository.fetch(type = type, id = id) }
     }
@@ -374,11 +388,16 @@ object TraktProgressRepository {
         }
     }
 
-    suspend fun refreshNow() {
+    suspend fun refreshNow() = refreshJoining { refreshCurrentInternal() }
+
+    /** O2 B1a (R3): a viewing owner's refresh, with [owner]'s credential; joins one already under way. */
+    suspend fun refreshNow(owner: PlaybackOwner) = refreshJoining { refreshOwnedInternal(owner) }
+
+    private suspend fun refreshJoining(body: suspend () -> Unit) {
         ensureLoaded()
         val refresh = refreshJobMutex.withLock {
             inFlightRefresh?.takeIf { it.isActive } ?: scope.async {
-                refreshNowInternal()
+                body()
             }.also { inFlightRefresh = it }
         }
 
@@ -409,6 +428,34 @@ object TraktProgressRepository {
         refreshNow()
     }
 
+    /**
+     * O2 B1a (R3, I13): a live stop's refresh for [owner]. The invalidation and the freshness clear
+     * change this repository only while [owner] holds, each in its own commit section; then the
+     * refresh reads [owner]'s credential. A switch first: nothing changes, nothing is requested.
+     */
+    suspend fun invalidateAndRefresh(owner: PlaybackOwner) {
+        ensureLoaded()
+        val invalidated = IdentityLocks.withCommit {
+            OwnerGate.holds(owner).also { holds ->
+                if (holds) synchronized(publishLock) { IdentityLocks.inCacheGuard { invalidateInFlightRefreshes(); resetActivitySnapshot() } }
+            }
+        }
+        if (!invalidated) {
+            log.i { "[WatchState] tracker skipped provider=trakt reason=owner site=progressRefresh slot=${owner.ref.slot}" }
+            return
+        }
+        episodeProgressMutex.withLock {
+            IdentityLocks.withCommit {
+                if (OwnerGate.holds(owner)) {
+                    episodeProgressFetchedAtMsByContentId.clear()
+                    episodeProgressLastAttemptAtMsByContentId.clear()
+                    inFlightEpisodeProgressContentIds.clear()
+                }
+            }
+        }
+        refreshNow(owner)
+    }
+
     suspend fun refreshEpisodeProgress(
         contentId: String,
         forceRefresh: Boolean = false,
@@ -417,7 +464,8 @@ object TraktProgressRepository {
         val normalizedContentId = contentId.trim()
         if (normalizedContentId.isBlank()) return
         val captured = admit("episodeProgress") ?: return
-        val headers = headersOrNull() ?: return
+        val credential = currentCredentialOrNull() ?: return
+        val headers = credential.headers
         val cacheKey = canonicalLookupKey(normalizedContentId)
         val now = TraktPlatformClock.nowEpochMs()
 
@@ -450,7 +498,7 @@ object TraktProgressRepository {
                     episodeProgressFetchedAtMsByContentId[cacheKey] = TraktPlatformClock.nowEpochMs()
                 }
                 if (entries.isNotEmpty()) {
-                    launchHydration(requestId = captured, entries = published)
+                    launchHydration(requestId = captured, entries = published, credential = credential)
                 }
             }
         } finally {
@@ -461,7 +509,7 @@ object TraktProgressRepository {
     }
 
     private suspend fun refreshIfActivityChanged(captured: Long) {
-        val headers = headersOrNull() ?: return
+        val headers = currentCredentialOrNull()?.headers ?: return
         if (hasActivityChanged(headers, captured) || !_uiState.value.hasLoadedRemoteProgress) {
             refreshNow()
         }
@@ -537,11 +585,28 @@ object TraktProgressRepository {
         inFlightEpisodeProgressContentIds.clear()
     }
 
-    private suspend fun refreshNowInternal() {
+    private suspend fun refreshCurrentInternal() {
         ensureLoaded()
         val requestId = admit("refresh", allocate = true) ?: return
         // Spec 2.6.2 (O1a r5): a refused lookup publishes nothing; a real failure still resets below.
-        val headers = try { headersProvider() } catch (_: TraktHeadersRefused) { return }
+        val credential = try { currentCredentialOrThrow() } catch (_: TraktHeadersRefused) { return }
+        refreshNowInternal(requestId, credential)
+    }
+
+    /** O2 B1a (R3): admitted first, then [owner]'s credential; none (a switch, or no token) publishes nothing. */
+    private suspend fun refreshOwnedInternal(owner: PlaybackOwner) {
+        ensureLoaded()
+        val requestId = admit("refresh", allocate = true) ?: return
+        val credential = TraktAuthRepository.credentialFor(owner) ?: run {
+            log.i { "[WatchState] tracker skipped provider=trakt reason=owner site=progressRequest slot=${owner.ref.slot}" }
+            return
+        }
+        refreshNowInternal(requestId, credential)
+    }
+
+    /** One refresh with the [credential] it was given (null: signed out, the snapshot resets). */
+    private suspend fun refreshNowInternal(requestId: Long, credential: TraktCredential?) {
+        val headers = credential?.headers
         if (headers == null) {
             publishIf(requestId, "refresh") {
                 remoteEntriesSnapshot = emptyList()
@@ -640,13 +705,14 @@ object TraktProgressRepository {
         } ?: return
 
         if (visibleEntries.isNotEmpty()) {
-            launchHydration(requestId = requestId, entries = visibleEntries)
+            launchHydration(requestId = requestId, entries = visibleEntries, credential = credential)
         }
     }
 
     private fun launchHydration(
         requestId: Long,
         entries: List<WatchProgressEntry>,
+        credential: TraktCredential?,
     ) {
         publishIf(requestId, "hydrationLaunch") {
             metadataHydrationJob?.cancel()
@@ -655,6 +721,7 @@ object TraktProgressRepository {
                     hydrateEntriesFromAddonMeta(
                         requestId = requestId,
                         entries = entries,
+                        credential = credential,
                     )
                 }.onFailure { error ->
                     if (error is CancellationException) throw error
@@ -844,7 +911,7 @@ object TraktProgressRepository {
         val normalizedContentId = contentId.trim()
         if (normalizedContentId.isBlank()) return false
         if (!hasCompleteTraktEpisodeContext(seasonNumber, episodeNumber)) return false
-        val headers = headersOrNull() ?: return false
+        val headers = currentCredentialOrNull()?.headers ?: return false
 
         if (captured == null) {
             applyOptimisticRemoval(
@@ -1419,9 +1486,11 @@ object TraktProgressRepository {
     private fun isLatestRefreshRequest(requestId: Long): Boolean =
         synchronized(publishLock) { refreshRequestId == requestId }
 
+    /** O2 B1a (T-B26): the mapping's seasons GET carries the refresh's own [credential], or none. */
     internal suspend fun hydrateEntriesFromAddonMeta(
         requestId: Long,
         entries: List<WatchProgressEntry>,
+        credential: TraktCredential?,
     ) = coroutineScope {
         if (entries.isEmpty()) return@coroutineScope
 
@@ -1459,6 +1528,7 @@ object TraktProgressRepository {
             val hydrated = hydrateEntriesWithAddonMeta(
                 entries = result.entries,
                 meta = meta,
+                credential = credential,
             )
             if (hydrated.isEmpty()) return@repeat
 
@@ -1527,6 +1597,7 @@ object TraktProgressRepository {
     private suspend fun hydrateEntriesWithAddonMeta(
         entries: List<WatchProgressEntry>,
         meta: MetaDetails,
+        credential: TraktCredential?,
     ): List<WatchProgressEntry> =
         entries.map { entry ->
             var resolvedSeason = entry.seasonNumber
@@ -1546,6 +1617,7 @@ object TraktProgressRepository {
                             season = resolvedSeason,
                             episode = resolvedEpisode,
                             episodeTitle = entry.episodeTitle,
+                            credential = credential,
                         )
                     }.onFailure { error ->
                         if (error is CancellationException) throw error

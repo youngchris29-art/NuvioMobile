@@ -1,4 +1,10 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.features.watchprogress
+
+import com.nuvio.app.features.trakt.TraktCredentialFixture
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import com.nuvio.app.features.watchstate.LoadTicket
 import com.nuvio.app.features.watchstate.OwnedStoreId
@@ -778,7 +784,7 @@ class WatchProgressBarrierSweepTest {
     fun `a provider refresh with no credentials is published under the pull ticket but not marked`() = runTest {
         WatchProgressRepository.providerAuthenticatedForTest = { true }
         // The real Trakt provider with no authorised headers: refresh publishes its empty state, no network.
-        TraktProgressRepository.headersProvider = { null }
+        TraktProgressRepository.headersProvider = { TraktCredentialFixture.answer(null) }
 
         val refreshed = WatchProgressRepository.refreshForSource(
             profileId = 1,
@@ -847,7 +853,7 @@ class WatchProgressBarrierSweepTest {
     /** The real Trakt provider over its own seams: the playback payload for movies, `[]` for everything else. */
     private fun installTraktFakes(entered: Channel<Unit>? = null, gate: CompletableDeferred<Unit>? = null) {
         WatchProgressRepository.providerAuthenticatedForTest = { true }
-        TraktProgressRepository.headersProvider = { mapOf("Authorization" to "Bearer test") }
+        TraktProgressRepository.headersProvider = { TraktCredentialFixture.answer(mapOf("Authorization" to "Bearer test")) }
         TraktProgressRepository.authenticatedProvider = { true }
         TraktProgressRepository.getHook = { url, _ ->
             if (url.endsWith("/sync/playback/movies")) {

@@ -1,4 +1,8 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.features.watchstate
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import com.nuvio.app.core.identity.CredentialContext
 import com.nuvio.app.core.identity.IdentityGate
@@ -60,7 +64,7 @@ class ProfileDeleteStoredSignInTest {
         }
         OwnerFixture.enter(slot = 1)
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
-        assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-1", TraktAuthRepository.currentAccountSlug())
     }
 
     @AfterTest
@@ -88,7 +92,7 @@ class ProfileDeleteStoredSignInTest {
         assertNotNull(PlatformMdbListAuthPersistence.read(1))
 
         assertTrue(TraktAuthRepository.isAuthenticated.value, "slot 1 still signed in to Trakt")
-        assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-1", TraktAuthRepository.currentAccountSlug())
     }
 
     @Test

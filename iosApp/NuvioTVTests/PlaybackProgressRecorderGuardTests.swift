@@ -23,7 +23,7 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
         private var buildCompletion: (@MainActor (TraktItemBox?) -> Void)?
         private var trackerCompletion: (@MainActor () -> Void)?
 
-        func noteSessionProgress(profileId: Int32, item: TraktItemBox, percent: Float) { notes += 1 }
+        func noteSessionProgress(owner: PlaybackOwner, item: TraktItemBox, percent: Float) { notes += 1 }
         func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, kind: PlaybackSaveKind) {
             writes.append((snapshot.positionMs, kind))
         }
@@ -31,8 +31,8 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
             builds += 1
             buildCompletion = completion
         }
-        func scrobbleStart(profileId: Int32, item: TraktItemBox, percent: Float) { starts += 1 }
-        func scrobbleStop(profileId: Int32, item: TraktItemBox, percent: Float) { stops += 1 }
+        func scrobbleStart(owner: PlaybackOwner, item: TraktItemBox, percent: Float) { starts += 1 }
+        func scrobbleStop(owner: PlaybackOwner, item: TraktItemBox, percent: Float) { stops += 1 }
         func openTrackerTargets(context: PlaybackContext) -> TrackerScrobbleTargets? { hasTrackers ? Targets() : nil }
         func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, profileId: Int32,
                              percent: Double, completion: (@MainActor () -> Void)?) {

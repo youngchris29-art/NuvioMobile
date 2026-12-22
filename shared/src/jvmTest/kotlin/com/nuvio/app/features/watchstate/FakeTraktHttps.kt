@@ -41,7 +41,8 @@ internal class FakeTraktHttps : AutoCloseable {
      * [caller]: the app frames of every thread blocked in an HTTPS call when the request arrived (the
      * JVM transport is blocking, so the sender is still inside it), so a stray request names its sender.
      */
-    class Recorded(val method: String, val path: String, val body: String, val caller: String = "")
+    /** [bearer]: the request's made-up bearer token (O2 B1a: whose credential a request carried). */
+    class Recorded(val method: String, val path: String, val body: String, val caller: String = "", val bearer: String? = null)
     class Reply(val status: Int, val body: String)
     class Hold(val reply: Reply) {
         val arrived = CountDownLatch(1)
@@ -118,8 +119,11 @@ internal class FakeTraktHttps : AutoCloseable {
                 } ?: 0
                 val body = if (length > 0) String(input.readNBytes(length), Charsets.UTF_8) else ""
                 val path = target.substringBefore('?')
+                val bearer = lines.firstNotNullOfOrNull { line ->
+                    line.takeIf { l -> l.startsWith("authorization:", ignoreCase = true) }?.substringAfter(':')?.trim()?.removePrefix("Bearer ")
+                }
                 // Only Trakt's: another feature's request from an earlier test's job is not this test's send.
-                if (connect.removePrefix("CONNECT ").substringBefore(':').endsWith("trakt.tv")) requests += Recorded(method, path, body, senders())
+                if (connect.removePrefix("CONNECT ").substringBefore(':').endsWith("trakt.tv")) requests += Recorded(method, path, body, senders(), bearer)
                 val hold = holds[path]
                 val reply = if (hold != null) {
                     hold.arrived.countDown()

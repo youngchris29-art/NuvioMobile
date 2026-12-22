@@ -52,12 +52,13 @@ enum TrackerScrobbleDispatch: Sendable, Equatable { case start, stop }
 /// shared repositories; tests replace it to hold completions and count dispatches.
 @MainActor
 protocol PlaybackRecorderBackend: AnyObject {
-    func noteSessionProgress(profileId: Int32, item: TraktItemBox, percent: Float)
+    /// O2 B1a: every Trakt call carries the viewing's owner (`context.owner`); an unowned viewing makes none.
+    func noteSessionProgress(owner: PlaybackOwner, item: TraktItemBox, percent: Float)
     /// O2 A5: an owned viewing's save (`context.owner` is set: the recorder checks it first).
     func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, kind: PlaybackSaveKind)
     func buildTraktItem(context: PlaybackContext, completion: @escaping @MainActor (TraktItemBox?) -> Void)
-    func scrobbleStart(profileId: Int32, item: TraktItemBox, percent: Float)
-    func scrobbleStop(profileId: Int32, item: TraktItemBox, percent: Float)
+    func scrobbleStart(owner: PlaybackOwner, item: TraktItemBox, percent: Float)
+    func scrobbleStop(owner: PlaybackOwner, item: TraktItemBox, percent: Float)
     /// The connected non-Trakt scrobblers for `context`, nil when there are none.
     func openTrackerTargets(context: PlaybackContext) -> TrackerScrobbleTargets?
     func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, profileId: Int32,
@@ -69,9 +70,9 @@ protocol PlaybackRecorderBackend: AnyObject {
 final class LivePlaybackRecorderBackend: PlaybackRecorderBackend {
     private var progressSession: WatchProgressPlaybackSession?
 
-    func noteSessionProgress(profileId: Int32, item: TraktItemBox, percent: Float) {
+    func noteSessionProgress(owner: PlaybackOwner, item: TraktItemBox, percent: Float) {
         guard let traktItem = item.item else { return }
-        TraktScrobbleRepository.shared.noteSessionProgress(profileId: profileId, item: traktItem,
+        TraktScrobbleRepository.shared.noteSessionProgress(owner: owner, item: traktItem,
                                                            progressPercent: percent) { _, _ in }
     }
 
@@ -83,7 +84,10 @@ final class LivePlaybackRecorderBackend: PlaybackRecorderBackend {
     }
 
     func buildTraktItem(context: PlaybackContext, completion: @escaping @MainActor (TraktItemBox?) -> Void) {
+        // O2 B1a (R6): the episode mapping reads the owner's credential; unowned, nothing is built.
+        guard let owner = context.owner else { completion(nil); return }
         TraktScrobbleRepository.shared.buildItem(
+            owner: owner,
             contentType: context.contentType,
             parentMetaId: context.parentMetaId,
             videoId: context.videoId,
@@ -99,14 +103,14 @@ final class LivePlaybackRecorderBackend: PlaybackRecorderBackend {
         }
     }
 
-    func scrobbleStart(profileId: Int32, item: TraktItemBox, percent: Float) {
+    func scrobbleStart(owner: PlaybackOwner, item: TraktItemBox, percent: Float) {
         guard let traktItem = item.item else { return }
-        TraktScrobbleRepository.shared.scrobbleStart(profileId: profileId, item: traktItem, progressPercent: percent) { _ in }
+        TraktScrobbleRepository.shared.scrobbleStart(owner: owner, item: traktItem, progressPercent: percent) { _ in }
     }
 
-    func scrobbleStop(profileId: Int32, item: TraktItemBox, percent: Float) {
+    func scrobbleStop(owner: PlaybackOwner, item: TraktItemBox, percent: Float) {
         guard let traktItem = item.item else { return }
-        TraktScrobbleRepository.shared.scrobbleStop(profileId: profileId, item: traktItem, progressPercent: percent) { _ in }
+        TraktScrobbleRepository.shared.scrobbleStop(owner: owner, item: traktItem, progressPercent: percent) { _ in }
     }
 
     private final class LiveTargets: TrackerScrobbleTargets {
@@ -386,9 +390,9 @@ final class PlaybackProgressRecorder: PlaybackRecording {
         // outbox, nothing is sent), so a crash or force-quit still leaves one for the next launch.
         // Before the gate below on purpose: a live stream or a placeholder clip reports 0 here,
         // which makes the outbox drop what this session wrote.
-        if let item = traktItem, gate.allows("noteSessionProgress") {
+        if let item = traktItem, let owner = context.owner, gate.allows("noteSessionProgress") {
             backend.noteSessionProgress(
-                profileId: ActiveProfileProvider.shared.activeProfileId,
+                owner: owner,
                 item: item,
                 percent: Float(TrackerScrobblePolicy.stopPercent(positionSec: positionSec, durationSec: durationSec,
                                                                  isLive: isLive)))
@@ -435,6 +439,12 @@ final class PlaybackProgressRecorder: PlaybackRecording {
         // Error/placeholder clips (debrid cache-sync stubs, error videos) must not
         // open a Trakt session — mirrors the shared short-placeholder guard.
         if WatchingPoliciesKt.isShortPlaceholderDuration(durationMs: Int64(durationSec * 1000)) { return }
+        // O2 B1a (B12, IK = A): an unowned viewing makes no Trakt call at all.
+        guard let owner = context.owner else {
+            traktClosed = true
+            print(Self.unownedSkipLine)
+            return
+        }
         guard gate.allows("startTrakt") else {
             traktClosed = true
             return
@@ -448,24 +458,26 @@ final class PlaybackProgressRecorder: PlaybackRecording {
                 return
             }
             self.traktItem = item
-            self.backend.scrobbleStart(profileId: ActiveProfileProvider.shared.activeProfileId, item: item,
-                                       percent: Self.percent(positionSec, durationSec))
+            self.backend.scrobbleStart(owner: owner, item: item, percent: Self.percent(positionSec, durationSec))
         }
     }
 
     func stopTrakt(positionSec: Double, durationSec: Double, isLive: Bool) {
         traktClosed = true
-        guard let item = traktItem else { return }
+        guard let item = traktItem, let owner = context.owner else { return }
         traktItem = nil
         guard gate.allows("scrobbleStop") else { return }
         // A session can open before a placeholder's short duration is known, or before the stream
         // reads live: close it at 0% so Trakt never marks the stub or the live stream watched.
         backend.scrobbleStop(
-            profileId: ActiveProfileProvider.shared.activeProfileId,
+            owner: owner,
             item: item,
             percent: Float(TrackerScrobblePolicy.stopPercent(positionSec: positionSec, durationSec: durationSec,
                                                              isLive: isLive)))
     }
+
+    /// B12's skip line (no ids). Pinned by `TraktOwnerCallPathTests`.
+    nonisolated static let unownedSkipLine = "[WatchState] tracker skipped reason=unowned provider=trakt"
 
     private static func percent(_ positionSec: Double, _ durationSec: Double) -> Float {
         guard durationSec > 0 else { return 0 }

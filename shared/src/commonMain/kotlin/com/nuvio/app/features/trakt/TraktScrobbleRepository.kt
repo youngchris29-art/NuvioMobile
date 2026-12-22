@@ -1,7 +1,15 @@
+@file:OptIn(ExperimentalObjCRefinement::class)
+
 package com.nuvio.app.features.trakt
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppVersionConfig
+import com.nuvio.app.core.identity.CurrentProfileCredentials
+import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.features.watchstate.OwnerGate
+import com.nuvio.app.features.watchstate.PlaybackOwner
+import kotlin.experimental.ExperimentalObjCRefinement
+import kotlin.native.HiddenFromObjC
 import com.nuvio.app.core.profile.ActiveProfileProvider
 import com.nuvio.app.features.addons.httpRequestRaw
 import com.nuvio.app.features.tracking.TrackingMediaKind
@@ -88,16 +96,16 @@ object TraktScrobbleRepository : TrackingScrobbler {
     /** The request path, write-ahead queue and replay (BUG-220), wired to the real singletons. */
     private val engine = TraktScrobbleEngine(
         activeProfileId = { ActiveProfileProvider.activeProfileId },
-        authorizedHeaders = { TraktAuthRepository.authorizedHeaders() },
+        currentCredential = ::replayCredential,
         isAuthenticated = { TraktAuthRepository.isAuthenticated.value },
         authenticatedChanges = { TraktAuthRepository.isAuthenticated },
-        accountSlug = { TraktAuthRepository.currentUserSlug() },
+        accountSlug = ::replayAccountSlug,
         refreshAccount = {
             runCatching { TraktAuthRepository.refreshUserSettings() }
                 .onFailure { error -> if (error is CancellationException) throw error }
         },
-        http = { method, url, body, headers ->
-            runCatching { httpRequestRaw(method = method, url = url, headers = headers, body = body) }
+        http = { method, url, body, credential, extraHeaders ->
+            runCatching { httpRequestRaw(method = method, url = url, headers = extraHeaders + credential.headers, body = body) }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
                     log.w(error) { "Trakt $method ${url.substringBefore('?')} transport failure" }
@@ -120,6 +128,7 @@ object TraktScrobbleRepository : TrackingScrobbler {
                     log.w { "Failed to refresh Trakt progress after stop: ${error.message}" }
                 }
         },
+        port = LivePort,
         queue = TraktPendingScrobbleStopQueue(
             load = TraktPendingScrobbleStopStorage::load,
             save = TraktPendingScrobbleStopStorage::save,
@@ -127,7 +136,8 @@ object TraktScrobbleRepository : TrackingScrobbler {
             now = TraktPlatformClock::nowEpochMs,
         ),
         now = TraktPlatformClock::nowEpochMs,
-        newId = { "${TraktPlatformClock.nowEpochMs()}-${Random.nextInt(0, Int.MAX_VALUE)}" },
+        // O2 B1a (2.6.5): a random 128-bit id; the queue refuses a clash.
+        newId = { Random.nextBytes(16).joinToString("") { byte -> (byte.toInt() and 0xff).toString(16).padStart(2, '0') } },
         scope = scope,
         appVersion = AppVersionConfig.VERSION_NAME,
         parseIsoMs = TraktPlatformClock::parseIsoDateTimeToEpochMs,
@@ -136,6 +146,31 @@ object TraktScrobbleRepository : TrackingScrobbler {
         debug = { message -> log.d { message() } },
         warn = { message -> log.w { message } },
     )
+
+    /** O2 B1a (2.4.4 item 4): the live half, every read and write for a viewing's owner. */
+    private object LivePort : TraktOwnerPort {
+        override fun holds(owner: PlaybackOwner): Boolean = OwnerGate.holds(owner)
+
+        override fun connection(owner: PlaybackOwner): TraktOwnerConnection? = TraktAuthRepository.connectionFor(owner)
+
+        override suspend fun credential(owner: PlaybackOwner): TraktCredential? = TraktAuthRepository.credentialFor(owner)
+
+        override suspend fun refreshProgress(owner: PlaybackOwner) {
+            runCatching { TraktProgressRepository.invalidateAndRefresh(owner) }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    log.w { "Failed to refresh Trakt progress after stop: ${error.message}" }
+                }
+        }
+    }
+
+    /** "replay, B2" (B14): the replay's and the Slot path's current-slot credential, until B2. */
+    @OptIn(CurrentProfileCredentials::class)
+    private suspend fun replayCredential(): TraktCredential? = TraktAuthRepository.credentialForCurrent().credential
+
+    /** "replay, B2" (B14): the replay's and the Slot path's account slug, until B2. */
+    @OptIn(CurrentProfileCredentials::class)
+    private fun replayAccountSlug(): String? = TraktAuthRepository.currentAccountSlug()
 
     /**
      * BUG-220 queue/replay lines. Kermit goes to os_log on Apple, which the device console pipe
@@ -166,16 +201,17 @@ object TraktScrobbleRepository : TrackingScrobbler {
         action: TrackingScrobbleAction,
         event: TrackingScrobbleEvent,
     ) {
-        val item = buildItem(event.media) ?: return
-        sendScrobble(
-            profileId = profileId,
-            action = action.wireValue,
-            item = item,
-            progressPercent = event.progressPercent.toFloat(),
-        )
+        // O2 B1a (2.4.4 item 8, T-B18, T-B25): the owner captured at entry, in B1a alone (B1b passes
+        // the external return's own). None: nothing is sent (IK = A).
+        val owner = PlaybackOwner.capture() ?: run {
+            trace("[WatchState] tracker skipped reason=unowned provider=trakt site=seam")
+            return
+        }
+        val item = buildItem(event.media, TraktAuthRepository.credentialFor(owner)) ?: return
+        engine.send(TraktCallOwner.Owned(owner), action.wireValue, item, event.progressPercent.toFloat())
     }
 
-    private suspend fun buildItem(media: TrackingMediaReference): TraktScrobbleItem? {
+    private suspend fun buildItem(media: TrackingMediaReference, credential: TraktCredential?): TraktScrobbleItem? {
         val ids = TraktExternalIds(
             trakt = media.ids.trakt?.toTraktIntOrNull(),
             imdb = media.ids.imdb?.takeIf(String::isNotBlank),
@@ -198,6 +234,7 @@ object TraktScrobbleRepository : TrackingScrobbler {
             season = mappingInput.season,
             episode = mappingInput.episode,
             episodeTitle = mappingInput.episodeTitle,
+            credential = credential,
         )
         return TraktScrobbleItem.Episode(
             showTitle = media.title,
@@ -209,12 +246,28 @@ object TraktScrobbleRepository : TrackingScrobbler {
         )
     }
 
-    suspend fun scrobbleStart(profileId: Int, item: TraktScrobbleItem, progressPercent: Float) {
-        sendScrobble(profileId = profileId, action = "start", item = item, progressPercent = progressPercent)
+    /** O2 B1a (B4): a viewing's start, for its captured [owner]; refused once it no longer holds. */
+    suspend fun scrobbleStart(owner: PlaybackOwner, item: TraktScrobbleItem, progressPercent: Float) =
+        engine.send(TraktCallOwner.Owned(owner), "start", item, progressPercent)
+
+    /** O2 B1a (B4, I6): a viewing's stop, queued and sent for [owner] only while it holds. */
+    suspend fun scrobbleStop(owner: PlaybackOwner, item: TraktScrobbleItem, progressPercent: Float) =
+        engine.send(TraktCallOwner.Owned(owner), "stop", item, progressPercent)
+
+    /** Row IT (B26): composeApp's base-mode start, on beta.30's slot path. Nothing in barrier mode (r9b). */
+    @CurrentProfileCredentials
+    @HiddenFromObjC
+    suspend fun scrobbleStartCurrent(profileId: Int, item: TraktScrobbleItem, progressPercent: Float) {
+        if (IdentityGate.barrierMode) return
+        engine.send(TraktCallOwner.Slot(profileId), "start", item, progressPercent)
     }
 
-    suspend fun scrobbleStop(profileId: Int, item: TraktScrobbleItem, progressPercent: Float) {
-        sendScrobble(profileId = profileId, action = "stop", item = item, progressPercent = progressPercent)
+    /** Row IT (B26): composeApp's base-mode stop, on beta.30's slot path. Nothing in barrier mode (r9b). */
+    @CurrentProfileCredentials
+    @HiddenFromObjC
+    suspend fun scrobbleStopCurrent(profileId: Int, item: TraktScrobbleItem, progressPercent: Float) {
+        if (IdentityGate.barrierMode) return
+        engine.send(TraktCallOwner.Slot(profileId), "stop", item, progressPercent)
     }
 
     /**
@@ -224,10 +277,45 @@ object TraktScrobbleRepository : TrackingScrobbler {
      * position as a provisional pending stop (throttled in the outbox) that the next launch
      * replays. Nothing is sent to Trakt here.
      */
-    suspend fun noteSessionProgress(profileId: Int, item: TraktScrobbleItem, progressPercent: Float): Boolean =
-        engine.noteSessionProgress(profileId, item, progressPercent)
+    suspend fun noteSessionProgress(owner: PlaybackOwner, item: TraktScrobbleItem, progressPercent: Float): Boolean =
+        engine.noteSessionProgress(TraktCallOwner.Owned(owner), item, progressPercent)
 
+    /** O2 B1a (R6, T-B17): the item for [owner]'s viewing; the episode mapping carries [owner]'s credential. */
     suspend fun buildItem(
+        owner: PlaybackOwner,
+        contentType: String,
+        parentMetaId: String,
+        videoId: String?,
+        title: String?,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        episodeTitle: String?,
+        releaseInfo: String? = null,
+    ): TraktScrobbleItem? = buildItemWith(
+        TraktAuthRepository.credentialFor(owner), contentType, parentMetaId, videoId, title, seasonNumber, episodeNumber, episodeTitle, releaseInfo,
+    )
+
+    /** Row IT (B26): composeApp's base-mode item, mapped with the current profile's credential. Null in barrier mode (r9b). */
+    @CurrentProfileCredentials
+    @HiddenFromObjC
+    suspend fun buildItemCurrent(
+        contentType: String,
+        parentMetaId: String,
+        videoId: String?,
+        title: String?,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        episodeTitle: String?,
+        releaseInfo: String? = null,
+    ): TraktScrobbleItem? {
+        if (IdentityGate.barrierMode) return null
+        return buildItemWith(
+            TraktAuthRepository.credentialForCurrent().credential, contentType, parentMetaId, videoId, title, seasonNumber, episodeNumber, episodeTitle, releaseInfo,
+        )
+    }
+
+    private suspend fun buildItemWith(
+        credential: TraktCredential?,
         contentType: String,
         parentMetaId: String,
         videoId: String?,
@@ -265,6 +353,7 @@ object TraktScrobbleRepository : TrackingScrobbler {
                 season = seasonNumber,
                 episode = episodeNumber,
                 episodeTitle = episodeTitle,
+                credential = credential,
             )
             TraktScrobbleItem.Episode(
                 showTitle = title,
@@ -282,13 +371,6 @@ object TraktScrobbleRepository : TrackingScrobbler {
             )
         }
     }
-
-    private suspend fun sendScrobble(
-        profileId: Int,
-        action: String,
-        item: TraktScrobbleItem,
-        progressPercent: Float,
-    ) = engine.send(profileId, action, item, progressPercent)
 
     // ── BUG-220 pending-stop replay ─────────────────────────────────────────────────────────
 

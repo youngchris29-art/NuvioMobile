@@ -1,4 +1,8 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.features.watchstate
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import com.nuvio.app.testing.PersistedSignInKeys
 import com.nuvio.app.core.identity.CredentialContext
@@ -74,7 +78,7 @@ class TraktActionGuardTest {
         // Loaded as the fan-out's own step, which always re-reads storage: a job still running from an
         // earlier test may have loaded slot 1 before the seed, and a plain ensureLoaded would keep that.
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
-        assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-1", TraktAuthRepository.currentAccountSlug())
     }
 
     @AfterTest
@@ -112,7 +116,7 @@ class TraktActionGuardTest {
         )
         CredentialContext.during(2) { TraktAuthRepository.onProfileChanged(2, it) }
         IdentityRuntime.setForTest(open)
-        assertEquals("slug-2", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-2", TraktAuthRepository.currentAccountSlug())
     }
 
     // ---- reflection seams (no production change) --------------------------------------------
@@ -164,7 +168,7 @@ class TraktActionGuardTest {
         storage1 = TraktAuthStorage.loadPayload(1),
         storage2 = TraktAuthStorage.loadPayload(2),
         ui = TraktAuthRepository.uiState.value,
-        slug = TraktAuthRepository.currentUserSlug(),
+        slug = TraktAuthRepository.currentAccountSlug(),
         authenticated = TraktAuthRepository.isAuthenticated.value,
     )
 
@@ -228,7 +232,7 @@ class TraktActionGuardTest {
         drain()
 
         assertUnchanged(before, "Open, slot 1 active, actions for slot 2")
-        assertEquals("access-1", TraktAuthRepository.authorizedHeaders()?.get("Authorization")?.removePrefix("Bearer "))
+        assertEquals("access-1", TraktAuthRepository.credentialForCurrent().credential?.headers?.get("Authorization")?.removePrefix("Bearer "))
     }
 
     @Test
@@ -256,7 +260,7 @@ class TraktActionGuardTest {
         val stored = json.decodeFromString<TraktAuthState>(TraktAuthStorage.loadPayload(1).orEmpty())
         assertNull(stored.accessToken)
         assertNull(stored.userSlug)
-        assertNull(TraktAuthRepository.currentUserSlug())
+        assertNull(TraktAuthRepository.currentAccountSlug())
         assertEquals(slotTwoBefore, TraktAuthStorage.loadPayload(2))
         if (TraktAuthRepository.hasRequiredCredentials()) {
             val revokes = fake.requestsTo("/oauth/revoke")
@@ -300,9 +304,9 @@ class TraktActionGuardTest {
         flow.await()
         drain()
 
-        assertEquals("slug-2", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-2", TraktAuthRepository.currentAccountSlug())
         assertEquals("user-2", TraktAuthRepository.uiState.value.username)
-        assertEquals("Bearer access-2", TraktAuthRepository.authorizedHeaders()?.get("Authorization"))
+        assertEquals("Bearer access-2", TraktAuthRepository.credentialForCurrent().credential?.headers?.get("Authorization"))
         assertEquals(storage1, TraktAuthStorage.loadPayload(1))
         assertEquals(storage2, TraktAuthStorage.loadPayload(2))
         assertEquals(atSwitch.ui, TraktAuthRepository.uiState.value)
@@ -325,9 +329,9 @@ class TraktActionGuardTest {
         exchange.release()
         drain()
 
-        assertEquals("slug-2", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-2", TraktAuthRepository.currentAccountSlug())
         assertEquals("user-2", TraktAuthRepository.uiState.value.username)
-        assertEquals("Bearer access-2", TraktAuthRepository.authorizedHeaders()?.get("Authorization"))
+        assertEquals("Bearer access-2", TraktAuthRepository.credentialForCurrent().credential?.headers?.get("Authorization"))
         assertEquals(storage1, TraktAuthStorage.loadPayload(1), "slot 1 storage is what connect left")
         assertEquals(storage2, TraktAuthStorage.loadPayload(2))
         assertEquals(atSwitch.ui, TraktAuthRepository.uiState.value)
@@ -349,9 +353,9 @@ class TraktActionGuardTest {
         callPrivateSuspend("disconnect", owner)
 
         assertEquals(emptyList(), fake.requests.map { "${it.method} ${it.path}" }, "slot 2's token must not be revoked for slot 1's disconnect")
-        assertEquals("slug-2", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-2", TraktAuthRepository.currentAccountSlug())
         assertEquals("user-2", TraktAuthRepository.uiState.value.username)
-        assertEquals("Bearer access-2", TraktAuthRepository.authorizedHeaders()?.get("Authorization"))
+        assertEquals("Bearer access-2", TraktAuthRepository.credentialForCurrent().credential?.headers?.get("Authorization"))
         assertEquals(storage1, TraktAuthStorage.loadPayload(1))
         assertEquals(storage2, TraktAuthStorage.loadPayload(2))
         assertEquals(atSwitch.ui, TraktAuthRepository.uiState.value)

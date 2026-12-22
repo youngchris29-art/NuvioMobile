@@ -128,7 +128,8 @@ final class PlayerSaveCallPathTests: XCTestCase {
         XCTAssertEqual(O2Source.count("saveProgress(", in: outside), 2, "the declaration and the poll's periodic save only")
         XCTAssertEqual(O2Source.count("saveProgress(kind: .periodic)", in: outside), 1, "the poll's save is periodic")
         // Rev 2.1 (HW gone): every save notes Trakt, as at the round 1 tip; no save-only call, no end-of-file save.
-        XCTAssertEqual(O2Source.count("if let item = traktScrobbleItem {", in: mpv), 1, "the note's one gate")
+        // O2 B1a: the note's gate also needs the viewing's owner (T-B20).
+        XCTAssertEqual(O2Source.count("if let item = traktScrobbleItem, let owner = context.owner {", in: mpv), 1, "the note's one gate")
         for gone in ["notesTrakt", "saveOnly", "endOfFile", "upNextVisible?() == true"] {
             XCTAssertEqual(O2Source.count(gone, in: mpv), 0, "HW is gone from the controller: \(gone)")
         }
@@ -677,9 +678,9 @@ final class PlayerSaveCallPathTests: XCTestCase {
         XCTAssertEqual(O2Source.count("func write(", in: source), 1)
     }
 
-    // MARK: T-A15 (Swift half)
+    // MARK: T-A15 (Swift half), inverted by O2 B1a's T-B20 (IK = A)
 
-    func testAnUnownedViewingWritesNoProgressAndItsTrackerCallsGoOutAsAtTheTip() {
+    func testAnUnownedViewingWritesNoProgressAndMakesNoTraktCall() {
         let backend = O2RecordingBackend()
         let recorder = PlaybackProgressRecorder(context: O2Fixture.context(owner: nil), owner: nil, backend: backend)
         let slot = ActiveProfileProvider.shared.activeProfileId
@@ -694,10 +695,23 @@ final class PlayerSaveCallPathTests: XCTestCase {
         recorder.stopTrackers(positionSec: 900, durationSec: duration, isLive: false)
 
         XCTAssertEqual(backend.writes, [], "an unowned viewing wrote progress")
-        XCTAssertEqual(backend.startProfiles, [slot], "the Trakt start, ActiveProfileProvider's slot")
-        XCTAssertEqual(backend.stopProfiles, [slot], "the Trakt stop, ActiveProfileProvider's slot")
+        XCTAssertEqual(backend.startProfiles, [], "T-B20: no Trakt start for an unowned viewing")
+        XCTAssertEqual(backend.stopProfiles, [], "T-B20: no Trakt stop for an unowned viewing")
+        XCTAssertFalse(backend.trail.contains { if case .note = $0 { return true }; return false }, "no Trakt note")
+        // Simkl and MDBList stay as at beta.30 until B1b (B17).
         XCTAssertEqual(backend.trackerDispatches.count, 2, "the tracker start and stop")
         XCTAssertTrue(backend.trackerDispatches.allSatisfy { $0.1 == slot })
+    }
+
+    func testAnOwnedViewingsTraktCallsCarryItsOwner() {
+        let backend = O2RecordingBackend()
+        let owner = O2Fixture.owner(slot: 3)
+        let recorder = PlaybackProgressRecorder(context: O2Fixture.context(owner: owner), owner: nil, backend: backend)
+        recorder.startTrakt(positionSec: 60, durationSec: duration)
+        backend.finishBuild()
+        recorder.stopTrakt(positionSec: 900, durationSec: duration, isLive: false)
+        XCTAssertEqual(backend.startProfiles, [3], "the owner's slot, not ActiveProfileProvider's")
+        XCTAssertEqual(backend.stopProfiles, [3])
     }
 
     func testAnOwnedViewingWritesEveryKindWithItsKind() {

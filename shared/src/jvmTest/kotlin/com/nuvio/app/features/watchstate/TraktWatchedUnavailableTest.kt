@@ -1,4 +1,8 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.features.watchstate
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import com.nuvio.app.core.identity.CommitKind
 import com.nuvio.app.core.identity.CredentialContext
@@ -125,7 +129,7 @@ class TraktWatchedUnavailableTest {
         eventually("the load's first owed pull started") { ownerPulls.get() >= 1 }
         awaitOwnerJobsQuiet("the load's owed pulls")
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
-        assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-1", TraktAuthRepository.currentAccountSlug())
         drainTraktAuthLaunches()
         fake.requests.clear()
         assertEquals(setOf(seededItem, seededEpisode), storedTraktItems(1))
@@ -182,7 +186,7 @@ class TraktWatchedUnavailableTest {
         assertTrue(hold.awaitArrived(), "the refresh reached the server")
         signIn(1, refresh = "refresh-new", expired = false, slug = "slug-new")
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
-        assertEquals("slug-new", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-new", TraktAuthRepository.currentAccountSlug())
         hold.release()
         return runBlocking { withTimeout(60_000) { pull.await() } }
     }
@@ -294,7 +298,7 @@ class TraktWatchedUnavailableTest {
         fake.reply("/oauth/token", 400, "{}")
         assertTrue(refreshTrakt(), "a confirmed sign-out is an empty successful pull")
         assertEquals(1, tokenPosts())
-        assertNull(TraktAuthRepository.currentUserSlug(), "the sign-in was cleared")
+        assertNull(TraktAuthRepository.currentAccountSlug(), "the sign-in was cleared")
         eventually("the emptied snapshot reached the file") { storedTraktItems(1).isEmpty() }
         assertEquals(emptySet(), storedTraktItems(1), "signed out: the stored Trakt items are emptied")
         assertEquals(emptySet(), storedTraktExtraKeys(1))
@@ -304,7 +308,7 @@ class TraktWatchedUnavailableTest {
     @Test
     fun http400WhoseClearEstablishRefusesIsNotOwnedAndKeepsTheItems() {
         assertFalse(refreshAcrossAReplacedSignIn(400, "{}"), "a refused clear is not a sign-out")
-        assertEquals("slug-new", TraktAuthRepository.currentUserSlug(), "the new sign-in was not cleared")
+        assertEquals("slug-new", TraktAuthRepository.currentAccountSlug(), "the new sign-in was not cleared")
         assertKeptByteEqual()
         assertTrue(waits.isEmpty(), "NotOwned is not retried")
     }
@@ -313,7 +317,7 @@ class TraktWatchedUnavailableTest {
     fun credentialsReplacedDuringTheRefreshRefuseItsWriteAndKeepTheItems() {
         val accepted = """{"access_token":"access-r","refresh_token":"refresh-r","token_type":"bearer","expires_in":1000000000,"created_at":4000000000}"""
         assertFalse(refreshAcrossAReplacedSignIn(200, accepted), "the refresh's write is refused: not owned")
-        assertEquals("slug-new", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-new", TraktAuthRepository.currentAccountSlug())
         assertKeptByteEqual()
         assertTrue(waits.isEmpty())
     }

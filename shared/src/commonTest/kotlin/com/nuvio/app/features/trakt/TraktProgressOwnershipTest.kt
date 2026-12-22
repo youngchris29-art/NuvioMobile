@@ -1,4 +1,8 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.features.trakt
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import com.nuvio.app.features.tracking.ProviderLabel
 import com.nuvio.app.core.identity.BarrierEvent
@@ -66,7 +70,7 @@ class TraktProgressOwnershipTest {
     ) {
         repo.headersProvider = {
             headerCalls++
-            headers()
+            TraktCredentialFixture.answer(headers())
         }
         repo.authenticatedProvider = { true }
         repo.getHook = { url, _ ->
@@ -225,7 +229,7 @@ class TraktProgressOwnershipTest {
         installFakes()
         repo.addonMetaFetcher = { _, _ -> meta }
         repo.seedRemoteForTest(listOf(movie("tt1")))
-        repo.hydrateEntriesFromAddonMeta(repo.currentRequestId(), listOf(movie("tt1")))
+        repo.hydrateEntriesFromAddonMeta(repo.currentRequestId(), listOf(movie("tt1")), credential = null)
         assertEquals("logo-url", repo.uiState.value.entries.single().logo)
 
         fresh()
@@ -238,7 +242,7 @@ class TraktProgressOwnershipTest {
         }
         repo.seedRemoteForTest(listOf(movie("tt1")))
         val captured = repo.currentRequestId()
-        val job = launchOnDefault { repo.hydrateEntriesFromAddonMeta(captured, listOf(movie("tt1"))) }
+        val job = launchOnDefault { repo.hydrateEntriesFromAddonMeta(captured, listOf(movie("tt1")), credential = null) }
         hold.entered.await()
         bump()
         repo.seedRemoteForTest(listOf(movie("tt1")))

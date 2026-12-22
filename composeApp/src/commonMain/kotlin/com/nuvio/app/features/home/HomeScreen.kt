@@ -1,5 +1,7 @@
 package com.nuvio.app.features.home
 
+import com.nuvio.app.core.identity.CurrentProfileCredentials
+import com.nuvio.app.features.trakt.TraktAuthRepository
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -1928,12 +1930,14 @@ private suspend fun remapTraktProgressEntries(
         if (entry.parentMetaId != contentId) {
             entry
         } else {
+            @OptIn(CurrentProfileCredentials::class)
             val mapping = TraktEpisodeMappingService.resolveAddonEpisodeMapping(
                 contentId = entry.parentMetaId,
                 contentType = entry.contentType ?: "series",
                 season = entry.seasonNumber,
                 episode = entry.episodeNumber,
                 episodeTitle = entry.episodeTitle,
+                credential = TraktAuthRepository.credentialForCurrent().credential,
             )
             if (mapping != null) {
                 entry.copy(

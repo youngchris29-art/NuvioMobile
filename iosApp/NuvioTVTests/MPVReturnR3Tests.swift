@@ -70,11 +70,11 @@ final class TrackerReturnChainTests: XCTestCase {
         init(_ name: String, log: [String] = []) { self.name = name; self.log = log }
         var shared: ((String) -> Void)?
 
-        func noteSessionProgress(profileId: Int32, item: TraktItemBox, percent: Float) {}
+        func noteSessionProgress(owner: PlaybackOwner, item: TraktItemBox, percent: Float) {}
         func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, kind: PlaybackSaveKind) {}
         func buildTraktItem(context: PlaybackContext, completion: @escaping @MainActor (TraktItemBox?) -> Void) {}
-        func scrobbleStart(profileId: Int32, item: TraktItemBox, percent: Float) {}
-        func scrobbleStop(profileId: Int32, item: TraktItemBox, percent: Float) {}
+        func scrobbleStart(owner: PlaybackOwner, item: TraktItemBox, percent: Float) {}
+        func scrobbleStop(owner: PlaybackOwner, item: TraktItemBox, percent: Float) {}
         func openTrackerTargets(context: PlaybackContext) -> TrackerScrobbleTargets? { Targets() }
         func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, profileId: Int32,
                              percent: Double, completion: (@MainActor () -> Void)?) {

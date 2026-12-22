@@ -1,5 +1,6 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.features.watchstate.PlaybackOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -59,6 +60,41 @@ internal suspend fun runTraktScrobbleAttempts(
     return TraktScrobbleDelivery.OFFLINE
 }
 
+/** O2 B1a (2.4.4 item 6): an owner's Trakt connection, read while it held; [accountSlug] stamps a queued stop (R8). */
+data class TraktOwnerConnection(val accountSlug: String?)
+
+/**
+ * O2 B1a (2.4.4 item 4): Trakt's live calls for a viewing's owner. Every one is read for [PlaybackOwner]
+ * and refused once it no longer holds. The replay keeps the engine's slot lambdas until B2 (B14).
+ */
+interface TraktOwnerPort {
+    /** Whether [owner] still holds; called inside the queue write's commit section (I6). */
+    fun holds(owner: PlaybackOwner): Boolean
+
+    /** [owner]'s connection, read while it holds; null when it does not hold or nothing is connected. */
+    fun connection(owner: PlaybackOwner): TraktOwnerConnection?
+
+    /** The credential issued for [owner] (`TraktAuthRepository.credentialFor`), or null. */
+    suspend fun credential(owner: PlaybackOwner): TraktCredential?
+
+    /** The post-stop progress refresh for [owner] (R3, I13). */
+    suspend fun refreshProgress(owner: PlaybackOwner)
+}
+
+/**
+ * Who a live call is for. [Owned]: the tvOS app's viewing owner, every read and write bound to it.
+ * [Slot]: composeApp in base mode (row IT, B26) on beta.30's current-slot path, as the replay, until B2.
+ */
+sealed interface TraktCallOwner {
+    val profileId: Int
+
+    data class Owned(val owner: PlaybackOwner) : TraktCallOwner {
+        override val profileId: Int get() = owner.ref.slot
+    }
+
+    data class Slot(override val profileId: Int) : TraktCallOwner
+}
+
 /**
  * Trakt scrobbling behind [TraktScrobbleRepository], with every collaborator injected so the
  * request path, the write-ahead queue and the replay are unit tested (`TraktScrobbleEngineTest`).
@@ -71,13 +107,16 @@ internal suspend fun runTraktScrobbleAttempts(
  */
 class TraktScrobbleEngine(
     private val activeProfileId: () -> Int,
-    private val authorizedHeaders: suspend () -> Map<String, String>?,
+    /** The replay's and the Slot path's current-slot credential (B14, "replay, B2"). */
+    private val currentCredential: suspend () -> TraktCredential?,
     private val isAuthenticated: () -> Boolean,
     private val authenticatedChanges: () -> Flow<Boolean>,
     private val accountSlug: () -> String?,
     private val refreshAccount: suspend () -> Unit,
-    private val http: suspend (method: String, url: String, body: String, headers: Map<String, String>) -> TraktHttpReply?,
+    /** One Trakt request, carrying the [credential] it was issued (R9); [extraHeaders] are content headers only. */
+    private val http: suspend (method: String, url: String, body: String, credential: TraktCredential, extraHeaders: Map<String, String>) -> TraktHttpReply?,
     private val refreshProgress: suspend () -> Unit,
+    private val port: TraktOwnerPort,
     val queue: TraktPendingScrobbleStopQueue,
     private val now: () -> Long,
     newId: () -> String,
@@ -91,7 +130,8 @@ class TraktScrobbleEngine(
     private val warn: (String) -> Unit = {},
 ) {
     private data class ScrobbleStamp(
-        val profileId: Int,
+        /** O2 B1a (finding 4): the owner's queue stamp, so a replaced row never inherits a skip (T-B22). */
+        val ownerStamp: String,
         val action: String,
         val itemKey: String,
         val progress: Float,
@@ -115,6 +155,7 @@ class TraktScrobbleEngine(
         now = now,
         newId = newId,
         log = trace,
+        port = port,
     )
 
     @Volatile
@@ -124,49 +165,68 @@ class TraktScrobbleEngine(
     private var replayWorker: Job? = null
     private val replayRequests = Channel<Int>(Channel.CONFLATED)
 
-    suspend fun send(profileId: Int, action: String, item: TraktScrobbleItem, progressPercent: Float) {
+    suspend fun send(owner: TraktCallOwner, action: String, item: TraktScrobbleItem, progressPercent: Float) {
         val clamped = progressPercent.coerceIn(0f, 100f)
         when (action) {
             // BUG-220: persisted before it is sent, replayed later if it does not land.
-            "stop" -> outbox.sendStop(profileId, item, clamped) { stopItem, progress ->
-                deliver(profileId, action, stopItem, progress, replay = false)
+            "stop" -> outbox.sendStop(owner, item, clamped) { stopItem, progress ->
+                deliver(owner, action, stopItem, progress, replay = false)
             }
             "start" -> {
-                outbox.onSessionStarted(profileId, item.itemKey)
-                deliver(profileId, action, item, clamped, replay = false)
+                outbox.onSessionStarted(owner, item.itemKey)
+                deliver(owner, action, item, clamped, replay = false)
             }
-            else -> deliver(profileId, action, item, clamped, replay = false)
+            else -> deliver(owner, action, item, clamped, replay = false)
         }
     }
 
     /** BUG-231: the open session's position, kept as a provisional pending stop. Sends nothing. */
-    suspend fun noteSessionProgress(profileId: Int, item: TraktScrobbleItem, progressPercent: Float): Boolean =
-        outbox.noteSessionProgress(profileId, item, progressPercent.coerceIn(0f, 100f))
+    suspend fun noteSessionProgress(owner: TraktCallOwner, item: TraktScrobbleItem, progressPercent: Float): Boolean =
+        outbox.noteSessionProgress(owner, item, progressPercent.coerceIn(0f, 100f))
+
+    /** The dedupe stamp of [owner]: its queue stamp, or (base mode) its slot. */
+    private fun stampOf(owner: TraktCallOwner): String = when (owner) {
+        is TraktCallOwner.Owned -> owner.owner.ref.queueStamp()
+        is TraktCallOwner.Slot -> "slot:${owner.profileId}"
+    }
 
     /**
      * One scrobble request. A live stop retries in place; a replay sends once and leaves the retry
      * to the next drain. A live stop refreshes Trakt progress on success; a drain refreshes at its end.
      */
     private suspend fun deliver(
-        profileId: Int,
+        owner: TraktCallOwner,
         action: String,
         item: TraktScrobbleItem,
         clampedProgress: Float,
         replay: Boolean,
     ): TraktScrobbleDelivery {
-        if (activeProfileId() != profileId) return TraktScrobbleDelivery.NOT_READY
-        val headers = authorizedHeaders() ?: return TraktScrobbleDelivery.NOT_READY
-        if (activeProfileId() != profileId) return TraktScrobbleDelivery.NOT_READY
-        if (!replay && shouldSkip(profileId, action, item.itemKey, clampedProgress)) {
+        // O2 B1a (B4, B6, T-B6 live): an owned send asks for its owner's credential, refused once it
+        // no longer holds; its retries reuse it (B15). The Slot path is beta.30's (B14, B26).
+        val credential = when (owner) {
+            is TraktCallOwner.Owned -> port.credential(owner.owner) ?: run {
+                trace("[WatchState] tracker skipped provider=trakt reason=owner action=$action slot=${owner.profileId}")
+                return TraktScrobbleDelivery.NOT_READY
+            }
+            is TraktCallOwner.Slot -> {
+                if (activeProfileId() != owner.profileId) return TraktScrobbleDelivery.NOT_READY
+                val current = currentCredential() ?: return TraktScrobbleDelivery.NOT_READY
+                if (activeProfileId() != owner.profileId) return TraktScrobbleDelivery.NOT_READY
+                current
+            }
+        }
+        val stamp = stampOf(owner)
+        if (!replay && shouldSkip(stamp, action, item.itemKey, clampedProgress)) {
             return TraktScrobbleDelivery.SKIPPED
         }
 
         val url = "$TRAKT_API_BASE_URL/scrobble/$action"
         val requestBody = json.encodeToString(TraktScrobbleRequest.serializer(), buildRequestBody(item, clampedProgress))
-        val requestHeaders = mapOf(
+        val contentHeaders = mapOf(
             "Accept" to "application/json",
             "Content-Type" to "application/json",
-        ) + headers
+        )
+        val requestHeaders = contentHeaders + credential.headers
         debug {
             "Trakt scrobble $action${if (replay) " (replay)" else ""} request\nurl=$url\n" +
                 "headers=${requestHeaders.redactedForLogs().formatForLog()}\nbody=${requestBody.ifBlank { "<empty>" }}"
@@ -179,7 +239,7 @@ class TraktScrobbleEngine(
             overloadedRetryDelayMs = OVERLOADED_RETRY_DELAY_MS,
             sleep = sleep,
             send = { attempt ->
-                http("POST", url, requestBody, requestHeaders).also { reply ->
+                http("POST", url, requestBody, credential, contentHeaders).also { reply ->
                     if (reply == null) warn("Trakt scrobble $action transport failure on attempt $attempt/$attempts")
                 }
             },
@@ -199,20 +259,25 @@ class TraktScrobbleEngine(
         if (result != TraktScrobbleDelivery.SENT) return result
 
         lastScrobbleStamp = ScrobbleStamp(
-            profileId = profileId,
+            ownerStamp = stamp,
             action = action,
             itemKey = item.itemKey,
             progress = clampedProgress,
             timestampMs = now(),
         )
-        if (action == "stop" && !replay) refreshProgress()
+        if (action == "stop" && !replay) {
+            when (owner) {
+                is TraktCallOwner.Owned -> port.refreshProgress(owner.owner)
+                is TraktCallOwner.Slot -> refreshProgress()
+            }
+        }
         return TraktScrobbleDelivery.SENT
     }
 
-    private fun shouldSkip(profileId: Int, action: String, itemKey: String, progress: Float): Boolean {
+    private fun shouldSkip(ownerStamp: String, action: String, itemKey: String, progress: Float): Boolean {
         val last = lastScrobbleStamp ?: return false
         val isSameWindow = now() - last.timestampMs < MIN_SEND_INTERVAL_MS
-        val isSameProfile = last.profileId == profileId
+        val isSameProfile = last.ownerStamp == ownerStamp
         val isSameAction = last.action == action
         val isSameItem = last.itemKey == itemKey
         val isNearProgress = abs(last.progress - progress) <= PROGRESS_WINDOW
@@ -273,13 +338,13 @@ class TraktScrobbleEngine(
     suspend fun replay(profileId: Int = activeProfileId()): TraktPendingStopDrainResult {
         if (activeProfileId() != profileId) return TraktPendingStopDrainResult()
         if (queue.pending(profileId).isEmpty()) return TraktPendingStopDrainResult()
-        val headers = authorizedHeaders()
-        if (headers == null) {
+        val credential = currentCredential()
+        if (credential == null) {
             trace("Trakt pending stop replay deferred: no Trakt auth for profile $profileId (kept)")
             return TraktPendingStopDrainResult(kept = queue.pending(profileId).size)
         }
-        val result = outbox.drain(profileId, remote(headers)) { item, progress ->
-            deliver(profileId, "stop", item, progress, replay = true)
+        val result = outbox.drain(profileId, remote(credential)) { item, progress ->
+            deliver(TraktCallOwner.Slot(profileId), "stop", item, progress, replay = true)
         }
         trace(
             "Trakt pending stop replay done profile=$profileId sent=${result.sent} kept=${result.kept} " +
@@ -320,8 +385,8 @@ class TraktScrobbleEngine(
 
     // ── Trakt reads for the replay pre-checks ───────────────────────────────────────────────
 
-    private fun remote(headers: Map<String, String>): TraktReplayRemote = object : TraktReplayRemote {
-        private val readHeaders = mapOf("Accept" to "application/json") + headers
+    private fun remote(credential: TraktCredential): TraktReplayRemote = object : TraktReplayRemote {
+        private val readHeaders = mapOf("Accept" to "application/json")
 
         override fun accountSlug(): String? = this@TraktScrobbleEngine.accountSlug()
 
@@ -341,7 +406,7 @@ class TraktScrobbleEngine(
         }
 
         private suspend fun get(url: String): List<PendingStopRemoteRow>? {
-            val reply = http("GET", url, "", readHeaders) ?: return null
+            val reply = http("GET", url, "", credential, readHeaders) ?: return null
             if (reply.status !in 200..299) {
                 trace("Trakt pending stop check failed: HTTP ${reply.status} for ${url.substringAfter(TRAKT_API_BASE_URL)}")
                 return null

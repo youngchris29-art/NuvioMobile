@@ -32,8 +32,8 @@ class TraktPendingScrobbleStopsOwnerCheckTest {
 
     @Test
     fun aFalsePredicateLeavesTheQueueIntactAndReportsFalse() = runTest {
-        queue.enqueue(stop("a", 1))
-        queue.enqueue(stop("b", 2))
+        queue.enqueue(stop("a", 1), TraktPendingScrobbleStopQueue.UNGATED)
+        queue.enqueue(stop("b", 2), TraktPendingScrobbleStopQueue.UNGATED)
 
         val cleared = queue.clearProfile(1) { false }
 
@@ -45,8 +45,8 @@ class TraktPendingScrobbleStopsOwnerCheckTest {
 
     @Test
     fun aTruePredicateClearsOnlyThatSlotAndReportsTrue() = runTest {
-        queue.enqueue(stop("a", 1))
-        queue.enqueue(stop("b", 2))
+        queue.enqueue(stop("a", 1), TraktPendingScrobbleStopQueue.UNGATED)
+        queue.enqueue(stop("b", 2), TraktPendingScrobbleStopQueue.UNGATED)
 
         val cleared = queue.clearProfile(1) { true }
 
@@ -58,7 +58,7 @@ class TraktPendingScrobbleStopsOwnerCheckTest {
 
     @Test
     fun thePredicateIsAskedWhileTheCommitLockIsHeldAndOnceBeforeTheClear() = runTest {
-        queue.enqueue(stop("a", 1))
+        queue.enqueue(stop("a", 1), TraktPendingScrobbleStopQueue.UNGATED)
         var depthInside = -1
         var stopsSeenInside = -1
         var asked = 0

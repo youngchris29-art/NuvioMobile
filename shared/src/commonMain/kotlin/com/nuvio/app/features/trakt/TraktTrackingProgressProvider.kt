@@ -1,5 +1,6 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.features.tracking.ProviderLabel
@@ -66,12 +67,14 @@ object TraktTrackingProgressProvider : TrackingProgressProvider {
         if (entry.parentMetaId != contentId) {
             entry
         } else {
+            @OptIn(CurrentProfileCredentials::class)
             val mapping = TraktEpisodeMappingService.resolveAddonEpisodeMapping(
                 contentId = entry.parentMetaId,
                 contentType = entry.contentType,
                 season = entry.seasonNumber,
                 episode = entry.episodeNumber,
                 episodeTitle = entry.episodeTitle,
+                credential = TraktAuthRepository.credentialForCurrent().credential,
             )
             if (mapping == null) {
                 entry

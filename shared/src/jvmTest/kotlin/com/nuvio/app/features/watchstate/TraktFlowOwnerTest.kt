@@ -1,4 +1,8 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.features.watchstate
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import com.nuvio.app.core.identity.CredentialContext
 import com.nuvio.app.core.identity.DrainedOp
@@ -119,7 +123,7 @@ class TraktFlowOwnerTest {
     private fun signInThroughFanOut(slot: Int, state: TraktAuthState) {
         TraktAuthStorage.savePayload(slot, payload(state))
         CredentialContext.during(slot) { TraktAuthRepository.onProfileChanged(slot, it) }
-        assertEquals(state.userSlug, TraktAuthRepository.currentUserSlug())
+        assertEquals(state.userSlug, TraktAuthRepository.currentAccountSlug())
         // A load may start work on the repository's own scope; let it finish, then forget its requests.
         drainTraktAuthLaunches()
         fake.requests.clear()
@@ -147,7 +151,7 @@ class TraktFlowOwnerTest {
         // The fan-out's own step: always re-reads storage. (A plain ensureLoaded can find the store already
         // "loaded" blank: the wipe flips isAuthenticated, and the process-wide observers it wakes load slot 1.)
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
-        assertEquals("slug-y", TraktAuthRepository.currentUserSlug(), "Y was not loaded through the store")
+        assertEquals("slug-y", TraktAuthRepository.currentAccountSlug(), "Y was not loaded through the store")
         return y
     }
 
@@ -175,13 +179,13 @@ class TraktFlowOwnerTest {
         assertTrue(TraktAuthRepository.isAuthenticated.value, "Y is no longer signed in")
         assertEquals(TraktConnectionMode.CONNECTED, TraktAuthRepository.uiState.value.mode)
         assertEquals("user-slug-y", TraktAuthRepository.uiState.value.username)
-        assertEquals("slug-y", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-y", TraktAuthRepository.currentAccountSlug())
         assertEquals(y, TraktAuthStorage.loadPayload(1), "slot 1 storage is no longer Y's payload")
         assertEquals(yStops, TraktPendingScrobbleStopStorage.load(1), "Y's pending stops were cleared")
         assertTrue(fake.requestsTo("/oauth/revoke").none { it.body.contains("access-y") }, "a revoke carried Y's token")
         assertEquals(
             "Bearer access-y",
-            runBlocking { withTimeout(30_000) { TraktAuthRepository.authorizedHeaders(1) } }?.get("Authorization"),
+            runBlocking { withTimeout(30_000) { TraktAuthRepository.credentialForSlot(1).credential?.headers } }?.get("Authorization"),
         )
     }
 
@@ -288,7 +292,7 @@ class TraktFlowOwnerTest {
         needCredentials()
         signInThroughFanOut(1, state("access-x", "refresh-x", "slug-x", expired = true))
         val refresh = fake.hold("/oauth/token", 400, "{}")
-        val lookup = CoroutineScopeForTest.async { TraktAuthRepository.authorizedHeaders(1) }
+        val lookup = CoroutineScopeForTest.async { TraktAuthRepository.credentialForSlot(1).credential?.headers }
         awaitArrived(refresh, "the refresh")
         assertEquals("refresh-x", Regex("\"refresh_token\":\"([^\"]*)\"").find(fake.requestsTo("/oauth/token").single().body)?.groupValues?.get(1))
 
@@ -309,7 +313,7 @@ class TraktFlowOwnerTest {
         needCredentials()
         signInThroughFanOut(1, state("access-x", "refresh-x", "slug-x", expired = true))
         val refresh = fake.hold("/oauth/token", 200, tokenJson("access-x2", "refresh-x2"))
-        val lookup = CoroutineScopeForTest.async { TraktAuthRepository.authorizedHeaders(1) }
+        val lookup = CoroutineScopeForTest.async { TraktAuthRepository.credentialForSlot(1).credential?.headers }
         awaitArrived(refresh, "the refresh")
 
         wipe()
@@ -341,7 +345,7 @@ class TraktFlowOwnerTest {
         assertEquals(listOf("/oauth/token"), paths())
         assertTrue(TraktAuthStorage.loadPayload(1).isNullOrBlank(), "slot 1 storage was written after the wipe: ${TraktAuthStorage.loadPayload(1)}")
         assertFalse(TraktAuthRepository.isAuthenticated.value, "X was resurrected in memory")
-        assertNull(TraktAuthRepository.currentUserSlug())
+        assertNull(TraktAuthRepository.currentAccountSlug())
     }
 
     // ---- 7. kept case: a same-slot reload keeps the rotated refresh token --------------------
@@ -353,13 +357,13 @@ class TraktFlowOwnerTest {
         signInThroughFanOut(1, state("access-x", "refresh-x", "slug-x", expired = true))
         val open = IdentityRuntime.snapshot()
         val refresh = fake.hold("/oauth/token", 200, tokenJson("access-x2", "refresh-x2"))
-        val lookup = CoroutineScopeForTest.async { TraktAuthRepository.authorizedHeaders(1) }
+        val lookup = CoroutineScopeForTest.async { TraktAuthRepository.credentialForSlot(1).credential?.headers }
         awaitArrived(refresh, "the refresh")
 
         switchTo(2, open)
-        assertEquals("slug-2", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-2", TraktAuthRepository.currentAccountSlug())
         switchTo(1, open)
-        assertEquals("slug-x", TraktAuthRepository.currentUserSlug(), "the same stored sign-in is back")
+        assertEquals("slug-x", TraktAuthRepository.currentAccountSlug(), "the same stored sign-in is back")
         refresh.release()
         val headers = runBlocking { withTimeout(30_000) { lookup.await() } }
         drainTraktAuthLaunches()
@@ -371,7 +375,7 @@ class TraktFlowOwnerTest {
         assertEquals("access-x2", stored.accessToken)
         assertEquals(
             "Bearer access-x2",
-            runBlocking { withTimeout(30_000) { TraktAuthRepository.authorizedHeaders(1) } }?.get("Authorization"),
+            runBlocking { withTimeout(30_000) { TraktAuthRepository.credentialForSlot(1).credential?.headers } }?.get("Authorization"),
             "and memory",
         )
         assertEquals(listOf("/oauth/token"), paths(), "no second refresh")
@@ -388,10 +392,10 @@ class TraktFlowOwnerTest {
         val refusal: Throwable? = runBlocking {
             // UNDISPATCHED: each call runs on this thread up to its first suspension, so A is parked
             // at the fake (it holds the refresh mutex) and B is parked on the mutex, with no timing.
-            val a = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { TraktAuthRepository.authorizedHeaders(1) }
+            val a = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { TraktAuthRepository.credentialForSlot(1).credential?.headers }
             awaitArrived(refresh, "A's refresh")
             val b = async(start = CoroutineStart.UNDISPATCHED) {
-                runCatching { TraktAuthRepository.authorizedHeadersChecked(1) }
+                runCatching { TraktAuthRepository.credentialForSlot(1).orThrow()?.headers }
             }
             assertFalse(b.isCompleted, "B must be waiting on the refresh mutex, not finished")
             closedByAuthWindow()
@@ -404,6 +408,32 @@ class TraktFlowOwnerTest {
         assertEquals(1, fake.requestsTo("/oauth/token").size, "B must send nothing: ${fake.requests.map { it.path + " from " + it.caller }}")
         assertEquals(listOf("/oauth/token"), paths())
         assertTrue(refusal is TraktHeadersRefused, "B's checked lookup must be refused, got $refusal")
+    }
+
+    // ---- 9. T-B9 (HQ = A): a refresh across a switch is dropped, as at beta.30 ------------------
+
+    @Test
+    fun tB9_aRefreshAnsweredAfterASwitchIsDroppedAndSendsNothing() {
+        needCredentials()
+        TraktAuthStorage.savePayload(2, payload(state("access-2", "refresh-2", "slug-2", expired = false)))
+        signInThroughFanOut(1, state("access-x", "refresh-x", "slug-x", expired = true))
+        val open = IdentityRuntime.snapshot()
+        val refresh = fake.hold("/oauth/token", 200, tokenJson("access-x2", "refresh-x2"))
+        val lookup = CoroutineScopeForTest.async { TraktAuthRepository.credentialForSlot(1).credential?.headers }
+        awaitArrived(refresh, "the refresh")
+
+        switchTo(2, open)
+        refresh.release()
+        val headers = runBlocking { withTimeout(30_000) { lookup.await() } }
+        drainTraktAuthLaunches()
+
+        assertNull(headers, "the answer reaches no caller (WriteRefused)")
+        assertEquals(listOf("/oauth/token"), paths(), "nothing is sent with the rotated token")
+        val stored = json.decodeFromString<TraktAuthState>(TraktAuthStorage.loadPayload(1).orEmpty())
+        // Pins today's outcome: the rotated tokens are dropped and slot 1 keeps the refresh token Trakt has now spent.
+        assertEquals("refresh-x", stored.refreshToken)
+        assertEquals("slug-2", TraktAuthRepository.currentAccountSlug(), "slot 2's sign-in is untouched")
+        assertEquals("refresh-2", json.decodeFromString<TraktAuthState>(TraktAuthStorage.loadPayload(2).orEmpty()).refreshToken)
     }
 
     private object CoroutineScopeForTest {

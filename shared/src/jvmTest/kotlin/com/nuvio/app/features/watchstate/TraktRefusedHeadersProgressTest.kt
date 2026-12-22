@@ -1,4 +1,10 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.features.watchstate
+
+import com.nuvio.app.features.trakt.TraktCredentialFixture
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import com.nuvio.app.features.trakt.TraktSettingsRepository
 import com.nuvio.app.features.tracking.WatchProgressSource
@@ -81,7 +87,7 @@ class TraktRefusedHeadersProgressTest {
     /** A previously published, non-empty state: a real refresh first (fake seams), then seeded entries over it. */
     private fun publishPreviousState() = runBlocking {
         withTimeout(60_000) {
-            repo.headersProvider = { mapOf("Authorization" to "Bearer previous") }
+            repo.headersProvider = { TraktCredentialFixture.answer(mapOf("Authorization" to "Bearer previous")) }
             repo.authenticatedProvider = { true }
             repo.getHook = { _, _ -> "[]" }
             repo.rawHook = { _, url, _, _ -> response(url, 200, "[]") }
@@ -126,7 +132,7 @@ class TraktRefusedHeadersProgressTest {
         // Loaded as the fan-out's own step, which always re-reads storage: a job still running from an
         // earlier test may have loaded slot 1 before the seed, and a plain ensureLoaded would keep that.
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
-        assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-1", TraktAuthRepository.currentAccountSlug())
         // The load above refreshes the seeded expired sign-in on the repository's own scope; let it
         // finish before the test starts counting requests.
         drainTraktAuthLaunches()
@@ -207,8 +213,8 @@ class TraktRefusedHeadersProgressTest {
     fun checkedLookupThrowsWhereTheUncheckedOneReturnsNull() = runBlocking {
         withTimeout(60_000) {
             activeSlotMovedOn()
-            assertFailsWith<TraktHeadersRefused> { TraktAuthRepository.authorizedHeadersChecked() }
-            assertNull(TraktAuthRepository.authorizedHeaders(), "every other caller still sees null")
+            assertFailsWith<TraktHeadersRefused> { TraktAuthRepository.credentialForCurrent().orThrow()?.headers }
+            assertNull(TraktAuthRepository.credentialForCurrent().credential?.headers, "every other caller still sees null")
             assertTrue(fake.requests.isEmpty())
         }
     }
@@ -218,14 +224,14 @@ class TraktRefusedHeadersProgressTest {
         withTimeout(60_000) {
             // Open, admitted, the refresh really fails.
             fake.reply("/oauth/token", 500, "{}")
-            assertNull(TraktAuthRepository.authorizedHeadersChecked())
-            assertNull(TraktAuthRepository.authorizedHeaders())
+            assertNull(TraktAuthRepository.credentialForCurrent().orThrow()?.headers)
+            assertNull(TraktAuthRepository.credentialForCurrent().credential?.headers)
             // Open, no sign-in at all.
             TraktAuthStorage.savePayload(1, "")
             TraktAuthRepository.clearLocalState()
             TraktAuthRepository.ensureLoaded(1)
-            assertNull(TraktAuthRepository.authorizedHeadersChecked())
-            assertNull(TraktAuthRepository.authorizedHeaders())
+            assertNull(TraktAuthRepository.credentialForCurrent().orThrow()?.headers)
+            assertNull(TraktAuthRepository.credentialForCurrent().credential?.headers)
         }
     }
 

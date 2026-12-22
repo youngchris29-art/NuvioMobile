@@ -1,4 +1,8 @@
+@file:OptIn(CurrentProfileCredentials::class)
+
 package com.nuvio.app.features.watchstate
+
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 
 import com.nuvio.app.features.trakt.TraktSettingsRepository
 import com.nuvio.app.features.library.LibrarySourceMode
@@ -134,7 +138,7 @@ class WatchedRefusedHeadersTest {
         // Loaded as the fan-out's own step, which always re-reads storage: a job still running from an
         // earlier test may have loaded slot 1 before the seed, and a plain ensureLoaded would keep that.
         CredentialContext.during(1) { TraktAuthRepository.onProfileChanged(1, it) }
-        assertEquals("slug-1", TraktAuthRepository.currentUserSlug())
+        assertEquals("slug-1", TraktAuthRepository.currentAccountSlug())
         // The load above refreshes the seeded expired sign-in on the repository's own scope; let it
         // finish, then drop its request, so each test sees only what the test itself sends.
         drainTraktAuthLaunches()

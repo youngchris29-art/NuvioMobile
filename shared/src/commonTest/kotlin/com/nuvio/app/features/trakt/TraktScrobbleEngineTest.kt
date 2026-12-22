@@ -1,5 +1,9 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.core.identity.AccountKey
+import com.nuvio.app.features.watchstate.Incarnation
+import com.nuvio.app.features.watchstate.PlaybackOwner
+import com.nuvio.app.features.watchstate.ProfileRef
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
@@ -23,6 +27,8 @@ class TraktScrobbleEngineTest {
         var slug: String? = null
         val storage = mutableMapOf<Int, String>()
         val calls = mutableListOf<Call>()
+        /** O2 B1a: the bearer each request carried (made-up markers). */
+        val bearers = mutableListOf<String?>()
         val sleeps = mutableListOf<Long>()
         var refreshes = 0
         private var nextId = 0
@@ -34,6 +40,9 @@ class TraktScrobbleEngineTest {
         var onPost: (suspend () -> Unit)? = null
         var throwOnNextCall = false
 
+        /** O2 B1a: the owned path's port (the Slot path above ignores it). */
+        val port = FakeTraktOwnerPort()
+
         val queue = TraktPendingScrobbleStopQueue(
             load = { storage[it] },
             save = { profileId, payload -> storage[profileId] = payload },
@@ -43,12 +52,13 @@ class TraktScrobbleEngineTest {
 
         val engine = TraktScrobbleEngine(
             activeProfileId = { activeProfile },
-            authorizedHeaders = { if (auth.value) mapOf("Authorization" to "Bearer abcdefghijkl") else null },
+            currentCredential = { if (auth.value) TraktCredentialFixture.credential(mapOf("Authorization" to "Bearer abcdefghijkl")) else null },
             isAuthenticated = { auth.value },
             authenticatedChanges = { auth },
             accountSlug = { slug },
             refreshAccount = {},
-            http = { method, url, body, _ ->
+            http = { method, url, body, credential, _ ->
+                bearers += credential.headers["Authorization"]
                 if (throwOnNextCall) {
                     throwOnNextCall = false
                     throw IllegalStateException("boom")
@@ -65,6 +75,7 @@ class TraktScrobbleEngineTest {
                 }
             },
             refreshProgress = { refreshes += 1 },
+            port = port,
             queue = queue,
             now = { nowMs },
             newId = { "id-${nextId++}" },
@@ -86,7 +97,7 @@ class TraktScrobbleEngineTest {
     /** Leaves a stop behind as a killed app would: one transport failure on every attempt. */
     private suspend fun Harness.leaveStopBehind(progress: Float = 40f) {
         postReplies = mutableListOf(null)
-        engine.send(1, "stop", film, progress)
+        engine.send(TraktCallOwner.Slot(1), "stop", film, progress)
         postReplies = mutableListOf(TraktHttpReply(201))
         calls.clear()
         sleeps.clear()
@@ -119,7 +130,7 @@ class TraktScrobbleEngineTest {
     @Test
     fun liveStopIsQueuedThenRemovedAndRefreshes() = runTest {
         val h = harness()
-        h.engine.send(1, "stop", film, 40f)
+        h.engine.send(TraktCallOwner.Slot(1), "stop", film, 40f)
         assertEquals(1, h.posts.size)
         assertTrue(h.pending().isEmpty())
         assertEquals(1, h.refreshes)
@@ -129,7 +140,7 @@ class TraktScrobbleEngineTest {
     fun liveStopRetriesInPlaceAndStaysQueuedWhenItNeverLands() = runTest {
         val h = harness()
         h.postReplies = mutableListOf(null)
-        h.engine.send(1, "stop", film, 40f)
+        h.engine.send(TraktCallOwner.Slot(1), "stop", film, 40f)
         assertEquals(3, h.posts.size)
         assertEquals(1, h.pending().size)
         assertEquals(0, h.refreshes)
@@ -162,7 +173,7 @@ class TraktScrobbleEngineTest {
     @Test
     fun replayIgnoresTheLiveDedupe() = runTest {
         val h = harness()
-        h.engine.send(1, "stop", film, 40f) // delivered: the 8 s dedupe stamp now covers film at 40 %
+        h.engine.send(TraktCallOwner.Slot(1), "stop", film, 40f) // delivered: the 8 s dedupe stamp now covers film at 40 %
         h.calls.clear()
         h.queue.enqueue(
             TraktPendingScrobbleStop(
@@ -172,7 +183,7 @@ class TraktScrobbleEngineTest {
                 item = TraktPendingScrobbleItem.from(film),
                 progress = 40f,
                 createdAtMs = h.nowMs,
-            ),
+            ), TraktPendingScrobbleStopQueue.UNGATED
         )
         h.engine.replay(1)
         assertEquals(1, h.posts.size, "a replay is never deduped away")
@@ -210,7 +221,7 @@ class TraktScrobbleEngineTest {
         h.postReplies = mutableListOf(null, TraktHttpReply(201))
         // While the live stop waits between attempts, a drain runs (auth watcher, profile selection).
         h.onPost = { h.engine.replay(1) }
-        h.engine.send(1, "stop", film, 40f)
+        h.engine.send(TraktCallOwner.Slot(1), "stop", film, 40f)
         assertEquals(2, h.posts.size, "attempt 1 and its retry, no replay of the in-flight entry")
         assertTrue(h.pending().isEmpty())
     }
@@ -267,7 +278,7 @@ class TraktScrobbleEngineTest {
         h.leaveStopBehind()
         h.activeProfile = 3
         h.postReplies = mutableListOf(null)
-        h.engine.send(3, "stop", film.copy(ids = TraktExternalIds(imdb = "tt2")), 30f)
+        h.engine.send(TraktCallOwner.Slot(3), "stop", film.copy(ids = TraktExternalIds(imdb = "tt2")), 30f)
         h.engine.onAccountDataWiped(1..6)
         runCurrent()
         assertTrue(h.storage.isEmpty())
@@ -315,7 +326,7 @@ class TraktScrobbleEngineTest {
                     item = TraktPendingScrobbleItem.from(other),
                     progress = 30f,
                     createdAtMs = h.nowMs,
-                ),
+                ), TraktPendingScrobbleStopQueue.UNGATED
             )
             h.engine.requestReplay(1)
         }
@@ -323,5 +334,93 @@ class TraktScrobbleEngineTest {
         runCurrent()
         assertEquals(2, h.posts.size, "the second request is not lost while the first drain runs")
         assertTrue(h.pending().isEmpty())
+    }
+
+    // ── O2 B1a: the owned send (docs/batch-open-reports-spec-o2.md 2.4.8, 2.5.4, 2.6.9) ──────────
+    // Refs and bearer markers are made up; the port's `holds` stands in for OwnerGate.
+
+    private fun ref(slot: Int, row: String) =
+        ProfileRef(AccountKey.Account("user-fake-$row"), slot, Incarnation.Server("srv-fake-$row"))
+
+    private val ownerA = PlaybackOwner(ref(1, "a"))
+    private val ownerA2 = PlaybackOwner(ref(1, "a2")) // slot 1's signed-in row, replaced
+    private fun bearerOf(owner: PlaybackOwner) = TraktCredentialFixture.headersOf(owner)["Authorization"]
+
+    @Test
+    fun anOwnedStopCarriesItsOwnersCredentialAndRefreshesForItsOwner() = runTest {
+        val h = harness()
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 40f)
+        assertEquals(listOf(bearerOf(ownerA)), h.bearers, "I7: the owner's credential, not the current slot's")
+        assertTrue(h.pending().isEmpty())
+        // T-B14: the post-stop refresh is the owner's (TPR checks the hold), never the unbound one.
+        assertEquals(listOf(ownerA), h.port.refreshed)
+        assertEquals(0, h.refreshes)
+    }
+
+    @Test
+    fun tB6Live_aSwitchJustBeforeTheCredentialReadSendsNothingAndKeepsTheEntry() = runTest {
+        val h = harness()
+        h.port.holds = { it == ownerA }
+        h.port.beforeCredential = { h.port.holds = { it == ownerA2 } }
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 40f)
+        assertTrue(h.posts.isEmpty(), "refused: nothing is sent")
+        assertEquals(listOf(ownerA.ref.queueStamp()), h.pending().map { it.ownerStamp }, "kept for A")
+        assertTrue(h.port.refreshed.isEmpty())
+    }
+
+    @Test
+    fun tB6Live_theSlotPathIsNotAskedForAnOwnedSend() = runTest {
+        val h = harness()
+        h.activeProfile = 2 // the current slot moved on: an owned send does not read it
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 40f)
+        assertEquals(1, h.posts.size)
+        assertEquals(listOf(bearerOf(ownerA)), h.bearers)
+    }
+
+    @Test
+    fun tB22_aReplacedRowsIdenticalStopIsSentNotSkipped() = runTest {
+        val h = harness()
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 40f)
+        h.nowMs += 4_000
+        h.engine.send(TraktCallOwner.Owned(ownerA2), "stop", film, 40f)
+        assertEquals(2, h.posts.size, "the dedupe is keyed by owner, not by slot")
+        assertEquals(bearerOf(ownerA2), h.bearers.last())
+        assertTrue(h.pending().isEmpty(), "removed once Trakt answered")
+    }
+
+    @Test
+    fun tB28Live_thesameOwnersNearStopIsSkippedAndStaysQueued() = runTest {
+        val h = harness()
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 40f)
+        h.nowMs += 7_999
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 41.5f)
+        assertEquals(1, h.posts.size, "1.5 points within 8 s is skipped")
+        assertEquals(listOf(41.5f), h.pending().map { it.progress }, "a skipped stop stays queued (B24)")
+    }
+
+    @Test
+    fun tB28Live_1Point6PointsAwayIsSent() = runTest {
+        val h = harness()
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 40f)
+        h.nowMs += 7_999
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 41.6f)
+        assertEquals(2, h.posts.size)
+    }
+
+    @Test
+    fun tB28Live_theSameStop8SecondsLaterIsSent() = runTest {
+        val h = harness()
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 40f)
+        h.nowMs += 8_000
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 41.5f)
+        assertEquals(2, h.posts.size)
+    }
+
+    @Test
+    fun anOwnedStartRefusedForItsOwnerSendsNothing() = runTest {
+        val h = harness()
+        h.port.holds = { false }
+        h.engine.send(TraktCallOwner.Owned(ownerA), "start", film, 5f)
+        assertTrue(h.posts.isEmpty())
     }
 }

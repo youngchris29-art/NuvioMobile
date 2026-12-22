@@ -1,5 +1,6 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 import com.nuvio.app.core.i18n.StringKey
 import com.nuvio.app.core.i18n.resourceString
 
@@ -65,7 +66,8 @@ object TraktCommentsRepository {
             }
         }
 
-        val headers = TraktAuthRepository.authorizedHeaders()
+        @OptIn(CurrentProfileCredentials::class)
+        val headers = TraktAuthRepository.credentialForCurrent().credential?.headers
             ?: return TraktCommentsPage(emptyList(), page, 0, 0)
 
         val endpoint = when (target.type) {
@@ -172,7 +174,8 @@ object TraktCommentsRepository {
         type: TraktCommentsType,
         tmdbId: Int,
     ): ResolvedCommentsTarget? {
-        val headers = TraktAuthRepository.authorizedHeaders() ?: return null
+        @OptIn(CurrentProfileCredentials::class)
+        val headers = TraktAuthRepository.credentialForCurrent().credential?.headers ?: return null
         val url = "https://api.trakt.tv/search/tmdb/$tmdbId?type=${type.apiValue}"
         return try {
             val responseText = httpGetTextWithHeaders(url, headers)

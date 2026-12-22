@@ -8,8 +8,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.Json
 
 /*
  * BUG-220: a write-ahead queue for Trakt `/scrobble/stop`.
@@ -132,6 +130,11 @@ data class TraktPendingScrobbleStop(
     val accountSlug: String? = null,
     /** BUG-231: written while the session was still playing (no stop was ever sent for it). */
     val provisional: Boolean = false,
+    /**
+     * O2 B1a (2.2 B3): the owner's `ProfileRef.queueStamp()`; null only in entries written before O2.
+     * Serialised to this TV's queue file only, never logged.
+     */
+    val ownerStamp: String? = null,
 )
 
 /**
@@ -165,7 +168,6 @@ class TraktPendingScrobbleStopQueue(
     val maxPausedAgeMs: Long = DEFAULT_MAX_PAUSED_AGE_MS,
 ) {
     private val mutex = Mutex()
-    private val serializer = ListSerializer(TraktPendingScrobbleStop.serializer())
 
     @Volatile
     private var globalGeneration = 0L
@@ -188,44 +190,48 @@ class TraktPendingScrobbleStopQueue(
         if (progress >= TRAKT_WATCHED_PROGRESS) maxWatchedAgeMs else maxPausedAgeMs
 
     /**
-     * Persists [stop]. An older entry for the same item and profile is superseded (a replayed old
-     * stop must never overwrite a newer position); expired entries are pruned; at most
-     * [maxPerProfile] newest entries are kept.
+     * Persists [stop] when [gate] holds (I6). An older entry for the same item and profile is
+     * superseded (a replayed old stop must never overwrite a newer position), whatever its stamp;
+     * expired entries are pruned; at most [maxPerProfile] newest entries are kept. True when written:
+     * false when refused, stale, or [stop]'s id is already queued (2.6.5).
      */
-    suspend fun enqueue(stop: TraktPendingScrobbleStop) = mutate(stop.profileId) { stored ->
-        val kept = prune(stored.filterNot { it.itemKey == stop.itemKey })
-        (kept + stop).sortedBy { it.createdAtMs }.takeLast(maxPerProfile)
+    suspend fun enqueue(stop: TraktPendingScrobbleStop, gate: () -> Boolean): Boolean = mutate(stop.profileId, gate) { stored ->
+        PendingStopListOps.enqueue(stored, stop, now(), maxPerProfile, ::maxAgeFor)
     }
 
-    /** The profile's live entries, oldest first. Persists the pruning when anything expired. */
+    /**
+     * The profile's live entries, oldest first. Persists the pruning when anything expired (the
+     * drain's, B2); a corrupt payload reads as empty and is left for the next bound write (I11).
+     */
     suspend fun pending(profileId: Int): List<TraktPendingScrobbleStop> = mutex.withLock {
         val gen = generationOf(profileId)
         val stored = read(profileId)
-        val pruned = prune(stored).sortedBy { it.createdAtMs }
+        val pruned = PendingStopListOps.prune(stored, now(), ::maxAgeFor).sortedBy { it.createdAtMs }
         if (pruned.size != stored.size && gen == generationOf(profileId)) write(profileId, pruned)
         pruned
     }
 
-    suspend fun contains(profileId: Int, id: String): Boolean = mutex.withLock {
-        read(profileId).any { it.id == id }
+    suspend fun contains(profileId: Int, key: PendingStopKey): Boolean = mutex.withLock {
+        read(profileId).any { it.key == key }
     }
 
-    suspend fun remove(profileId: Int, id: String) = mutate(profileId) { stored ->
-        stored.filterNot { it.id == id }.takeIf { it.size != stored.size }
+    suspend fun remove(profileId: Int, key: PendingStopKey, gate: () -> Boolean): Boolean = mutate(profileId, gate) { stored ->
+        PendingStopListOps.remove(stored, key)
     }
 
-    /** Counts one HTTP failure; drops the entry once it reaches [maxAttempts]. True when kept. */
-    suspend fun recordFailedAttempt(profileId: Int, id: String, maxAttempts: Int): Boolean {
-        var kept = false
-        mutate(profileId) { stored ->
-            val entry = stored.firstOrNull { it.id == id } ?: return@mutate null
-            val attempts = entry.attempts + 1
-            kept = attempts < maxAttempts
-            if (kept) {
-                stored.map { if (it.id == id) it.copy(attempts = attempts) else it }
-            } else {
-                stored.filterNot { it.id == id }
-            }
+    /**
+     * R4 / I10: Trakt answered the entry with [key] and [stamp]: exactly that one is removed. No owner
+     * gate (the answer is the owner's whoever is current now); the generation check still applies.
+     */
+    suspend fun acknowledge(profileId: Int, key: PendingStopKey, stamp: String?): Boolean = mutate(profileId, UNGATED) { stored ->
+        PendingStopListOps.acknowledge(stored, key, stamp)
+    }
+
+    /** Counts one HTTP failure when [gate] holds; drops the entry once it reaches [maxAttempts]. True when kept. */
+    suspend fun recordFailedAttempt(profileId: Int, key: PendingStopKey, maxAttempts: Int, gate: () -> Boolean): Boolean {
+        var kept = true // a refused write leaves the entry where it is
+        mutate(profileId, gate) { stored ->
+            PendingStopListOps.failedAttempt(stored, key, maxAttempts).also { kept = it.kept }.write
         }
         return kept
     }
@@ -258,42 +264,41 @@ class TraktPendingScrobbleStopQueue(
         profileIds.forEach(clear)
     }
 
+    /**
+     * O2 B1a (B3, I6, I12): the queue mutex, then one commit section that asks [gate], reads, decides
+     * and writes, so a switch cannot land between the check and the write. The section never
+     * suspends; the generation check keeps a wipe since the call began. True when written.
+     */
     private suspend fun mutate(
         profileId: Int,
-        block: (List<TraktPendingScrobbleStop>) -> List<TraktPendingScrobbleStop>?,
-    ) = mutex.withLock {
+        gate: () -> Boolean,
+        block: (List<TraktPendingScrobbleStop>) -> PendingStopWrite,
+    ): Boolean = mutex.withLock {
         val gen = generationOf(profileId)
-        val updated = block(read(profileId)) ?: return@withLock
-        if (gen == generationOf(profileId)) write(profileId, updated)
-    }
-
-    private fun prune(entries: List<TraktPendingScrobbleStop>): List<TraktPendingScrobbleStop> {
-        val nowMs = now()
-        return entries.filter { nowMs - it.createdAtMs <= maxAgeFor(it.progress) }
-    }
-
-    private fun read(profileId: Int): List<TraktPendingScrobbleStop> {
-        val raw = load(profileId)?.takeIf(String::isNotBlank) ?: return emptyList()
-        return try {
-            json.decodeFromString(serializer, raw).filter { it.profileId == profileId }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            // An undecodable payload can never be replayed; drop it rather than fail forever.
-            clear(profileId)
-            emptyList()
+        IdentityLocks.withCommit {
+            if (!gate()) return@withCommit false
+            val updated = block(read(profileId)) as? PendingStopWrite.Write ?: return@withCommit false
+            if (gen != generationOf(profileId)) return@withCommit false
+            CredentialLoadGate.timed("trakt", "pendingStops") { write(profileId, updated.entries) }
+            true
         }
     }
 
+    /** R5 / I11: pure; an undecodable payload reads as empty and is overwritten by the next bound write. */
+    private fun read(profileId: Int): List<TraktPendingScrobbleStop> =
+        (PendingStopCodec.decode(load(profileId), profileId) as? PendingStopRead.Decoded)?.entries.orEmpty()
+
     private fun write(profileId: Int, entries: List<TraktPendingScrobbleStop>) {
-        if (entries.isEmpty()) clear(profileId) else save(profileId, json.encodeToString(serializer, entries))
+        if (entries.isEmpty()) clear(profileId) else save(profileId, PendingStopCodec.encode(entries))
     }
 
     companion object {
+        /** The replay's writes and the Slot path (beta.30's, B14, B26): no owner gate until B2. */
+        val UNGATED: () -> Boolean = { true }
+
         const val DEFAULT_MAX_PER_PROFILE = 10
         const val DEFAULT_MAX_WATCHED_AGE_MS = 24L * 60 * 60 * 1000
         const val DEFAULT_MAX_PAUSED_AGE_MS = 48L * 60 * 60 * 1000
-        private val json = Json { ignoreUnknownKeys = true }
     }
 }
 
@@ -302,7 +307,7 @@ enum class TraktScrobbleDelivery {
     /** 2xx or 409 (already scrobbled): delete the entry. */
     SENT,
 
-    /** Deduped against an identical stop that was just delivered: delete the entry. */
+    /** Deduped against an identical stop that was just delivered: kept for the replay (I10, B24). */
     SKIPPED,
 
     /** No Trakt auth for the profile yet, or the profile is no longer active: keep, stop draining. */
@@ -367,28 +372,46 @@ class TraktScrobbleStopOutbox(
     val clockSlackMs: Long = DEFAULT_CLOCK_SLACK_MS,
     /** BUG-231: the least time between two provisional writes of one session. */
     val provisionalIntervalMs: Long = DEFAULT_PROVISIONAL_INTERVAL_MS,
+    /** O2 B1a: the live calls of an owned viewing (gate, connection); the Slot path uses the lambdas above. */
+    private val port: TraktOwnerPort,
 ) {
+    /** O2 B1a: how a live write is made for [owner]: its gate, whether it is connected, its slug and stamp. */
+    private class LiveWriter(val gate: () -> Boolean, val connected: Boolean, val accountSlug: String?, val stamp: String?)
+
+    private fun writerFor(owner: TraktCallOwner): LiveWriter = when (owner) {
+        is TraktCallOwner.Owned -> {
+            val connection = port.connection(owner.owner)
+            LiveWriter({ port.holds(owner.owner) }, connection != null, connection?.accountSlug, owner.owner.ref.queueStamp())
+        }
+        is TraktCallOwner.Slot ->
+            LiveWriter(TraktPendingScrobbleStopQueue.UNGATED, isConnected(owner.profileId), accountSlug(), stamp = null)
+    }
+
     private val drainMutex = Mutex()
     // Orders a session's provisional writes against its closing stop: a write that was already
     // under way when the stop arrives finishes first, so it can never supersede the stop's entry.
     private val sessionMutex = Mutex()
 
-    /** The open session's own provisional entry: which session, the entry's id, when it was written. */
-    private data class ProvisionalWrite(val profileId: Int, val itemKey: String, val id: String, val atMs: Long)
+    /** The open session's own provisional entry: whose session, the entry's key, when it was written. */
+    private data class ProvisionalWrite(val owner: TraktCallOwner, val key: PendingStopKey, val atMs: Long)
 
     // Guarded by [sessionMutex]. Only what THIS process wrote: a provisional entry found in
     // storage from an earlier, killed session of the same item is never this session's to drop.
     private var lastProvisional: ProvisionalWrite? = null
     private val inFlightMutex = Mutex()
-    private val inFlight = mutableSetOf<String>()
+    private val inFlight = mutableSetOf<PendingStopKey>()
 
-    // The item a live `start` opened and no `stop` closed yet: the drain leaves its old entry
-    // alone so a replay cannot end the session that is playing right now.
+    // The item a live `start` opened and no `stop` closed yet, and whose (O2 B1a: the owner, so a
+    // replaced row's session is another's). The drain leaves its old entry alone so a replay cannot
+    // end the session that is playing right now; it compares the slot (B2 compares the owner).
     @Volatile
-    private var openSession: Pair<Int, String>? = null
+    private var openSession: Pair<TraktCallOwner, String>? = null
 
-    fun onSessionStarted(profileId: Int, itemKey: String) {
-        openSession = profileId to itemKey
+    private fun openFor(profileId: Int, itemKey: String): Boolean =
+        openSession?.let { (owner, key) -> owner.profileId == profileId && key == itemKey } == true
+
+    fun onSessionStarted(owner: TraktCallOwner, itemKey: String) {
+        openSession = owner to itemKey
     }
 
     /**
@@ -401,18 +424,21 @@ class TraktScrobbleStopOutbox(
      * dropped. The drain leaves the open session's entry alone, so it is replayed only once that
      * session is gone. True when an entry was written.
      */
-    suspend fun noteSessionProgress(profileId: Int, item: TraktScrobbleItem, progress: Float): Boolean =
+    suspend fun noteSessionProgress(owner: TraktCallOwner, item: TraktScrobbleItem, progress: Float): Boolean =
         sessionMutex.withLock {
-            if (openSession != (profileId to item.itemKey)) return@withLock false
-            val own = lastProvisional?.takeIf { it.profileId == profileId && it.itemKey == item.itemKey }
+            if (openSession != (owner to item.itemKey)) return@withLock false
+            val profileId = owner.profileId
+            val own = lastProvisional?.takeIf { it.owner == owner && it.key.itemKey == item.itemKey }
+            val writer = writerFor(owner)
             if (progress < MIN_QUEUED_PROGRESS) {
                 if (own != null) {
-                    queue.remove(profileId, own.id)
+                    // O2 B1a (I6): refused once the owner no longer holds; the entry stays for its owner.
+                    queue.remove(profileId, own.key, writer.gate)
                     lastProvisional = null
                 }
                 return@withLock false
             }
-            if (!isConnected(profileId)) return@withLock false
+            if (!writer.connected) return@withLock false
             val nowMs = now()
             if (own != null && nowMs >= own.atMs && nowMs - own.atMs < provisionalIntervalMs) return@withLock false
             val entry = TraktPendingScrobbleStop(
@@ -422,13 +448,14 @@ class TraktScrobbleStopOutbox(
                 item = TraktPendingScrobbleItem.from(item),
                 progress = progress,
                 createdAtMs = nowMs,
-                accountSlug = accountSlug(),
+                accountSlug = writer.accountSlug,
                 provisional = true,
+                ownerStamp = writer.stamp,
             )
             // Supersedes any older entry for the item, an earlier killed session's included: this
             // session's position is the newer one.
-            queue.enqueue(entry)
-            lastProvisional = ProvisionalWrite(profileId, item.itemKey, entry.id, nowMs)
+            if (!queue.enqueue(entry, writer.gate)) return@withLock false
+            lastProvisional = ProvisionalWrite(owner, entry.key, nowMs)
             true
         }
 
@@ -444,21 +471,24 @@ class TraktScrobbleStopOutbox(
      * entry is in flight, and a drain leaves it alone.
      */
     suspend fun sendStop(
-        profileId: Int,
+        owner: TraktCallOwner,
         item: TraktScrobbleItem,
         progress: Float,
         deliver: suspend (TraktScrobbleItem, Float) -> TraktScrobbleDelivery,
     ): TraktScrobbleDelivery {
+        val profileId = owner.profileId
+        var refused = false
         val entry = sessionMutex.withLock {
-            if (openSession == (profileId to item.itemKey)) openSession = null
-            val own = lastProvisional?.takeIf { it.profileId == profileId && it.itemKey == item.itemKey }
+            if (openSession == (owner to item.itemKey)) openSession = null
+            val own = lastProvisional?.takeIf { it.owner == owner && it.key.itemKey == item.itemKey }
             lastProvisional = null
-            if (progress < MIN_QUEUED_PROGRESS || !isConnected(profileId)) {
+            val writer = writerFor(owner)
+            if (progress < MIN_QUEUED_PROGRESS || !writer.connected) {
                 // BUG-231: this stop is the session's real end; the provisional position this
                 // session wrote (the placeholder or live stream that closes at 0 % included) must
                 // not be replayed. An entry left by an earlier, killed session of the same item is
                 // not this session's: it stays for the drain.
-                if (own != null) queue.remove(profileId, own.id)
+                if (own != null) queue.remove(profileId, own.key, writer.gate)
                 return@withLock null
             }
             val stop = TraktPendingScrobbleStop(
@@ -468,20 +498,31 @@ class TraktScrobbleStopOutbox(
                 item = TraktPendingScrobbleItem.from(item),
                 progress = progress,
                 createdAtMs = now(),
-                accountSlug = accountSlug(),
+                accountSlug = writer.accountSlug,
+                ownerStamp = writer.stamp,
             )
-            inFlightMutex.withLock { inFlight += stop.id }
-            // Supersedes the session's provisional entry (same item).
-            queue.enqueue(stop)
+            inFlightMutex.withLock { inFlight += stop.key }
+            // Supersedes the session's provisional entry (same item). O2 B1a (I6, T-B1, T-B19): a
+            // write its owner no longer holds is refused, and the stop is then neither queued nor sent.
+            if (!queue.enqueue(stop, writer.gate)) {
+                inFlightMutex.withLock { inFlight -= stop.key }
+                refused = true
+                return@withLock null
+            }
             stop
-        } ?: return deliver(item, progress)
+        }
+        if (refused) {
+            log("[WatchState] tracker skipped provider=trakt reason=owner site=stopQueue slot=$profileId")
+            return TraktScrobbleDelivery.NOT_READY
+        }
+        if (entry == null) return deliver(item, progress)
         try {
             log("Trakt pending stop queued id=${entry.id} profile=$profileId item=${entry.itemKey} progress=${formatProgress(progress)}")
             val result = deliver(item, progress)
-            resolve(entry, result, replay = false)
+            resolve(entry, result, replay = false, owner = owner)
             return result
         } finally {
-            inFlightMutex.withLock { inFlight -= entry.id }
+            inFlightMutex.withLock { inFlight -= entry.key }
         }
     }
 
@@ -509,13 +550,13 @@ class TraktScrobbleStopOutbox(
             var accountRefreshed = false
             for (entry in entries) {
                 if (activeProfileId() != profileId) break
-                if (openSession == (profileId to entry.itemKey)) continue
-                if (inFlightMutex.withLock { entry.id in inFlight }) continue
+                if (openFor(profileId, entry.itemKey)) continue
+                if (inFlightMutex.withLock { entry.key in inFlight }) continue
                 // A live stop for the same item may have superseded this entry since the snapshot.
-                if (!queue.contains(profileId, entry.id)) continue
+                if (!queue.contains(profileId, entry.key)) continue
                 val item = entry.item.toScrobbleItem()
                 if (item == null) {
-                    queue.remove(profileId, entry.id)
+                    queue.remove(profileId, entry.key, TraktPendingScrobbleStopQueue.UNGATED)
                     dropped += 1
                     continue
                 }
@@ -532,7 +573,7 @@ class TraktScrobbleStopOutbox(
                         return@withLock result(profileId, sent, dropped, superseded)
                     }
                     if (!current.equals(expected, ignoreCase = true)) {
-                        queue.remove(profileId, entry.id)
+                        queue.remove(profileId, entry.key, TraktPendingScrobbleStopQueue.UNGATED)
                         log("Trakt pending stop replay dropped id=${entry.id}: queued for another Trakt account")
                         dropped += 1
                         continue
@@ -544,7 +585,7 @@ class TraktScrobbleStopOutbox(
                         return@withLock result(profileId, sent, dropped, superseded)
                     }
                     Verdict.ALREADY_PLAYED, Verdict.ALREADY_PAUSED, Verdict.NEWER_ON_TRAKT -> {
-                        queue.remove(profileId, entry.id)
+                        queue.remove(profileId, entry.key, TraktPendingScrobbleStopQueue.UNGATED)
                         log("Trakt pending stop replay skipped id=${entry.id}: ${verdict.reason} (removed)")
                         superseded += 1
                         continue
@@ -556,11 +597,11 @@ class TraktScrobbleStopOutbox(
                 // one especially): look again, ordered against [sendStop] and
                 // [noteSessionProgress], right before sending.
                 val stillOurs = sessionMutex.withLock {
-                    openSession != (profileId to entry.itemKey) && queue.contains(profileId, entry.id)
+                    !openFor(profileId, entry.itemKey) && queue.contains(profileId, entry.key)
                 }
                 if (!stillOurs) continue
                 val result = deliver(item, entry.progress)
-                when (resolve(entry, result, replay = true)) {
+                when (resolve(entry, result, replay = true, owner = TraktCallOwner.Slot(profileId))) {
                     Resolution.REMOVED_SENT -> sent += 1
                     Resolution.REMOVED_DROPPED -> dropped += 1
                     Resolution.KEPT -> Unit
@@ -640,20 +681,30 @@ class TraktScrobbleStopOutbox(
 
     private enum class Resolution { REMOVED_SENT, REMOVED_DROPPED, KEPT }
 
+    /**
+     * What Trakt's answer does to [entry]. O2 B1a (R4, I10): an answer removes exactly that entry by
+     * key and stamp, with no owner gate; `SKIPPED` is not an answer and keeps it (B24); a counted
+     * failure is a live write, gated by [owner] (the replay's is ungated until B2).
+     */
     private suspend fun resolve(
         entry: TraktPendingScrobbleStop,
         result: TraktScrobbleDelivery,
         replay: Boolean,
+        owner: TraktCallOwner,
     ): Resolution {
         val stage = if (replay) "replayed" else "live"
         return when (result) {
-            TraktScrobbleDelivery.SENT, TraktScrobbleDelivery.SKIPPED -> {
-                queue.remove(entry.profileId, entry.id)
+            TraktScrobbleDelivery.SENT -> {
+                queue.acknowledge(entry.profileId, entry.key, entry.ownerStamp)
                 log("Trakt pending stop $stage ok id=${entry.id} result=$result (removed)")
                 Resolution.REMOVED_SENT
             }
+            TraktScrobbleDelivery.SKIPPED -> {
+                log("Trakt pending stop $stage skipped id=${entry.id}: a near-identical stop was just sent (kept)")
+                Resolution.KEPT
+            }
             TraktScrobbleDelivery.REJECTED -> {
-                queue.remove(entry.profileId, entry.id)
+                queue.acknowledge(entry.profileId, entry.key, entry.ownerStamp)
                 log("Trakt pending stop $stage rejected id=${entry.id} (dropped)")
                 Resolution.REMOVED_DROPPED
             }
@@ -662,11 +713,17 @@ class TraktScrobbleStopOutbox(
                 Resolution.KEPT
             }
             TraktScrobbleDelivery.RETRYABLE -> {
-                val kept = queue.recordFailedAttempt(entry.profileId, entry.id, maxReplayAttempts)
+                val gate = if (replay) TraktPendingScrobbleStopQueue.UNGATED else writerGate(owner)
+                val kept = queue.recordFailedAttempt(entry.profileId, entry.key, maxReplayAttempts, gate)
                 log("Trakt pending stop $stage failed id=${entry.id} (${if (kept) "kept" else "dropped after $maxReplayAttempts attempts"})")
                 if (kept) Resolution.KEPT else Resolution.REMOVED_DROPPED
             }
         }
+    }
+
+    private fun writerGate(owner: TraktCallOwner): () -> Boolean = when (owner) {
+        is TraktCallOwner.Owned -> { { port.holds(owner.owner) } }
+        is TraktCallOwner.Slot -> TraktPendingScrobbleStopQueue.UNGATED
     }
 
     private fun formatProgress(progress: Float): String {

@@ -1912,7 +1912,13 @@ final class MPVTVPlayerViewController: UIViewController {
         // open a Trakt session — mirrors the shared short-placeholder guard.
         if WatchingPoliciesKt.isShortPlaceholderDuration(durationMs: Int64(state.durationSec * 1000)) { return }
         traktScrobbleRequested = true
+        // O2 B1a (B12, IK = A): an unowned viewing makes no Trakt call at all.
+        guard let owner = context.owner else {
+            print(PlaybackProgressRecorder.unownedSkipLine)
+            return
+        }
         TraktScrobbleRepository.shared.buildItem(
+            owner: owner,
             contentType: context.contentType,
             parentMetaId: context.parentMetaId,
             videoId: context.videoId,
@@ -1939,7 +1945,7 @@ final class MPVTVPlayerViewController: UIViewController {
                 // Code r6-3: through the order, so a stop never overtakes this start.
                 self.traktOrder.start(percent: self.currentProgressPercent()) { percent, done in
                     TraktScrobbleRepository.shared.scrobbleStart(
-                        profileId: ActiveProfileProvider.shared.activeProfileId, item: item, progressPercent: percent
+                        owner: owner, item: item, progressPercent: percent
                     ) { _ in Task { @MainActor in done() } }
                 }
             }
@@ -1984,10 +1990,12 @@ final class MPVTVPlayerViewController: UIViewController {
         // a replaced controller's stop holds the chain, which keeps the order alive, until it completed.
         let percent = Float(TrackerScrobblePolicy.stopPercent(positionSec: atSec, durationSec: state.durationSec,
                                                               isLive: holdsLiveProgress))
-        let send: TraktScrobbleOrder.Send? = item.map { item in
-            { percent, done in
+        // O2 B1a: an item exists only for an owned viewing; the stop carries that owner.
+        var send: TraktScrobbleOrder.Send?
+        if let item, let owner = context.owner {
+            send = { percent, done in
                 TraktScrobbleRepository.shared.scrobbleStop(
-                    profileId: ActiveProfileProvider.shared.activeProfileId, item: item, progressPercent: percent
+                    owner: owner, item: item, progressPercent: percent
                 ) { _ in Task { @MainActor in done() } }
             }
         }
@@ -2748,9 +2756,9 @@ final class MPVTVPlayerViewController: UIViewController {
         // (throttled in the outbox, nothing is sent) so a crash or force-quit still leaves one for
         // the next launch. Before the resume gate on purpose: a stream that turns out live (or a
         // placeholder clip) reports 0 here, which makes the outbox drop what this session wrote.
-        if let item = traktScrobbleItem {
+        if let item = traktScrobbleItem, let owner = context.owner {
             TraktScrobbleRepository.shared.noteSessionProgress(
-                profileId: ActiveProfileProvider.shared.activeProfileId,
+                owner: owner,
                 item: item,
                 progressPercent: Float(TrackerScrobblePolicy.stopPercent(positionSec: position, durationSec: duration,
                                                                          isLive: holdsLiveProgress))

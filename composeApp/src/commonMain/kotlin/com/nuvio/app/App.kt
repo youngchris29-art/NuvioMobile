@@ -1,5 +1,6 @@
 package com.nuvio.app
 
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
@@ -1259,7 +1260,8 @@ private fun MainAppContent(
                 }
                 val playerLaunch = lastExternalPlayerLaunch
                 if (TraktAuthRepository.isAuthenticated.value && progressPercent != null && playerLaunch != null) {
-                    val scrobbleItem = TraktScrobbleRepository.buildItem(
+                    @OptIn(CurrentProfileCredentials::class)
+                    val scrobbleItem = TraktScrobbleRepository.buildItemCurrent(
                         contentType = playerLaunch.parentMetaType,
                         parentMetaId = playerLaunch.parentMetaId,
                         videoId = playerLaunch.videoId,
@@ -1269,8 +1271,9 @@ private fun MainAppContent(
                         episodeTitle = playerLaunch.episodeTitle,
                     )
                     if (scrobbleItem != null) {
+                        @OptIn(CurrentProfileCredentials::class)
                         runCatching {
-                            TraktScrobbleRepository.scrobbleStop(
+                            TraktScrobbleRepository.scrobbleStopCurrent(
                                 profileId = playerLaunch.profileId,
                                 item = scrobbleItem,
                                 progressPercent = progressPercent,

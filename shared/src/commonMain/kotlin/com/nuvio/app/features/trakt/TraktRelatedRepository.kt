@@ -1,5 +1,6 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.core.identity.CurrentProfileCredentials
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.httpRequestRaw
 import com.nuvio.app.features.details.MetaDetails
@@ -30,7 +31,8 @@ object TraktRelatedRepository {
         fallbackItemType: String? = null,
         forceRefresh: Boolean = false,
     ): List<MetaPreview> {
-        val headers = TraktAuthRepository.authorizedHeaders() ?: return emptyList()
+        @OptIn(CurrentProfileCredentials::class)
+        val headers = TraktAuthRepository.credentialForCurrent().credential?.headers ?: return emptyList()
         val target = resolveRelatedTarget(
             meta = meta,
             fallbackItemId = fallbackItemId,

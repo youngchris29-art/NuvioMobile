@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalObjCRefinement::class)
+
 package com.nuvio.app.features.trakt
 
 import co.touchlab.kermit.Logger
@@ -14,6 +16,8 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlin.experimental.ExperimentalObjCRefinement
+import kotlin.native.HiddenFromObjC
 import kotlin.time.TimeSource
 
 private const val BASE_URL = "https://api.trakt.tv"
@@ -90,9 +94,11 @@ object TraktEpisodeMappingService {
      * Pre-fetches both addon and Trakt episode data for [contentIds] in parallel so that
      * subsequent mapping calls hit caches. Limits concurrency to [concurrency].
      */
+    @HiddenFromObjC
     suspend fun prefetchEpisodes(
         contentIds: List<String>,
-        concurrency: Int = 8
+        concurrency: Int = 8,
+        credential: TraktCredential?,
     ) {
         val unique = contentIds.distinct()
         if (unique.isEmpty()) return
@@ -108,7 +114,7 @@ object TraktEpisodeMappingService {
                 if (showLookupId != null) {
                     launch {
                         semaphore.withPermit {
-                            getTraktEpisodes(showLookupId)
+                            getTraktEpisodes(showLookupId, credential)
                         }
                     }
                 }
@@ -122,6 +128,7 @@ object TraktEpisodeMappingService {
      *
      * Returns null if no remapping is needed (same structure) or if mapping fails.
      */
+    @HiddenFromObjC
     suspend fun resolveEpisodeMapping(
         contentId: String?,
         contentType: String?,
@@ -129,6 +136,7 @@ object TraktEpisodeMappingService {
         season: Int?,
         episode: Int?,
         episodeTitle: String? = null,
+        credential: TraktCredential?,
     ): EpisodeMappingEntry? {
         val startTime = TimeSource.Monotonic.markNow()
         resolveForwardCalls++
@@ -147,7 +155,7 @@ object TraktEpisodeMappingService {
             if (addonEpisodes.isEmpty()) return null
 
             val showLookupId = resolveShowLookupId(contentId = resolvedContentId, videoId = videoId) ?: return null
-            val traktEpisodes = getTraktEpisodes(showLookupId)
+            val traktEpisodes = getTraktEpisodes(showLookupId, credential)
             if (traktEpisodes.isEmpty()) return null
 
             if (hasSameSeasonStructure(addonEpisodes, traktEpisodes)) {
@@ -179,12 +187,14 @@ object TraktEpisodeMappingService {
      *
      * Returns null if no remapping is needed or if mapping fails.
      */
+    @HiddenFromObjC
     suspend fun resolveAddonEpisodeMapping(
         contentId: String?,
         contentType: String?,
         season: Int?,
         episode: Int?,
         episodeTitle: String? = null,
+        credential: TraktCredential?,
     ): EpisodeMappingEntry? {
         val startTime = TimeSource.Monotonic.markNow()
         resolveAddonCalls++
@@ -209,7 +219,7 @@ object TraktEpisodeMappingService {
             if (addonEpisodes.isEmpty()) return null
 
             val showLookupId = resolveShowLookupId(contentId = resolvedContentId, videoId = null) ?: return null
-            val traktEpisodes = getTraktEpisodes(showLookupId)
+            val traktEpisodes = getTraktEpisodes(showLookupId, credential)
             if (traktEpisodes.isEmpty()) return null
 
             val addonHasEpisode = addonEpisodes.any {
@@ -247,14 +257,16 @@ object TraktEpisodeMappingService {
         return cacheMutex.withLock { mappingCache[key] }
     }
 
+    @HiddenFromObjC
     suspend fun prefetchEpisodeMapping(
         contentId: String?,
         contentType: String?,
         videoId: String?,
         season: Int?,
         episode: Int?,
+        credential: TraktCredential?,
     ): EpisodeMappingEntry? {
-        return resolveEpisodeMapping(contentId, contentType, videoId, season, episode)
+        return resolveEpisodeMapping(contentId, contentType, videoId, season, episode, credential = credential)
     }
 
     fun clearCache() {
@@ -372,7 +384,11 @@ object TraktEpisodeMappingService {
 
     // ── Trakt episodes fetching ─────────────────────────────────────────
 
-    private suspend fun getTraktEpisodes(showLookupId: String): List<EpisodeMappingEntry> {
+    /**
+     * O2 B1a (R6, 2.5.2): the seasons GET carries the [credential] its caller was issued; with none,
+     * no request (the caller uses the raw numbers). Joining another caller's in-flight lookup is B16.
+     */
+    private suspend fun getTraktEpisodes(showLookupId: String, credential: TraktCredential?): List<EpisodeMappingEntry> {
         getTraktCalls++
         cacheMutex.withLock {
             traktEpisodesCache[showLookupId]?.let { return it }
@@ -400,7 +416,7 @@ object TraktEpisodeMappingService {
 
         getTraktMisses++
         val startTime = TimeSource.Monotonic.markNow()
-        val headers = TraktAuthRepository.authorizedHeaders() ?: run {
+        val headers = credential?.headers ?: run {
             cleanupTraktFlight(showLookupId)
             return emptyList()
         }
