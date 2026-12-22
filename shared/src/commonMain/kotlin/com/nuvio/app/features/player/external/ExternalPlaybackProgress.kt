@@ -10,6 +10,7 @@ import com.nuvio.app.features.tracking.TrackingScrobbleEvent
 import com.nuvio.app.features.tracking.buildTrackingMediaReference
 import com.nuvio.app.features.watching.domain.isShortPlaceholderDuration
 import com.nuvio.app.features.watchprogress.WatchProgressPlaybackSession
+import com.nuvio.app.features.watchprogress.PlayerSaveKind
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchstate.PlaybackOwner
 import kotlinx.coroutines.CancellationException
@@ -29,8 +30,8 @@ private val externalPlaybackScope =
  *
  * - Skipped when the position is not positive, or the known duration is a short
  *   placeholder/error clip ([isShortPlaceholderDuration]).
- * - Upserts through [WatchProgressRepository.upsertPlaybackProgress] with `isEnded = false` and
- *   `syncRemote = true`. An unknown duration is written as 0: the entry stays resumable and is
+ * - Saves through [WatchProgressRepository.savePlayback] for the hand-off's owner, as a `Final`
+ *   save with `isEnded = false` (O2 B1b, IY = A); nothing when the owner no longer holds or is missing. An unknown duration is written as 0: the entry stays resumable and is
  *   never marked watched by the position alone.
  * - Sends a tracker STOP scrobble only when the duration is known.
  *
@@ -46,12 +47,13 @@ fun recordExternalPlaybackProgress(session: ExternalPlaybackSession, positionSec
             session = session,
             positionSec = positionSec,
             existingDurationMs = ::activeProfileProgressDurationMs,
+            // O2 B1b, IY = A (spec 9f): the position is saved only while the hand-off's owner holds, through
+            // Stage A's owner-bound save (a refusal writes and syncs nothing, logged as a refused player save).
+            // A session saved without an owner saves nothing.
             upsert = { playback, snapshot ->
-                WatchProgressRepository.upsertPlaybackProgress(
-                    session = playback,
-                    snapshot = snapshot,
-                    syncRemote = true,
-                )
+                session.owner?.toOwner()?.let { owner ->
+                    WatchProgressRepository.savePlayback(owner, PlayerSaveKind.Final, playback, snapshot)
+                }
             },
             scrobbleStop = ::launchExternalPlaybackStopScrobble,
         )

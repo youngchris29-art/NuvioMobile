@@ -39,8 +39,8 @@ import kotlin.test.assertTrue
  * `upsertPlaybackProgress` and the real fan-out, in barrier mode ([B1bTrackerRig]). The stop is
  * observed at each tracker's engine; the position at the progress store.
  *
- * The position assertions in (a) and (c) are the tip's (the write admitted by the stored slot); IY's
- * commit turns them into "nothing is written".
+ * IY = A: the position is written through the saved owner's bound save, so (a), (c) and the unowned
+ * hand-off write and sync nothing; (b) writes for A.
  */
 class ExternalReturnOwnerTest {
     private val rig = B1bTrackerRig("ExternalReturnOwnerTest")
@@ -106,10 +106,16 @@ class ExternalReturnOwnerTest {
     private fun replacedBeforeTheReturn(otherAccount: Boolean) {
         val session = handOff(rig.ownerA)
         rig.replaceSlotOne(otherAccount)
-        returnAt(session)
+        // A completing position (3500 of 3600 s): a write would also bring the completion's watched mark.
+        returnAt(session, seconds = "3500")
         assertNoTrackerSend(if (otherAccount) "(a2)" else "(a1)")
-        // The tip's write: admitted by the stored slot, so it lands on the replacing profile (IY flips this).
-        assertEquals(1_800_000L, storedPosition(), "as at the tip: the position is written at slot 1")
+        assertNothingWritten(if (otherAccount) "(a2)" else "(a1)")
+    }
+
+    /** IY = A: no entry on the replacing profile (the loaded slot), and nothing pushed to the sync. */
+    private fun assertNothingWritten(case: String) {
+        assertNull(storedPosition(), "$case: nothing is written to the progress store")
+        assertTrue(progress.pushes.tryReceive().isFailure, "$case: nothing is synced")
     }
 
     @Test
@@ -176,8 +182,7 @@ class ExternalReturnOwnerTest {
         ExternalPlaybackSessionStorage.save(beta30)
         returnAt(saved)
         assertNoTrackerSend("(c)")
-        // The tip's write (IY flips this to nothing written).
-        assertEquals(1_800_000L, storedPosition(), "as at the tip: the position is written at slot 1")
+        assertNothingWritten("(c)")
     }
 
     // ── T-B20: an unowned viewing sends nothing (IK = A) ────────────────────────────────────
@@ -188,5 +193,6 @@ class ExternalReturnOwnerTest {
         assertNotNull(PlaybackOwner.capture(), "A is loaded: only the saved owner is missing")
         returnAt(session)
         assertNoTrackerSend("unowned")
+        assertNothingWritten("unowned")
     }
 }
