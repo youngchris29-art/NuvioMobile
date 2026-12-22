@@ -446,22 +446,32 @@ jvmTestTask.configure {
 // Trakt library refresh sends GET /users/me/lists to the next class's fake, and a connected-provider
 // read moves MDBList's store back to the active slot under a test that set it apart (the A8C5 gate,
 // 12-22). Each of these classes runs in a fresh JVM (forkEvery = 1), so none inherits another class's
-// observers. Fully qualified names: TrackerEdgeIsolationListTest compares them with every test class
-// that uses either fake. `jvmTest` is finalized by it, as with jvmTestComposeIsolated; XML under jvmTest's results
+// observers. `jvmTest` is finalized by it, as with jvmTestComposeIsolated; XML under jvmTest's results
 // folder (subfolder `isolated-tracker-edge`). Single classes: `:shared:jvmTestTrackerEdgeIsolated --tests …`.
-val trackerEdgeTestClasses = listOf(
-    "com.nuvio.app.features.watchstate.ExternalReturnOwnerTest",
-    "com.nuvio.app.features.watchstate.TrackerBoundReadTest",
-    "com.nuvio.app.features.watchstate.TrackerSendWindowTest",
-    "com.nuvio.app.features.watchstate.TrackingScrobbleCoordinatorOwnerTest",
-    "com.nuvio.app.features.watchstate.TraktActionGuardTest",
-    "com.nuvio.app.features.watchstate.TraktFlowOwnerRound6Test",
-    "com.nuvio.app.features.watchstate.TraktFlowOwnerTest",
-    "com.nuvio.app.features.watchstate.TraktOwnerCredentialTest",
-    "com.nuvio.app.features.watchstate.TraktRefusedHeadersProgressTest",
-    "com.nuvio.app.features.watchstate.TraktWatchedUnavailableTest",
-    "com.nuvio.app.features.watchstate.WatchedRefusedHeadersTest",
+//
+// Selected by rule, at file level (row JA = A, 12-22): every jvmTest source file whose text names
+// FakeTraktHttps or B1bTrackerRig, comments and strings included (a mention only costs a JVM). The two
+// files that define the fakes are left out while they hold no `@Test`. A file's class is the one its
+// path names (package folders + file name, the Kotlin convention); the task fails before running if
+// that class is missing. Known limits: a test class in an unselected file that inherits its tests from
+// a selected base, and a second, differently named test class inside a selected file, still run in
+// jvmTest's shared JVM. The mutation runner (o1b/mutate.py) reads the same rule.
+val trackerEdgeSourceRoot: File = layout.projectDirectory.dir("src/jvmTest/kotlin").asFile
+val trackerEdgeFakeDefinitions = setOf(
+    "com/nuvio/app/features/watchstate/FakeTraktHttps.kt",
+    "com/nuvio/app/features/watchstate/B1bTrackerRig.kt",
 )
+val trackerEdgeTestClasses: List<String> = trackerEdgeSourceRoot.walkTopDown()
+    .filter { it.isFile && it.extension == "kt" }
+    .mapNotNull { file ->
+        val path = file.relativeTo(trackerEdgeSourceRoot).invariantSeparatorsPath
+        val text = file.readText()
+        val usesFake = text.contains("FakeTraktHttps") || text.contains("B1bTrackerRig")
+        val definitionOnly = path in trackerEdgeFakeDefinitions && !text.contains("@Test")
+        if (usesFake && !definitionOnly) path.removeSuffix(".kt").replace('/', '.') else null
+    }
+    .sorted()
+    .toList()
 val jvmTestTrackerEdgeIsolated = tasks.register<Test>("jvmTestTrackerEdgeIsolated") {
     description = "Runs the fake-tracker-edge classes, each in its own JVM (O2 B1b test isolation)."
     group = "verification"
@@ -472,6 +482,18 @@ val jvmTestTrackerEdgeIsolated = tasks.register<Test>("jvmTestTrackerEdgeIsolate
     classpath = jvmTestTask.get().classpath
     trackerEdgeTestClasses.forEach { filter.includeTestsMatching(it) }
     forkEvery = 1
+    val selected = trackerEdgeTestClasses
+    val classDirs = testClassesDirs
+    doFirst {
+        // A selected file whose path does not name a compiled class would otherwise run nowhere isolated.
+        val missing = selected.filter { fqn ->
+            val rel = fqn.replace('.', '/') + ".class"
+            classDirs.files.none { File(it, rel).isFile }
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException("jvmTestTrackerEdgeIsolated: no compiled class at the path of $missing")
+        }
+    }
     reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/jvmTest/isolated-tracker-edge"))
     reports.html.required.set(false)
     outputs.upToDateWhen { false }
