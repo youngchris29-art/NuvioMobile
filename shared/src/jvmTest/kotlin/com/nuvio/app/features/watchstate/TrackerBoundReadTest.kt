@@ -1,5 +1,6 @@
 package com.nuvio.app.features.watchstate
 
+import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.features.mdblist.MdbListTracker
 import com.nuvio.app.features.simkl.SimklMutationRepository
 import com.nuvio.app.features.tracking.TrackingScrobbleAction
@@ -81,6 +82,17 @@ class TrackerBoundReadTest {
         assertNull(MdbListTracker.scopeFor(rig.ownerA))
         scrobbleBoth()
         assertNothingSent("row replaced")
+    }
+
+    @Test
+    fun mdbListsStoreOnAnotherSlotGivesNoScopeWhileTheOwnerHolds() {
+        rig.acceptStops()
+        rig.loadMdbListOnly(2)
+        assertEquals(2, MdbListTracker.store.scope().profileId, "the store moved on its own")
+        assertTrue(IdentityLocks.withCommit { OwnerGate.holds(rig.ownerA) }, "A still holds the watch state")
+        assertNull(MdbListTracker.scopeFor(rig.ownerA), "MDBList's scope is only the owner's own slot")
+        runBlocking { withTimeout(30_000) { runCatching { MdbListTracker.writes.scrobble(rig.ownerA, TrackingScrobbleAction.STOP, rig.movieStop()) } } }
+        assertEquals(emptyList(), rig.scrobbleSends().filter { it.startsWith("mdblist") }, "no MDBList scrobble with slot 2's sign-in")
     }
 
     @Test

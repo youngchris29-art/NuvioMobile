@@ -166,6 +166,19 @@ internal class B1bTrackerRig(private val tag: String) {
         SimklSyncRepository.onProfileChanged()
     }
 
+    /** MDBList alone moves to [slot] (its load ran while the watch state stayed): its store is out of step with the owner. */
+    fun loadMdbListOnly(slot: Int) {
+        val open = IdentityRuntime.snapshot()
+        IdentityRuntime.setForTest(
+            open.copy(drained = DrainedOp(TransitionKind.ProfileSelect, DrainedStage.Applying, windowsAtBegin = 0, transitionId = 9)),
+        )
+        try {
+            CredentialContext.during(slot) { MdbListTracker.onProfileChanged(slot, it) }
+        } finally {
+            IdentityRuntime.setForTest(open)
+        }
+    }
+
     /** The Open state after an apply: a new epoch (stamps taken before are stale), on [account] and [slot]. */
     private fun nextOpen(account: AccountKey, slot: Int) = IdentityRuntime.snapshot().let {
         it.copy(scope = IdentityScope(account, slot), latestAccount = account, epoch = it.epoch.next())
