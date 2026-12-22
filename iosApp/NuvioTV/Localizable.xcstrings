@@ -1002,6 +1002,41 @@
         }
       }
     },
+    "%@, press Down": {
+      "comment": "Player: VoiceOver label of the skip / next chip; %@ is the chip's label, e.g. Skip Intro.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, nach unten drücken"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, pulsa abajo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, appuyez vers le bas"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, premi giù"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, nhấn xuống"
+          }
+        }
+      }
+    },
     "%@: %@": {
       "shouldTranslate": false,
       "localizations": {
@@ -38083,6 +38118,41 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nhấn Quay lại để thoát trailer"
+          }
+        }
+      }
+    },
+    "Press Down": {
+      "comment": "Player: hint after the Skip Intro / Play Next Episode chip on the mpv and Aether players; the remote's Down press performs it.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nach unten drücken"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pulsa abajo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Appuyez vers le bas"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Premi giù"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhấn xuống"
           }
         }
       }

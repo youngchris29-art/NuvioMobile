@@ -36,23 +36,55 @@ struct PlayerActionChip: View {
     var showsPressHint = false
 
     var body: some View {
-        HStack(spacing: Theme.Spacing.sm) {
+        let base = HStack(spacing: Theme.Spacing.sm) {
             Image(systemName: symbol)
             Text(label)
             if showsPressHint {
+                // UX-21 option A: the hint in words (spec batch-open-reports-spec-r7-skip-hint.md).
+                Capsule()
+                    .fill(Color.white.opacity(0.22))
+                    .frame(width: 2, height: 30)
+                    .padding(.horizontal, Theme.Spacing.xs)
                 Image(systemName: "chevron.down.circle.fill")
                     .foregroundStyle(Theme.Palette.textSecondary)
+                Text("Press Down")
+                    .font(Theme.Font.meta)
+                    .foregroundStyle(Theme.Palette.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
             }
         }
-        .font(Theme.Font.sectionTitle)
-        .foregroundStyle(Theme.Palette.textPrimary)
-        .padding(.horizontal, Theme.Spacing.lg + Theme.Spacing.xs)
-        .padding(.vertical, Theme.Spacing.md)
-        // BUG-180 (Steven rc7): solid player surface, not glass + shadow (see PlayerSurfaceStyle).
-        .playerSurface(in: Capsule(), fill: PlayerSurfaceStyle.chipFill)
-        .accessibilityElement(children: .combine)
+        let styled = base
+            .font(Theme.Font.sectionTitle)
+            .foregroundStyle(Theme.Palette.textPrimary)
+            .padding(.horizontal, Theme.Spacing.lg + Theme.Spacing.xs)
+            .padding(.vertical, Theme.Spacing.md)
+            // BUG-180 (Steven rc7): solid player surface, not glass + shadow (see PlayerSurfaceStyle).
+            .playerSurface(in: Capsule(), fill: PlayerSurfaceStyle.chipFill)
+            .accessibilityElement(children: .combine)
+        if showsPressHint {
+            styled.accessibilityLabel(String(localized: "\(label), press Down"))
+        } else {
+            styled
+        }
     }
 }
+
+#if DEBUG
+extension View {
+    /// DEBUG only (R7 geometry leg): reports this view's laid-out global frame into the player's
+    /// `SeekProbe` (`chipMinX`/`chipMaxX`/`chipW`/`chipH`). Call sites wrap it in `#if DEBUG`.
+    func chipFrameProbe(_ probe: SeekProbe) -> some View {
+        background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { probe.noteChip(frame: proxy.frame(in: .global)) }
+                    .onChange(of: proxy.frame(in: .global)) { _, frame in probe.noteChip(frame: frame) }
+            }
+        )
+    }
+}
+#endif
 
 /// Small status/countdown capsule shown above the action chip(s). Never focusable.
 struct PlayerChipCaption: View {

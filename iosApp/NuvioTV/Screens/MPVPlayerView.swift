@@ -4998,6 +4998,9 @@ struct MPVPlayerScreen: View {
                     PlayerChipCaption(text: caption.text, symbol: caption.symbol, showsProgress: caption.progress)
                     if let action = upNextChipAction {
                         PlayerActionChip(label: action, symbol: PlayerChipStyle.nextSymbol, showsPressHint: true)
+                        #if DEBUG
+                            .chipFrameProbe(state.seekProbe)
+                        #endif
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
@@ -5006,6 +5009,9 @@ struct MPVPlayerScreen: View {
                 .transition(.opacity)
             } else if let prompt = state.skipPrompt {
                 PlayerActionChip(label: prompt.label, symbol: PlayerChipStyle.skipSymbol, showsPressHint: true)
+                #if DEBUG
+                    .chipFrameProbe(state.seekProbe)
+                #endif
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .padding(.bottom, chipBottomInset)
                     .padding(.trailing, chipTrailingInset)

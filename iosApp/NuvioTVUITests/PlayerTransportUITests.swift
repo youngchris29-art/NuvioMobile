@@ -374,6 +374,30 @@ final class PlayerTransportUITests: XCTestCase {
         print("[SeekProbe] chip leg end: \(probeText(app))")
     }
 
+    /// UX-21 option A (spec `docs/batch-open-reports-spec-r7-skip-hint.md`, R7): the skip chip now
+    /// carries "Press Down" in words. In German (the longest label) the laid-out chip must stay one
+    /// line (`chipH`), clear of the leading safe area (60) with the bar hidden, and clear of the bar's
+    /// trailing inset (86) with the bar up. Measured on the laid-out view through the DEBUG probe
+    /// (`chipMinX`/`chipMaxX`/`chipH`), never accessibility frames.
+    func testSkipChipPressDownHintFits() throws {
+        let app = try launch(extra: ["-debug.mpvSmokeSkipInterval", "0,100000,op",
+                                     "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"])
+        XCTAssertTrue(waitFor(app, timeout: 20) { $0["chip"] == "1" }, "chip never appeared: \(probeText(app))")
+        let p = probe(app)
+        let minX = Int(p["chipMinX"] ?? "") ?? -1
+        let maxX = Int(p["chipMaxX"] ?? "") ?? -1
+        let h = Int(p["chipH"] ?? "") ?? -1
+        XCTAssertGreaterThanOrEqual(minX, 60, "chip crosses the leading safe area: \(probeText(app))")
+        XCTAssertLessThanOrEqual(maxX, 1861, "chip crosses the trailing edge padding: \(probeText(app))")
+        XCTAssertLessThanOrEqual(h, 90, "chip wrapped onto a second line: \(probeText(app))")
+        remote.press(.up)
+        XCTAssertTrue(waitFor(app, timeout: 4) { (Int($0["chipMaxX"] ?? "") ?? Int.max) <= 1835 },
+                      "chip did not re-pin for the raised bar: \(probeText(app))")
+        let up = probe(app)
+        XCTAssertGreaterThanOrEqual(Int(up["chipMinX"] ?? "") ?? -1, 60, "chip crosses the leading safe area with the bar up: \(probeText(app))")
+        print("[SeekProbe] hint leg end: \(probeText(app))")
+    }
+
     // MARK: Swipe scrub (P2-A), driven by `-debug.scrubInject` (the simulator cannot swipe)
 
     /// 10 samples of 20 pt: the stroke turns horizontal at 60 pt (bar up: 45 pt threshold) and the

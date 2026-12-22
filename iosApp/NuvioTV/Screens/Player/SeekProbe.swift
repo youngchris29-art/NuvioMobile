@@ -24,11 +24,23 @@ import SwiftUI
     /// Aether only (return from background): the rule's mode, the last restore outcome, the picture and
     /// the restored delay, shaping and tracks; empty on mpv.
     @Published var ret = ""
+    /// Skip / up-next chip's laid-out global frame in whole points (R7 geometry leg), 0 until drawn.
+    @Published var chipMinX = 0
+    @Published var chipMaxX = 0
+    @Published var chipW = 0
+    @Published var chipH = 0
 
     func note(commit target: Double, stages: String) {
         commits += 1
         lastTarget = target
         self.stages = stages
+    }
+
+    func noteChip(frame: CGRect) {
+        chipMinX = Int(frame.minX.rounded())
+        chipMaxX = Int(frame.maxX.rounded())
+        chipW = Int(frame.width.rounded())
+        chipH = Int(frame.height.rounded())
     }
 }
 
@@ -36,7 +48,7 @@ struct SeekProbeLabel: View {
     @ObservedObject var probe: SeekProbe
 
     var body: some View {
-        Text(verbatim: "commits=\(probe.commits) lastTarget=\(String(format: "%.0f", probe.lastTarget)) stages=\(probe.stages) speed=\(String(format: "%.1f", probe.speed)) mode=\(probe.modeName) chip=\(probe.chip ? 1 : 0) paused=\(probe.paused ? 1 : 0) pos=\(String(format: "%.1f", probe.pos)) scrubs=\(probe.scrubs) xcancel=\(probe.exactCancels)\(probe.cache.isEmpty ? "" : " " + probe.cache)\(probe.ret.isEmpty ? "" : " " + probe.ret)")
+        Text(verbatim: "commits=\(probe.commits) lastTarget=\(String(format: "%.0f", probe.lastTarget)) stages=\(probe.stages) speed=\(String(format: "%.1f", probe.speed)) mode=\(probe.modeName) chip=\(probe.chip ? 1 : 0) chipMinX=\(probe.chipMinX) chipMaxX=\(probe.chipMaxX) chipW=\(probe.chipW) chipH=\(probe.chipH) paused=\(probe.paused ? 1 : 0) pos=\(String(format: "%.1f", probe.pos)) scrubs=\(probe.scrubs) xcancel=\(probe.exactCancels)\(probe.cache.isEmpty ? "" : " " + probe.cache)\(probe.ret.isEmpty ? "" : " " + probe.ret)")
             .font(.system(size: 8))
             .opacity(0.011)
             .accessibilityIdentifier("debug_seekProbe")
