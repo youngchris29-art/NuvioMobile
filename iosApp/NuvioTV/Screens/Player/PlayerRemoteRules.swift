@@ -111,6 +111,20 @@ enum DownPressRule {
         if skipChip { return .skip }
         return .focusInfoPills
     }
+
+    /// R7 (UX-21 option A, Codex r1): true when a Down press right now performs the visible chip's
+    /// action (skip, or play the next episode). The chip's "Press Down" hint is drawn, and spoken,
+    /// only then. It mirrors `PlayerTransportInput.pressesBegan`: a swipe scrub or a scan consumes
+    /// Down first (cancel / end in place), a step is cancelled and the press goes on to `resolve`,
+    /// whose overlay, disc and text-pill branches come before either chip.
+    static func reachesChip(overlayOpen: Bool, discFocused: Bool, infoPillFocused: Bool,
+                            mode: TransportPreview.Mode) -> Bool {
+        switch mode {
+        case .scrubbing, .scanning: return false
+        case .idle, .stepping: break
+        }
+        return !overlayOpen && !discFocused && !infoPillFocused
+    }
 }
 
 /// The Siri Remote's touch surface reports a light tap at touch-up even when the touch was a click

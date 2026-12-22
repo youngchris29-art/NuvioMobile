@@ -29,6 +29,8 @@ import SwiftUI
     @Published var chipMaxX = 0
     @Published var chipW = 0
     @Published var chipH = 0
+    /// Whether the chip draws its "Press Down" hint (`DownPressRule.reachesChip`), R7 Codex r1.
+    @Published var chipHint = false
 
     func note(commit target: Double, stages: String) {
         commits += 1
@@ -48,7 +50,7 @@ struct SeekProbeLabel: View {
     @ObservedObject var probe: SeekProbe
 
     var body: some View {
-        Text(verbatim: "commits=\(probe.commits) lastTarget=\(String(format: "%.0f", probe.lastTarget)) stages=\(probe.stages) speed=\(String(format: "%.1f", probe.speed)) mode=\(probe.modeName) chip=\(probe.chip ? 1 : 0) chipMinX=\(probe.chipMinX) chipMaxX=\(probe.chipMaxX) chipW=\(probe.chipW) chipH=\(probe.chipH) paused=\(probe.paused ? 1 : 0) pos=\(String(format: "%.1f", probe.pos)) scrubs=\(probe.scrubs) xcancel=\(probe.exactCancels)\(probe.cache.isEmpty ? "" : " " + probe.cache)\(probe.ret.isEmpty ? "" : " " + probe.ret)")
+        Text(verbatim: "commits=\(probe.commits) lastTarget=\(String(format: "%.0f", probe.lastTarget)) stages=\(probe.stages) speed=\(String(format: "%.1f", probe.speed)) mode=\(probe.modeName) chip=\(probe.chip ? 1 : 0) chipMinX=\(probe.chipMinX) chipMaxX=\(probe.chipMaxX) chipW=\(probe.chipW) chipH=\(probe.chipH) chipHint=\(probe.chipHint ? 1 : 0) paused=\(probe.paused ? 1 : 0) pos=\(String(format: "%.1f", probe.pos)) scrubs=\(probe.scrubs) xcancel=\(probe.exactCancels)\(probe.cache.isEmpty ? "" : " " + probe.cache)\(probe.ret.isEmpty ? "" : " " + probe.ret)")
             .font(.system(size: 8))
             .opacity(0.011)
             .accessibilityIdentifier("debug_seekProbe")

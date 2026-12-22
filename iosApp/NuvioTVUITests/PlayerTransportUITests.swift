@@ -395,6 +395,13 @@ final class PlayerTransportUITests: XCTestCase {
                       "chip did not re-pin for the raised bar: \(probeText(app))")
         let up = probe(app)
         XCTAssertGreaterThanOrEqual(Int(up["chipMinX"] ?? "") ?? -1, 60, "chip crosses the leading safe area with the bar up: \(probeText(app))")
+        XCTAssertEqual(up["chipHint"], "1", "hint missing with the track focused: \(probeText(app))")
+        // Codex r1: a focused disc owns Down (back to the track), so the hint must not promise a skip.
+        remote.press(.up)
+        XCTAssertTrue(waitFor(app, timeout: 4) { $0["chipHint"] == "0" }, "hint still shown on a focused disc: \(probeText(app))")
+        remote.press(.down)
+        XCTAssertTrue(waitFor(app, timeout: 4) { $0["chipHint"] == "1" }, "hint did not come back on the track: \(probeText(app))")
+        XCTAssertEqual(probe(app)["chip"], "1", "the disc-to-track Down skipped: \(probeText(app))")
         print("[SeekProbe] hint leg end: \(probeText(app))")
     }
 

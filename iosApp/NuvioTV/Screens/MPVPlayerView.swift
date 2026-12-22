@@ -4997,9 +4997,11 @@ struct MPVPlayerScreen: View {
                 VStack(alignment: .trailing, spacing: Theme.Spacing.sm) {
                     PlayerChipCaption(text: caption.text, symbol: caption.symbol, showsProgress: caption.progress)
                     if let action = upNextChipAction {
-                        PlayerActionChip(label: action, symbol: PlayerChipStyle.nextSymbol, showsPressHint: true)
                         #if DEBUG
-                            .chipFrameProbe(state.seekProbe)
+                        MPVActionChip(transport: state.transport, label: action, symbol: PlayerChipStyle.nextSymbol,
+                                      probe: state.seekProbe)
+                        #else
+                        MPVActionChip(transport: state.transport, label: action, symbol: PlayerChipStyle.nextSymbol)
                         #endif
                     }
                 }
@@ -5008,10 +5010,14 @@ struct MPVPlayerScreen: View {
                 .padding(.trailing, chipTrailingInset)
                 .transition(.opacity)
             } else if let prompt = state.skipPrompt {
-                PlayerActionChip(label: prompt.label, symbol: PlayerChipStyle.skipSymbol, showsPressHint: true)
-                #if DEBUG
-                    .chipFrameProbe(state.seekProbe)
-                #endif
+                Group {
+                    #if DEBUG
+                    MPVActionChip(transport: state.transport, label: prompt.label, symbol: PlayerChipStyle.skipSymbol,
+                                  probe: state.seekProbe)
+                    #else
+                    MPVActionChip(transport: state.transport, label: prompt.label, symbol: PlayerChipStyle.skipSymbol)
+                    #endif
+                }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .padding(.bottom, chipBottomInset)
                     .padding(.trailing, chipTrailingInset)

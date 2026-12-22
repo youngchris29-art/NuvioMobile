@@ -296,6 +296,48 @@ final class PlayerInsightsMPVChromeTests: XCTestCase {
         XCTAssertTrue(asked)
     }
 
+    // MARK: - R7 chip hint (Codex r1): the hint shows only when Down reaches the chip
+
+    private static let modes: [TransportPreview.Mode] = [
+        .idle, .stepping(direction: 1, accumulatedSec: 10, ticks: 1), .scanning(rate: 2), .scrubbing(targetSec: 30),
+    ]
+
+    /// Every focus and mode combination: the hint agrees with what `resolve` (after the press
+    /// handler's scrub and scan branches) does with the same Down.
+    func testChipHintMatchesTheDownPressExhaustively() {
+        for overlay in [false, true] { for disc in [false, true] { for info in [false, true] {
+            for mode in Self.modes {
+                let shown = DownPressRule.reachesChip(overlayOpen: overlay, discFocused: disc,
+                                                      infoPillFocused: info, mode: mode)
+                let consumedByGesture: Bool
+                switch mode {
+                case .scrubbing, .scanning: consumedByGesture = true
+                case .idle, .stepping: consumedByGesture = false
+                }
+                for upNext in [false, true] {
+                    let action = DownPressRule.resolve(overlayOpen: overlay, discFocused: disc, infoPillFocused: info,
+                                                       skipChip: true, playUpNext: { upNext })
+                    let performsChip = !consumedByGesture && (action == .skip || action == .playedUpNext)
+                    XCTAssertEqual(shown, performsChip,
+                                   "overlay=\(overlay) disc=\(disc) info=\(info) mode=\(mode.probeName) upNext=\(upNext)")
+                }
+            }
+        } } }
+    }
+
+    func testChipHintHidesOnAFocusedDiscOrTextPillAndDuringAGesture() {
+        XCTAssertTrue(DownPressRule.reachesChip(overlayOpen: false, discFocused: false, infoPillFocused: false, mode: .idle))
+        XCTAssertFalse(DownPressRule.reachesChip(overlayOpen: false, discFocused: true, infoPillFocused: false, mode: .idle))
+        XCTAssertFalse(DownPressRule.reachesChip(overlayOpen: false, discFocused: false, infoPillFocused: true, mode: .idle))
+        XCTAssertFalse(DownPressRule.reachesChip(overlayOpen: true, discFocused: false, infoPillFocused: false, mode: .idle))
+        XCTAssertFalse(DownPressRule.reachesChip(overlayOpen: false, discFocused: false, infoPillFocused: false,
+                                                 mode: .scrubbing(targetSec: 5)))
+        XCTAssertFalse(DownPressRule.reachesChip(overlayOpen: false, discFocused: false, infoPillFocused: false,
+                                                 mode: .scanning(rate: 4)))
+        XCTAssertTrue(DownPressRule.reachesChip(overlayOpen: false, discFocused: false, infoPillFocused: false,
+                                                mode: .stepping(direction: -1, accumulatedSec: 20, ticks: 2)))
+    }
+
     // MARK: - Review r3
 
     /// Sources / Episodes rows that arrive after the open-time focus retries ask again, once, on

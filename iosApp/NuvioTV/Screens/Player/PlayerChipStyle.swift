@@ -70,6 +70,41 @@ struct PlayerActionChip: View {
     }
 }
 
+/// The mpv / Aether screen's action chip: its "Press Down" hint follows the remote, shown only
+/// while Down reaches the chip (`DownPressRule.reachesChip`); a focused disc or text pill, an open
+/// popover or shelf, a scrub or a scan hides it. Observes the transport model directly so focus
+/// moves redraw the chip.
+struct MPVActionChip: View {
+    @ObservedObject var transport: TransportBarModel
+    let label: String
+    let symbol: String
+    #if DEBUG
+    var probe: SeekProbe? = nil
+    #endif
+
+    private var hintShown: Bool {
+        DownPressRule.reachesChip(overlayOpen: transport.overlayOpen,
+                                  discFocused: transport.focusedPill != nil,
+                                  infoPillFocused: transport.focusedInfoPill != nil,
+                                  mode: transport.mode)
+    }
+
+    var body: some View {
+        let chip = PlayerActionChip(label: label, symbol: symbol, showsPressHint: hintShown)
+        #if DEBUG
+        if let probe {
+            chip.chipFrameProbe(probe)
+                .onAppear { probe.chipHint = hintShown }
+                .onChange(of: hintShown) { _, shown in probe.chipHint = shown }
+        } else {
+            chip
+        }
+        #else
+        chip
+        #endif
+    }
+}
+
 #if DEBUG
 extension View {
     /// DEBUG only (R7 geometry leg): reports this view's laid-out global frame into the player's
