@@ -195,8 +195,13 @@ class TraktPendingScrobbleStopQueue(
      * expired entries are pruned; at most [maxPerProfile] newest entries are kept. True when written:
      * false when refused, stale, or [stop]'s id is already queued (2.6.5).
      */
-    suspend fun enqueue(stop: TraktPendingScrobbleStop, gate: () -> Boolean): Boolean = mutate(stop.profileId, gate) { stored ->
-        PendingStopListOps.enqueue(stored, stop, now(), maxPerProfile, ::maxAgeFor)
+    suspend fun enqueue(
+        stop: TraktPendingScrobbleStop,
+        gate: () -> Boolean,
+        atCommit: (TraktPendingScrobbleStop) -> TraktPendingScrobbleStop = { it },
+    ): Boolean = mutate(stop.profileId, gate) { stored ->
+        // Codex r3 P2: [atCommit] runs in the same commit section, after [gate] (the entry's slug as committed).
+        PendingStopListOps.enqueue(stored, atCommit(stop), now(), maxPerProfile, ::maxAgeFor)
     }
 
     /**
@@ -378,7 +383,8 @@ class TraktScrobbleStopOutbox(
     private val port: TraktOwnerPort,
 ) {
     /** O2 B1a: how a live write is made for [owner]: its gate, whether it is connected, its slug and stamp. */
-    private class LiveWriter(val gate: () -> Boolean, val connected: Boolean, val accountSlug: String?, val stamp: String?)
+    private class LiveWriter(val gate: () -> Boolean, val connected: Boolean, val accountSlug: String?, val stamp: String?,
+                             val slugAtCommit: () -> String? = { accountSlug })
 
     private fun writerFor(owner: TraktCallOwner, bound: Bound = Bound.ReadNow): LiveWriter = when (owner) {
         is TraktCallOwner.Owned -> {
@@ -386,8 +392,12 @@ class TraktScrobbleStopOutbox(
             val connection = if (bound is Bound.To) bound.connection else port.connection(owner.owner)
             // Codex r1 P1: the gate re-reads the connection in the write's commit section; another sign-in refuses
             // it. With nothing connected only a removal can run, gated on the owner as at beta.30.
-            LiveWriter({ if (connection == null) port.holds(owner.owner) else port.connection(owner.owner) == connection },
-                connection != null, connection?.accountSlug, owner.owner.ref.queueStamp())
+            // Codex r3 P2: one sign-in is compared, not the slug; the slug read in that section stamps the entry.
+            var committedSlug = connection?.accountSlug
+            LiveWriter({
+                if (connection == null) port.holds(owner.owner)
+                else port.connection(owner.owner)?.takeIf { it.signIn == connection.signIn }?.also { committedSlug = it.accountSlug } != null
+            }, connection != null, connection?.accountSlug, owner.owner.ref.queueStamp(), { committedSlug })
         }
         is TraktCallOwner.Slot ->
             LiveWriter(TraktPendingScrobbleStopQueue.UNGATED, isConnected(owner.profileId), accountSlug(), stamp = null)
@@ -468,7 +478,7 @@ class TraktScrobbleStopOutbox(
             )
             // Supersedes any older entry for the item, an earlier killed session's included: this
             // session's position is the newer one.
-            if (!queue.enqueue(entry, writer.gate)) return@withLock false
+            if (!queue.enqueue(entry, writer.gate) { it.copy(accountSlug = writer.slugAtCommit()) }) return@withLock false
             lastProvisional = ProvisionalWrite(owner, entry.key, nowMs)
             true
         }
@@ -520,7 +530,7 @@ class TraktScrobbleStopOutbox(
             inFlightMutex.withLock { inFlight += stop.key }
             // Supersedes the session's provisional entry (same item). O2 B1a (I6, T-B1, T-B19): a
             // write its owner no longer holds is refused, and the stop is then neither queued nor sent.
-            if (!queue.enqueue(stop, writer.gate)) {
+            if (!queue.enqueue(stop, writer.gate) { it.copy(accountSlug = writer.slugAtCommit()) }) {
                 inFlightMutex.withLock { inFlight -= stop.key }
                 refused = true
                 return@withLock null

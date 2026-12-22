@@ -6,6 +6,8 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.httpGetTextWithHeaders
 import com.nuvio.app.features.tracking.AddonEpisodeListService
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -425,21 +427,25 @@ object TraktEpisodeMappingService {
 
         // Trakt API: GET /shows/{id}/seasons?extended=episodes
         val url = "$BASE_URL/shows/$showLookupId/seasons?extended=episodes"
-        val payload = runCatching {
+        val payload = try {
             httpGetTextWithHeaders(url = url, headers = headers)
-        }.onFailure { e ->
-            if (e is CancellationException) throw e
+        } catch (e: CancellationException) {
+            // Codex r3 P2: a cancelled flight is completed and removed too, so no joined caller waits forever.
+            withContext(NonCancellable) { cleanupTraktFlight(showLookupId, deferred) }
+            throw e
+        } catch (e: Exception) {
             log.w { "getTraktEpisodes: seasons request failed id=$showLookupId: ${e.message}" }
-        }.getOrNull() ?: run {
+            null
+        } ?: run {
             getTraktTimeMs += startTime.elapsedNow().inWholeMilliseconds
             cleanupTraktFlight(showLookupId, deferred)
             return emptyList()
         }
 
         val traktEpisodes = parseTraktSeasonsPayload(payload)
-        cacheMutex.withLock {
+        withContext(NonCancellable) { cacheMutex.withLock {
             traktEpisodesCache[showLookupId] = traktEpisodes
-        }
+        } }
         deferred.complete(traktEpisodes)
         cleanupTraktFlight(showLookupId, deferred)
         getTraktTimeMs += startTime.elapsedNow().inWholeMilliseconds

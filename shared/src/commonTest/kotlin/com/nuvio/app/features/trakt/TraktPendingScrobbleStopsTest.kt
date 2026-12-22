@@ -1040,6 +1040,17 @@ class TraktPendingScrobbleStopsTest {
     }
 
     @Test
+    fun r3_aSlugRefreshBetweenTheBindingAndTheEnqueueQueuesTheStopWithTheCurrentSlug() = runTest {
+        val h = Harness()
+        h.holdOnly(ownerA)
+        h.port.slug = "slug-before"
+        // The same sign-in; only its slug is refreshed between the read and the bound write.
+        h.port.afterConnection = { h.port.slug = "slug-after"; h.port.afterConnection = null }
+        h.outbox().sendStop(callA, movie(), 40f) { _, _ -> TraktScrobbleDelivery.OFFLINE }
+        assertEquals("slug-after", h.pending().single().accountSlug, "the slug read in the commit section")
+    }
+
+    @Test
     fun r1_aStaleOwnersStartNeverReplacesTheHeldOwnersSession() = runTest {
         val h = Harness()
         h.holdOnly(ownerA2)

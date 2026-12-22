@@ -174,6 +174,23 @@ class TraktOwnerCredentialTest {
     }
 
     @Test
+    fun r3_aCancelledSeasonsLookupCompletesItsJoinedCallerAndALaterLookupRunsAgain() = runBlocking {
+        withTimeout(60_000) {
+            val credentialA = TraktAuthRepository.credentialFor(ownerA)
+            val held = fake.hold("/shows/$showA/seasons", 200, "[]")
+            val first = async(Dispatchers.Default) { TraktEpisodeMappingService.prefetchEpisodes(listOf(showA), credential = credentialA) }
+            assertTrue(held.awaitArrived(), "the first lookup's GET")
+            val joined = async(Dispatchers.Default) { TraktEpisodeMappingService.prefetchEpisodes(listOf(showA), credential = credentialA) }
+            delay(300) // the second call finds the first's flight and waits on it
+            first.cancel() // e.g. a hydration job cancelled during the GET
+            held.release()
+            withTimeout(15_000) { joined.await() } // before the fix: never completed
+            withTimeout(15_000) { TraktEpisodeMappingService.prefetchEpisodes(listOf(showA), credential = credentialA) }
+            assertEquals(2, fake.requests.count { it.path.endsWith("/seasons") }, "the later lookup ran its own GET")
+        }
+    }
+
+    @Test
     fun tB17_aStaleOwnersItemUsesTheRawNumbersAndMakesNoRequest() = runBlocking {
         withTimeout(60_000) {
             switchToSlotTwo()
