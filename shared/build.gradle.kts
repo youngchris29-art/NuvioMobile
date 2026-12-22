@@ -1,6 +1,8 @@
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.provider.ValueSourceParameters
+import org.gradle.api.provider.ValueSource
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
@@ -456,22 +458,36 @@ jvmTestTask.configure {
 // that class is missing. Known limits: a test class in an unselected file that inherits its tests from
 // a selected base, and a second, differently named test class inside a selected file, still run in
 // jvmTest's shared JVM. The mutation runner (o1b/mutate.py) reads the same rule.
-val trackerEdgeSourceRoot: File = layout.projectDirectory.dir("src/jvmTest/kotlin").asFile
-val trackerEdgeFakeDefinitions = setOf(
-    "com/nuvio/app/features/watchstate/FakeTraktHttps.kt",
-    "com/nuvio/app/features/watchstate/B1bTrackerRig.kt",
-)
-val trackerEdgeTestClasses: List<String> = trackerEdgeSourceRoot.walkTopDown()
-    .filter { it.isFile && it.extension == "kt" }
-    .mapNotNull { file ->
-        val path = file.relativeTo(trackerEdgeSourceRoot).invariantSeparatorsPath
-        val text = file.readText()
-        val usesFake = text.contains("FakeTraktHttps") || text.contains("B1bTrackerRig")
-        val definitionOnly = path in trackerEdgeFakeDefinitions && !text.contains("@Test")
-        if (usesFake && !definitionOnly) path.removeSuffix(".kt").replace('/', '.') else null
+// A ValueSource, not a walk in the script body: Gradle re-runs `obtain()` before reusing a configuration
+// cache entry and reconfigures when the list differs, while a plain directory walk is not tracked as a
+// configuration input (Codex r5: a new test file was missed on a cache reuse).
+abstract class TrackerEdgeSelection : ValueSource<List<String>, TrackerEdgeSelection.Params> {
+    interface Params : ValueSourceParameters {
+        val root: DirectoryProperty
     }
-    .sorted()
-    .toList()
+
+    override fun obtain(): List<String> {
+        val root = parameters.root.get().asFile
+        val fakeDefinitions = setOf(
+            "com/nuvio/app/features/watchstate/FakeTraktHttps.kt",
+            "com/nuvio/app/features/watchstate/B1bTrackerRig.kt",
+        )
+        return root.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .mapNotNull { file ->
+                val path = file.relativeTo(root).invariantSeparatorsPath
+                val text = file.readText()
+                val usesFake = text.contains("FakeTraktHttps") || text.contains("B1bTrackerRig")
+                val definitionOnly = path in fakeDefinitions && !text.contains("@Test")
+                if (usesFake && !definitionOnly) path.removeSuffix(".kt").replace('/', '.') else null
+            }
+            .sorted()
+            .toList()
+    }
+}
+val trackerEdgeTestClasses: List<String> = providers.of(TrackerEdgeSelection::class) {
+    parameters.root.set(layout.projectDirectory.dir("src/jvmTest/kotlin"))
+}.get()
 val jvmTestTrackerEdgeIsolated = tasks.register<Test>("jvmTestTrackerEdgeIsolated") {
     description = "Runs the fake-tracker-edge classes, each in its own JVM (O2 B1b test isolation)."
     group = "verification"
