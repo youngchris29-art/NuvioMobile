@@ -431,7 +431,7 @@ object TraktEpisodeMappingService {
             httpGetTextWithHeaders(url = url, headers = headers)
         } catch (e: CancellationException) {
             // Codex r3 P2: a cancelled flight is completed and removed too, so no joined caller waits forever.
-            withContext(NonCancellable) { cleanupTraktFlight(showLookupId, deferred) }
+            cleanupTraktFlight(showLookupId, deferred)
             throw e
         } catch (e: Exception) {
             log.w { "getTraktEpisodes: seasons request failed id=$showLookupId: ${e.message}" }
@@ -453,7 +453,8 @@ object TraktEpisodeMappingService {
     }
 
     /** Codex r2 P2: a flight always completes (empty on a failure) before it is removed, so no joined caller waits forever. */
-    private suspend fun cleanupTraktFlight(showLookupId: String, deferred: CompletableDeferred<List<EpisodeMappingEntry>>) {
+    // Codex r4 P2: cancellation-safe for every caller; it waits only on cacheMutex, whose holders never suspend.
+    private suspend fun cleanupTraktFlight(showLookupId: String, deferred: CompletableDeferred<List<EpisodeMappingEntry>>) = withContext(NonCancellable) {
         deferred.complete(emptyList())
         cacheMutex.withLock { traktEpisodesInFlight.remove(showLookupId) }
     }

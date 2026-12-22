@@ -379,6 +379,16 @@ class TraktScrobbleEngineTest {
     }
 
     @Test
+    fun r4_aSwitchDuringARetrySendsNoFurtherAttemptAndKeepsTheEntry() = runTest {
+        val h = harness()
+        h.postReplies = mutableListOf(null) // a transport failure: the stop retries in place
+        h.onPost = { h.port.holds = { false } } // the profile switches before the retry
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 40f)
+        assertEquals(1, h.posts.size, "no retry once the owner stops holding")
+        assertEquals(1, h.pending().size, "kept for the owner's replay")
+    }
+
+    @Test
     fun r2_aConnectionMadeAfterTheEnginesReadNeitherQueuesNorSends() = runTest {
         val h = harness()
         h.port.connected = false

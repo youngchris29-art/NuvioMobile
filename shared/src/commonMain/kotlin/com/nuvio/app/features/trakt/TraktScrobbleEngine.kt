@@ -38,9 +38,12 @@ internal suspend fun runTraktScrobbleAttempts(
     overloadedRetryDelayMs: Long,
     sleep: suspend (Long) -> Unit,
     onReply: (TraktHttpReply) -> Unit = {},
+    admit: suspend () -> Boolean = { true },
     send: suspend (attempt: Int) -> TraktHttpReply?,
 ): TraktScrobbleDelivery {
     for (attempt in 1..attempts) {
+        // Codex r4 P2: every attempt, a retry included, is admitted again; a refusal keeps the queued entry.
+        if (!admit()) return TraktScrobbleDelivery.NOT_READY
         val reply = send(attempt)
         if (reply == null) {
             if (attempt < attempts) {
@@ -248,6 +251,8 @@ class TraktScrobbleEngine(
             retryDelayMs = RETRY_DELAY_MS,
             overloadedRetryDelayMs = OVERLOADED_RETRY_DELAY_MS,
             sleep = sleep,
+            // The one issuer decides each attempt: the owner holds and it is still the same sign-in.
+            admit = { owner !is TraktCallOwner.Owned || port.credential(owner.owner)?.generation == credential.generation },
             send = { attempt ->
                 http("POST", url, requestBody, credential, contentHeaders).also { reply ->
                     if (reply == null) warn("Trakt scrobble $action transport failure on attempt $attempt/$attempts")

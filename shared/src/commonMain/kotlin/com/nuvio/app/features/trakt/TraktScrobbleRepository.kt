@@ -203,7 +203,8 @@ object TraktScrobbleRepository : TrackingScrobbler {
     ) {
         // O2 B1a (2.4.4 item 8, T-B18, T-B25): the owner captured at entry, in B1a alone (B1b passes
         // the external return's own). None: nothing is sent (IK = A).
-        val owner = PlaybackOwner.capture() ?: run {
+        // Codex r4 P1: an event for another slot than the captured owner's is refused, as the slot engine did.
+        val owner = PlaybackOwner.capture()?.takeIf { it.ref.slot == profileId } ?: run {
             trace("[WatchState] tracker skipped reason=unowned provider=trakt site=seam")
             return
         }

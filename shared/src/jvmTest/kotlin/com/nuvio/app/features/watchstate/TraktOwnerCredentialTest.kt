@@ -232,6 +232,38 @@ class TraktOwnerCredentialTest {
     }
 
     @Test
+    fun r4_theSeamRefusesAnEventForAnotherSlotThanTheCapturedOwners() = runBlocking {
+        withTimeout(60_000) {
+            fake.reply("/scrobble/stop", 201, "{}")
+            switchToSlotTwo() // the coordinator accepted slot 1's event; the switch lands before the capture
+            TraktScrobbleRepository.scrobble(1, TrackingScrobbleAction.STOP, stopEvent())
+            assertTrue(fake.requests.none { it.path.startsWith("/scrobble") }, "never sent")
+            assertNull(TraktPendingScrobbleStopStorage.load(1), "nothing queued for slot 1")
+            assertNull(TraktPendingScrobbleStopStorage.load(2), "nothing queued for slot 2")
+        }
+    }
+
+    @Test
+    fun r4_aCancellationWhileTheFailedFlightsCleanupWaitsStillRemovesIt() = runBlocking {
+        withTimeout(60_000) {
+            val credentialA = TraktAuthRepository.credentialFor(ownerA)
+            val cacheMutex = TraktEpisodeMappingService::class.java.getDeclaredField("cacheMutex")
+                .apply { isAccessible = true }.get(TraktEpisodeMappingService) as Mutex
+            val held = fake.hold("/shows/$showA/seasons", 500, "{}")
+            val first = async(Dispatchers.Default) { TraktEpisodeMappingService.prefetchEpisodes(listOf(showA), credential = credentialA) }
+            assertTrue(held.awaitArrived(), "the first lookup's GET")
+            cacheMutex.lock()
+            held.release()
+            delay(500) // the failed lookup's cleanup now waits on the mutex
+            first.cancel()
+            cacheMutex.unlock()
+            first.join()
+            withTimeout(15_000) { TraktEpisodeMappingService.prefetchEpisodes(listOf(showA), credential = credentialA) }
+            assertEquals(2, fake.requests.count { it.path.endsWith("/seasons") }, "the later lookup runs its own GET")
+        }
+    }
+
+    @Test
     fun tB18_controlTheSeamSendsForTheCapturedOwner() = runBlocking {
         withTimeout(60_000) {
             fake.reply("/scrobble/stop", 201, "{}")
