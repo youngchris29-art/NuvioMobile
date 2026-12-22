@@ -66,7 +66,9 @@ class CurrentCredentialOptInTest {
 
     private fun swiftSources(): List<File> =
         File("../iosApp").takeIf { it.isDirectory }?.walkTopDown()
+            // Production sources only (Codex r1 P2): NuvioTVTests names the hidden entries on purpose, to check the header.
             ?.filter { it.isFile && it.extension == "swift" && "/build/" !in it.path.replace(File.separatorChar, '/') }
+            ?.filterNot { file -> file.path.split(File.separatorChar).any { it.endsWith("Tests") } }
             ?.toList().orEmpty()
 
     private fun source(name: String): File = mainSources().single { it.name == name }

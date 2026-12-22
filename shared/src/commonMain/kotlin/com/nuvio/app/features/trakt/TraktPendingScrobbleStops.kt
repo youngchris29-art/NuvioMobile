@@ -378,10 +378,12 @@ class TraktScrobbleStopOutbox(
     /** O2 B1a: how a live write is made for [owner]: its gate, whether it is connected, its slug and stamp. */
     private class LiveWriter(val gate: () -> Boolean, val connected: Boolean, val accountSlug: String?, val stamp: String?)
 
-    private fun writerFor(owner: TraktCallOwner): LiveWriter = when (owner) {
+    private fun writerFor(owner: TraktCallOwner, bound: TraktOwnerConnection? = null): LiveWriter = when (owner) {
         is TraktCallOwner.Owned -> {
-            val connection = port.connection(owner.owner)
-            LiveWriter({ port.holds(owner.owner) }, connection != null, connection?.accountSlug, owner.owner.ref.queueStamp())
+            val connection = bound ?: port.connection(owner.owner)
+            // Codex r1 P1: the gate re-reads the connection in the write's commit section; another sign-in refuses it.
+            LiveWriter({ connection != null && port.connection(owner.owner) == connection }, connection != null,
+                connection?.accountSlug, owner.owner.ref.queueStamp())
         }
         is TraktCallOwner.Slot ->
             LiveWriter(TraktPendingScrobbleStopQueue.UNGATED, isConnected(owner.profileId), accountSlug(), stamp = null)
@@ -410,8 +412,10 @@ class TraktScrobbleStopOutbox(
     private fun openFor(profileId: Int, itemKey: String): Boolean =
         openSession?.let { (owner, key) -> owner.profileId == profileId && key == itemKey } == true
 
+    /** Codex r1 P2: a start its owner no longer holds opens nothing, so it cannot replace another's session. */
     fun onSessionStarted(owner: TraktCallOwner, itemKey: String) {
-        openSession = owner to itemKey
+        val gate = writerGate(owner)
+        IdentityLocks.withCommit { if (gate()) openSession = owner to itemKey }
     }
 
     /**
@@ -474,6 +478,7 @@ class TraktScrobbleStopOutbox(
         owner: TraktCallOwner,
         item: TraktScrobbleItem,
         progress: Float,
+        bound: TraktOwnerConnection? = null,
         deliver: suspend (TraktScrobbleItem, Float) -> TraktScrobbleDelivery,
     ): TraktScrobbleDelivery {
         val profileId = owner.profileId
@@ -481,8 +486,9 @@ class TraktScrobbleStopOutbox(
         val entry = sessionMutex.withLock {
             if (openSession == (owner to item.itemKey)) openSession = null
             val own = lastProvisional?.takeIf { it.owner == owner && it.key.itemKey == item.itemKey }
-            lastProvisional = null
-            val writer = writerFor(owner)
+            // Codex r1 P2: only this session's own bookkeeping; another viewing's provisional stays its own.
+            if (own != null) lastProvisional = null
+            val writer = writerFor(owner, bound)
             if (progress < MIN_QUEUED_PROGRESS || !writer.connected) {
                 // BUG-231: this stop is the session's real end; the provisional position this
                 // session wrote (the placeholder or live stream that closes at 0 % included) must

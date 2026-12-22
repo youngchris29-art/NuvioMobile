@@ -369,6 +369,24 @@ class TraktScrobbleEngineTest {
     }
 
     @Test
+    fun r1_aReconnectBeforeTheCredentialReadSendsNothingAndKeepsTheEntry() = runTest {
+        val h = harness()
+        // The profile reconnects (another sign-in, maybe another Trakt account) after the stop was queued.
+        h.port.beforeCredential = { h.port.signIn = 9 }
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 40f)
+        assertTrue(h.posts.isEmpty(), "never sent with the new sign-in's credential")
+        assertEquals(listOf(ownerA.ref.queueStamp()), h.pending().map { it.ownerStamp }, "kept, for the replay's slug check")
+    }
+
+    @Test
+    fun r1_controlTheSameSignInSends() = runTest {
+        val h = harness()
+        h.port.signIn = 9
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 40f)
+        assertEquals(1, h.posts.size)
+    }
+
+    @Test
     fun tB6Live_theSlotPathIsNotAskedForAnOwnedSend() = runTest {
         val h = harness()
         h.activeProfile = 2 // the current slot moved on: an owned send does not read it

@@ -60,8 +60,12 @@ internal suspend fun runTraktScrobbleAttempts(
     return TraktScrobbleDelivery.OFFLINE
 }
 
-/** O2 B1a (2.4.4 item 6): an owner's Trakt connection, read while it held; [accountSlug] stamps a queued stop (R8). */
-data class TraktOwnerConnection(val accountSlug: String?)
+/**
+ * O2 B1a (2.4.4 item 6): an owner's Trakt connection, read while it held; [accountSlug] stamps a queued stop (R8).
+ * [signIn] is the issuer's sign-in generation (a reconnect, even to the same account, is another): Codex r1 P1
+ * binds a live stop's queue write and its credential to the one sign-in read here.
+ */
+data class TraktOwnerConnection(val accountSlug: String?, val signIn: Long = 0L)
 
 /**
  * O2 B1a (2.4.4 item 4): Trakt's live calls for a viewing's owner. Every one is read for [PlaybackOwner]
@@ -169,8 +173,12 @@ class TraktScrobbleEngine(
         val clamped = progressPercent.coerceIn(0f, 100f)
         when (action) {
             // BUG-220: persisted before it is sent, replayed later if it does not land.
-            "stop" -> outbox.sendStop(owner, item, clamped) { stopItem, progress ->
-                deliver(owner, action, stopItem, progress, replay = false)
+            "stop" -> {
+                // Codex r1 P1: one sign-in from the queue write to the send, the one connected now.
+                val bound = (owner as? TraktCallOwner.Owned)?.let { port.connection(it.owner) }
+                outbox.sendStop(owner, item, clamped, bound) { stopItem, progress ->
+                    deliver(owner, action, stopItem, progress, replay = false, signIn = bound?.signIn ?: NO_SIGN_IN)
+                }
             }
             "start" -> {
                 outbox.onSessionStarted(owner, item.itemKey)
@@ -200,11 +208,12 @@ class TraktScrobbleEngine(
         item: TraktScrobbleItem,
         clampedProgress: Float,
         replay: Boolean,
+        signIn: Long? = null,
     ): TraktScrobbleDelivery {
         // O2 B1a (B4, B6, T-B6 live): an owned send asks for its owner's credential, refused once it
         // no longer holds; its retries reuse it (B15). The Slot path is beta.30's (B14, B26).
         val credential = when (owner) {
-            is TraktCallOwner.Owned -> port.credential(owner.owner) ?: run {
+            is TraktCallOwner.Owned -> port.credential(owner.owner)?.takeIf { signIn == null || it.generation == signIn } ?: run {
                 trace("[WatchState] tracker skipped provider=trakt reason=owner action=$action slot=${owner.profileId}")
                 return TraktScrobbleDelivery.NOT_READY
             }
@@ -478,6 +487,8 @@ class TraktScrobbleEngine(
 
     companion object {
         const val MIN_SEND_INTERVAL_MS = 8_000L
+        /** An owned stop with no connection bound: no credential matches it. */
+        private const val NO_SIGN_IN = -1L
         const val PROGRESS_WINDOW = 1.5f
         const val MAX_STOP_RETRIES = 2
         const val RETRY_DELAY_MS = 1_500L

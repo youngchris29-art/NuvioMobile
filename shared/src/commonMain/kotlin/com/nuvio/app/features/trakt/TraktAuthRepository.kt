@@ -452,7 +452,7 @@ object TraktAuthRepository : TrackingAuthProvider {
     @HiddenFromObjC
     fun connectionFor(owner: PlaybackOwner): TraktOwnerConnection? = IdentityLocks.withCommit {
         val connected = hasRequiredCredentials() && admit(owner.ref.slot) && OwnerGate.holds(owner) && authState.isAuthenticated
-        if (connected) TraktOwnerConnection(currentUserSlug()) else null
+        if (connected) TraktOwnerConnection(currentUserSlug(), profileGeneration) else null
     }
 
     /** The credential of the token just read for [slot], in the section that read it. */

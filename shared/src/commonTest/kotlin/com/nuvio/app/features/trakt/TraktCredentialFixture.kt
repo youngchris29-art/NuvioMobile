@@ -17,7 +17,8 @@ internal object TraktCredentialFixture {
         slot: Int = 1,
         account: AccountKey = AccountKey.None,
         accountSlug: String? = null,
-    ): TraktCredential = TraktCredential(slot, generation = 0L, account = account, headers = headers, accountSlug = accountSlug)
+        generation: Long = 0L,
+    ): TraktCredential = TraktCredential(slot, generation = generation, account = account, headers = headers, accountSlug = accountSlug)
 
     /** A current-profile answer: `Token` with [headers], or `SignedOut` when null (beta.30's null headers). */
     fun answer(headers: Map<String, String>?): TraktCurrentCredential =
@@ -44,9 +45,9 @@ internal class FakeTraktOwnerPort(
     var holds: (com.nuvio.app.features.watchstate.PlaybackOwner) -> Boolean = { true },
     var connected: Boolean = true,
     var slug: String? = null,
-    var credentialFor: (com.nuvio.app.features.watchstate.PlaybackOwner) -> TraktCredential? = { owner ->
-        TraktCredentialFixture.credential(headers = TraktCredentialFixture.headersOf(owner), slot = owner.ref.slot, account = owner.ref.account)
-    },
+    /** The sign-in generation a connection and an issued credential carry (Codex r1 P1); a reconnect bumps it. */
+    var signIn: Long = 0L,
+    var credentialFor: ((com.nuvio.app.features.watchstate.PlaybackOwner) -> TraktCredential?)? = null,
 ) : TraktOwnerPort {
     val refreshed = mutableListOf<com.nuvio.app.features.watchstate.PlaybackOwner>()
     /** Runs right after a connection is handed out: a switch between building an entry and writing it. */
@@ -58,12 +59,15 @@ internal class FakeTraktOwnerPort(
     override fun holds(owner: com.nuvio.app.features.watchstate.PlaybackOwner): Boolean = holds.invoke(owner)
 
     override fun connection(owner: com.nuvio.app.features.watchstate.PlaybackOwner): TraktOwnerConnection? =
-        (if (connected && holds.invoke(owner)) TraktOwnerConnection(slug) else null).also { afterConnection?.invoke() }
+        (if (connected && holds.invoke(owner)) TraktOwnerConnection(slug, signIn) else null).also { afterConnection?.invoke() }
 
     override suspend fun credential(owner: com.nuvio.app.features.watchstate.PlaybackOwner): TraktCredential? {
         credentialAsks += owner
         beforeCredential?.invoke()
-        return if (holds.invoke(owner)) credentialFor(owner) else null
+        if (!holds.invoke(owner)) return null
+        return credentialFor?.invoke(owner) ?: TraktCredentialFixture.credential(
+            headers = TraktCredentialFixture.headersOf(owner), slot = owner.ref.slot, account = owner.ref.account, generation = signIn,
+        )
     }
 
     override suspend fun refreshProgress(owner: com.nuvio.app.features.watchstate.PlaybackOwner) {

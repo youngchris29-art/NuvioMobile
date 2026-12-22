@@ -1027,6 +1027,42 @@ class TraktPendingScrobbleStopsTest {
     }
 
     @Test
+    fun r1_aReconnectBetweenTheConnectionAndTheEnqueueQueuesAndSendsNothing() = runTest {
+        val h = Harness()
+        h.holdOnly(ownerA)
+        // The owner still holds; its Trakt sign-in changes between the read and the bound write.
+        h.port.afterConnection = { h.port.signIn = 7; h.port.afterConnection = null }
+        var delivered = 0
+        val result = h.outbox().sendStop(callA, movie(), 40f) { _, _ -> delivered++; TraktScrobbleDelivery.SENT }
+        assertEquals(TraktScrobbleDelivery.NOT_READY, result)
+        assertEquals(0, delivered)
+        assertNull(h.storage[1])
+    }
+
+    @Test
+    fun r1_aStaleOwnersStartNeverReplacesTheHeldOwnersSession() = runTest {
+        val h = Harness()
+        h.holdOnly(ownerA2)
+        val outbox = h.outbox()
+        outbox.onSessionStarted(callA2, movie().itemKey)
+        outbox.onSessionStarted(callA, movie().itemKey) // A's start, delayed past the switch
+        assertTrue(outbox.noteSessionProgress(callA2, movie(), 30f), "A2's session is still the open one")
+    }
+
+    @Test
+    fun r1_aStaleOwnersStopLeavesTheHeldOwnersProvisionalBookkeeping() = runTest {
+        val h = Harness()
+        h.holdOnly(ownerA2)
+        val outbox = h.outbox()
+        outbox.onSessionStarted(callA2, movie().itemKey)
+        assertTrue(outbox.noteSessionProgress(callA2, movie(), 30f))
+        outbox.sendStop(callA, movie(), 40f) { _, _ -> TraktScrobbleDelivery.SENT } // A's, refused
+        // A2's session ends below 1 %: its own provisional entry is still known, so it is removed.
+        outbox.sendStop(callA2, movie(), 0.5f) { _, _ -> TraktScrobbleDelivery.SENT }
+        assertTrue(h.pending().isEmpty(), "A2's provisional entry was dropped by its own stop")
+    }
+
+    @Test
     fun tB3_aProvisionalWriteAndItsRemovalAcrossASwitchAreRefused() = runTest {
         val h = Harness()
         h.holdOnly(ownerA)

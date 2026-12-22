@@ -294,12 +294,15 @@ class TraktOwnerCredentialTest {
             // A held for the first section (it invalidated); the clear now waits on the mutex.
             while (TraktProgressRepository.requestIdForTest() == before) delay(10)
             switchToSlotTwo()
+            val afterSwitch = TraktProgressRepository.requestIdForTest()
             fetchedAt["show:b"] = 42L
             inFlight += "show:b"
             mutex.unlock()
             clear.await()
             assertEquals(mapOf("show:b" to 42L), fetchedAt.filterKeys { it == "show:b" }, "B's freshness time is untouched")
             assertTrue("show:b" in inFlight, "B's in-flight marker is untouched")
+            // Codex r1 P2: A's refresh after the clear allocates no request id, so B's work is not invalidated.
+            assertEquals(afterSwitch, TraktProgressRepository.requestIdForTest(), "no request id after the switch")
         }
     }
 

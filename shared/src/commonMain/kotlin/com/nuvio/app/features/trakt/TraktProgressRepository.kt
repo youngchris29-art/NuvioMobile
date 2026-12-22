@@ -246,14 +246,17 @@ object TraktProgressRepository {
      * Base mode always admits. [allocate] takes a fresh id inside the same section (a refresh).
      * Returns null, logged, when the identity phase admits no owner section.
      */
-    internal fun admit(op: String, allocate: Boolean = false): Long? {
+    internal fun admit(op: String, allocate: Boolean = false, holds: () -> Boolean = { true }): Long? {
         if (!IdentityGate.barrierMode) {
+            if (!holds()) return null
             return synchronized(publishLock) {
                 if (allocate) nextRefreshRequestId() else refreshRequestId
             }
         }
         var refused: IdentityPhase? = null
         val id = IdentityLocks.withCommit {
+            // Codex r1 P2: an owner's refresh allocates its request id only while the owner holds.
+            if (!holds()) return@withCommit null
             val phase = IdentityRuntime.snapshot().phase
             synchronized(publishLock) {
                 when (val outcome = TraktAdmission.decide(phase, refreshRequestId)) {
@@ -596,7 +599,10 @@ object TraktProgressRepository {
     /** O2 B1a (R3): admitted first, then [owner]'s credential; none (a switch, or no token) publishes nothing. */
     private suspend fun refreshOwnedInternal(owner: PlaybackOwner) {
         ensureLoaded()
-        val requestId = admit("refresh", allocate = true) ?: return
+        val requestId = admit("refresh", allocate = true) { OwnerGate.holds(owner) } ?: run {
+            log.i { "[WatchState] tracker skipped provider=trakt reason=owner site=progressAdmit slot=${owner.ref.slot}" }
+            return
+        }
         val credential = TraktAuthRepository.credentialFor(owner) ?: run {
             log.i { "[WatchState] tracker skipped provider=trakt reason=owner site=progressRequest slot=${owner.ref.slot}" }
             return
