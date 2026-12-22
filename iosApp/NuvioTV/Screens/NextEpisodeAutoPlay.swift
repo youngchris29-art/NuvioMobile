@@ -483,6 +483,7 @@ final class NextEpisodeEngine: ObservableObject {
     func start(state: MPVPlaybackState) {
         prime()
         state.upNextPlayNow = { [weak self] in self?.playNow() ?? false }
+        state.upNextOffered = { [weak self] in self.map { UpNextAction(phase: $0.phase) != nil } ?? false }
         state.upNextCancel = { [weak self] in self?.cancel() }
         state.upNextDismiss = { [weak self] in self?.dismissIfVisible() ?? false }
         state.upNextVisible = { [weak self] in self.map { $0.phase != .hidden } ?? false }

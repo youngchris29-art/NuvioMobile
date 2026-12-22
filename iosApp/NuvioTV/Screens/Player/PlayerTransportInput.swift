@@ -634,55 +634,54 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
                     handled = true
                 }
             case .downArrow:
-                var consumed = chipRevealed
-                switch transport.mode {
-                case .scrubbing:
-                    // Cancel, then the text pill row: no chip, no up-next.
-                    cancelScrub(why: "down")
-                    focusInfoPills()
-                    consumed = true
-                case .scanning:
-                    apply(transport.endScanInPlace()); consumed = true   // no chip, no pill row
-                case .stepping:
-                    stopHoldTimer(); apply(transport.cancel())
-                default:
+                // `DownPressRule.route` decides; this only performs. A step is cancelled whatever
+                // the route (the press goes on, as before).
+                var input = DownPressRule.Input(
+                    overlayOpen: false,                  // handled above
+                    mode: transport.mode,
+                    chipRevealed: chipRevealed,
+                    discFocused: state.transport.focusedPill != nil,
+                    infoPillFocused: state.transport.focusedInfoPill != nil,
+                    upNextOffered: state.upNextOffered?() == true,
+                    skipChip: state.skipPrompt != nil)
+                if case .stepping = transport.mode { stopHoldTimer(); apply(transport.cancel()) }
+                var route = DownPressRule.route(input)
+                if route == .upNext, state.upNextPlayNow?() != true {
+                    // Offered but not playable this instant: the press goes where it would without it.
+                    input.upNextOffered = false
+                    route = DownPressRule.route(input)
+                }
+                switch route {
+                case .overlay, .revealChip, .upNext:
                     break
-                }
-                if consumed {
-                    handled = true
-                } else {
-                    // `DownPressRule`: disc → track; text pills keep the focus; then the up-next
-                    // chip, the skip chip, and with nothing else the bar with the text pill row.
-                    let action = DownPressRule.resolve(
-                        overlayOpen: false,              // handled above
-                        discFocused: state.transport.focusedPill != nil,
-                        infoPillFocused: state.transport.focusedInfoPill != nil,
-                        skipChip: state.skipPrompt != nil,
-                        playUpNext: { state.upNextPlayNow?() == true })
-                    switch action {
-                    case .ignore:
-                        flashControls()
-                    case .discToTrack:
-                        state.transport.focusedPill = nil
-                        flashControls()
-                    case .playedUpNext:
-                        break
-                    case .skip:
-                        // Already clamped against duration by `SkipSegmentPlanner` (a target past
-                        // EOF wedges mpv; unclamped while the duration is still unknown). The
-                        // planner shows no chip until mpv confirms this seek, so a second press
-                        // can't re-seek.
-                        if let prompt = state.skipPrompt {
-                            engine.issueSeek(kind: .chip, targetSec: prompt.targetSec, fromSec: nil, mode: .absolute,
-                                             planner: true, onRejected: nil)
-                            state.skipPrompt = nil
-                        }
-                        flashControls()
-                    case .focusInfoPills:
+                case .endGesture:
+                    if isScrubbing {
+                        // Cancel, then the text pill row: no chip, no up-next.
+                        cancelScrub(why: "down")
                         focusInfoPills()
+                    } else {
+                        apply(transport.endScanInPlace())   // no chip, no pill row
                     }
-                    handled = true
+                case .stayOnInfoPills:
+                    flashControls()
+                case .discToTrack:
+                    state.transport.focusedPill = nil
+                    flashControls()
+                case .skip:
+                    // Already clamped against duration by `SkipSegmentPlanner` (a target past
+                    // EOF wedges mpv; unclamped while the duration is still unknown). The
+                    // planner shows no chip until mpv confirms this seek, so a second press
+                    // can't re-seek.
+                    if let prompt = state.skipPrompt {
+                        engine.issueSeek(kind: .chip, targetSec: prompt.targetSec, fromSec: nil, mode: .absolute,
+                                         planner: true, onRejected: nil)
+                        state.skipPrompt = nil
+                    }
+                    flashControls()
+                case .focusInfoPills:
+                    focusInfoPills()
                 }
+                handled = true
             case .menu:
                 if menuPressBegan(host: host) { handled = true }
             default:

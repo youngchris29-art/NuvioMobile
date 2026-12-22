@@ -76,6 +76,8 @@ struct PlayerActionChip: View {
 /// moves redraw the chip.
 struct MPVActionChip: View {
     @ObservedObject var transport: TransportBarModel
+    /// The drawn chip is the up-next one (else the skip chip).
+    let upNextChip: Bool
     let label: String
     let symbol: String
     #if DEBUG
@@ -83,7 +85,7 @@ struct MPVActionChip: View {
     #endif
 
     private var hintShown: Bool {
-        DownPressRule.reachesChip(overlayOpen: transport.overlayOpen,
+        DownPressRule.reachesChip(upNextChip: upNextChip, overlayOpen: transport.overlayOpen,
                                   discFocused: transport.focusedPill != nil,
                                   infoPillFocused: transport.focusedInfoPill != nil,
                                   mode: transport.mode)

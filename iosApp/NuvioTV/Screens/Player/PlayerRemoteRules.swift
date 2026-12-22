@@ -89,41 +89,60 @@ enum MenuPrecedence {
     static func swallowsRelease(_ action: Action) -> Bool { action != .panel }
 }
 
-/// What D-pad Down does on the mpv player once a seek mode has had its say (scrub, scan and step
-/// are handled first by the controller). Insights (2026-11-01): Down no longer opens a top panel;
-/// with nothing else to do it raises the bar with the text pill row focused. The up-next and skip
-/// chips keep their place ahead of it. `playUpNext` runs only when its turn comes (it acts).
+/// Who owns a D-pad Down press on the mpv / Aether player: the one decision both the press handler
+/// (`PlayerTransportInput.pressesBegan`) and the chip's "Press Down" hint (`reachesChip`) read, so
+/// the hint can never promise a press the handler gives to something else (R7, Codex r1 + r2).
+/// Insights (2026-11-01): with nothing else to do Down raises the bar with the text pill row
+/// focused; the up-next and skip chips keep their place ahead of it. Pure: nothing is performed
+/// here, the handler acts on the route.
 enum DownPressRule {
-    enum Action: Equatable {
-        case ignore          // a shelf or popover is open, or the pill row already has the focus
+    enum Route: Equatable {
+        case overlay         // a popover or shelf is open: the overlay's own handler takes it
+        case endGesture      // a swipe scrub is cancelled (then the pill row) / a scan ends in place
+        case revealChip      // the press only brings an auto-hidden skip chip back
         case discToTrack     // a focused disc hands the focus back to the track
-        case playedUpNext
+        case stayOnInfoPills // the text pill row keeps the focus
+        case upNext          // play the offered next episode (or continue watching)
         case skip
         case focusInfoPills
     }
 
-    static func resolve(overlayOpen: Bool, discFocused: Bool, infoPillFocused: Bool, skipChip: Bool,
-                        playUpNext: () -> Bool) -> Action {
-        if overlayOpen { return .ignore }
-        if discFocused { return .discToTrack }
-        if infoPillFocused { return .ignore }
-        if playUpNext() { return .playedUpNext }
-        if skipChip { return .skip }
+    struct Input: Equatable {
+        var overlayOpen = false
+        var mode: TransportPreview.Mode = .idle
+        /// This press brought an auto-hidden skip chip back (`SkipSegmentPlanner.noteInput`).
+        var chipRevealed = false
+        var discFocused = false
+        var infoPillFocused = false
+        /// An up-next action is offered and drawn (`UpNextAction(phase:)` is non-nil).
+        var upNextOffered = false
+        var skipChip = false
+    }
+
+    static func route(_ input: Input) -> Route {
+        if input.overlayOpen { return .overlay }
+        switch input.mode {
+        case .scrubbing, .scanning: return .endGesture
+        case .idle, .stepping: break     // a step is cancelled and the press goes on
+        }
+        // Codex r2: a drawn up-next chip outranks revealing the (undrawn) skip chip behind it.
+        if input.chipRevealed && !input.upNextOffered { return .revealChip }
+        if input.discFocused { return .discToTrack }
+        if input.infoPillFocused { return .stayOnInfoPills }
+        if input.upNextOffered { return .upNext }
+        if input.skipChip { return .skip }
         return .focusInfoPills
     }
 
-    /// R7 (UX-21 option A, Codex r1): true when a Down press right now performs the visible chip's
-    /// action (skip, or play the next episode). The chip's "Press Down" hint is drawn, and spoken,
-    /// only then. It mirrors `PlayerTransportInput.pressesBegan`: a swipe scrub or a scan consumes
-    /// Down first (cancel / end in place), a step is cancelled and the press goes on to `resolve`,
-    /// whose overlay, disc and text-pill branches come before either chip.
-    static func reachesChip(overlayOpen: Bool, discFocused: Bool, infoPillFocused: Bool,
+    /// True when a Down press right now performs the drawn chip's action; its "Press Down" hint is
+    /// drawn and spoken only then. `upNextChip`: the drawn chip is the up-next one (else the skip
+    /// chip, which is drawn only while not auto-hidden, so no press can be a reveal for it).
+    static func reachesChip(upNextChip: Bool, overlayOpen: Bool, discFocused: Bool, infoPillFocused: Bool,
                             mode: TransportPreview.Mode) -> Bool {
-        switch mode {
-        case .scrubbing, .scanning: return false
-        case .idle, .stepping: break
-        }
-        return !overlayOpen && !discFocused && !infoPillFocused
+        let route = route(Input(overlayOpen: overlayOpen, mode: mode, chipRevealed: false,
+                                discFocused: discFocused, infoPillFocused: infoPillFocused,
+                                upNextOffered: upNextChip, skipChip: !upNextChip))
+        return route == (upNextChip ? .upNext : .skip)
     }
 }
 

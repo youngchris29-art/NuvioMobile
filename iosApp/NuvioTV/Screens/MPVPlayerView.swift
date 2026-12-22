@@ -165,6 +165,9 @@ final class MPVPlaybackState: ObservableObject {
     /// Wired by `NextEpisodeEngine`: down-press plays the ready next episode (returns true when
     /// consumed, so the skip pill doesn't also fire); backward seek cancels the countdown.
     var upNextPlayNow: (() -> Bool)?
+    /// Wired by `NextEpisodeEngine`: an up-next action is offered (its chip is drawn); a query,
+    /// performs nothing. Feeds `DownPressRule.route` (R7 Codex r2).
+    var upNextOffered: (() -> Bool)?
     var upNextCancel: (() -> Void)?
     /// Menu while the up-next chip is visible dismisses the chip instead of exiting the player;
     /// returns true when it consumed the press. The next Menu exits as before (upstream 4026ec92).
@@ -4998,10 +5001,10 @@ struct MPVPlayerScreen: View {
                     PlayerChipCaption(text: caption.text, symbol: caption.symbol, showsProgress: caption.progress)
                     if let action = upNextChipAction {
                         #if DEBUG
-                        MPVActionChip(transport: state.transport, label: action, symbol: PlayerChipStyle.nextSymbol,
+                        MPVActionChip(transport: state.transport, upNextChip: true, label: action, symbol: PlayerChipStyle.nextSymbol,
                                       probe: state.seekProbe)
                         #else
-                        MPVActionChip(transport: state.transport, label: action, symbol: PlayerChipStyle.nextSymbol)
+                        MPVActionChip(transport: state.transport, upNextChip: true, label: action, symbol: PlayerChipStyle.nextSymbol)
                         #endif
                     }
                 }
@@ -5012,10 +5015,10 @@ struct MPVPlayerScreen: View {
             } else if let prompt = state.skipPrompt {
                 Group {
                     #if DEBUG
-                    MPVActionChip(transport: state.transport, label: prompt.label, symbol: PlayerChipStyle.skipSymbol,
+                    MPVActionChip(transport: state.transport, upNextChip: false, label: prompt.label, symbol: PlayerChipStyle.skipSymbol,
                                   probe: state.seekProbe)
                     #else
-                    MPVActionChip(transport: state.transport, label: prompt.label, symbol: PlayerChipStyle.skipSymbol)
+                    MPVActionChip(transport: state.transport, upNextChip: false, label: prompt.label, symbol: PlayerChipStyle.skipSymbol)
                     #endif
                 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)

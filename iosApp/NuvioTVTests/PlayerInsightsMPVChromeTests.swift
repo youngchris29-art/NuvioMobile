@@ -254,88 +254,102 @@ final class PlayerInsightsMPVChromeTests: XCTestCase {
         XCTAssertTrue(MenuPrecedence.swallowsRelease(.unfocusInfoPill))
     }
 
-    // MARK: - Down-press decision table
+    // MARK: - Down-press decision table (`DownPressRule.route`, the one decision; R7 Codex r2)
 
-    private func down(overlay: Bool = false, disc: Bool = false, infoPill: Bool = false, skip: Bool = false,
-                      upNextPlays: Bool = false, asked: inout Bool) -> DownPressRule.Action {
-        var askedLocal = false
-        let action = DownPressRule.resolve(overlayOpen: overlay, discFocused: disc, infoPillFocused: infoPill,
-                                           skipChip: skip, playUpNext: { askedLocal = true; return upNextPlays })
-        asked = askedLocal
-        return action
-    }
+    private typealias Route = DownPressRule.Route
+    private typealias Input = DownPressRule.Input
 
     func testDownWithNothingElseFocusesTheTextPills() {
-        var asked = false
-        XCTAssertEqual(down(asked: &asked), .focusInfoPills)
-        XCTAssertTrue(asked)
+        XCTAssertEqual(DownPressRule.route(Input()), .focusInfoPills)
     }
 
-    func testDownFromADiscGoesBackToTheTrackWithoutTouchingUpNext() {
-        var asked = false
-        XCTAssertEqual(down(disc: true, skip: true, upNextPlays: true, asked: &asked), .discToTrack)
-        XCTAssertFalse(asked)
+    func testDownFromADiscGoesBackToTheTrackBeforeEitherChip() {
+        XCTAssertEqual(DownPressRule.route(Input(discFocused: true, upNextOffered: true, skipChip: true)), .discToTrack)
     }
 
     func testDownOnTheTextPillsStaysThere() {
-        var asked = false
-        XCTAssertEqual(down(infoPill: true, skip: true, upNextPlays: true, asked: &asked), .ignore)
-        XCTAssertFalse(asked)
+        XCTAssertEqual(DownPressRule.route(Input(infoPillFocused: true, upNextOffered: true, skipChip: true)),
+                       .stayOnInfoPills)
     }
 
-    func testDownWithAnOverlayOpenDoesNothing() {
-        var asked = false
-        XCTAssertEqual(down(overlay: true, disc: true, upNextPlays: true, asked: &asked), .ignore)
-        XCTAssertFalse(asked)
+    func testDownWithAnOverlayOpenGoesToTheOverlay() {
+        XCTAssertEqual(DownPressRule.route(Input(overlayOpen: true, discFocused: true, upNextOffered: true)), .overlay)
     }
 
     func testUpNextThenSkipKeepTheirPrecedence() {
-        var asked = false
-        XCTAssertEqual(down(skip: true, upNextPlays: true, asked: &asked), .playedUpNext)
-        XCTAssertEqual(down(skip: true, upNextPlays: false, asked: &asked), .skip)
-        XCTAssertTrue(asked)
+        XCTAssertEqual(DownPressRule.route(Input(upNextOffered: true, skipChip: true)), .upNext)
+        XCTAssertEqual(DownPressRule.route(Input(upNextOffered: false, skipChip: true)), .skip)
     }
 
-    // MARK: - R7 chip hint (Codex r1): the hint shows only when Down reaches the chip
+    func testAScrubOrAScanTakesDownFirstAndAStepDoesNot() {
+        XCTAssertEqual(DownPressRule.route(Input(mode: .scrubbing(targetSec: 9), chipRevealed: true, skipChip: true)),
+                       .endGesture)
+        XCTAssertEqual(DownPressRule.route(Input(mode: .scanning(rate: 2), upNextOffered: true)), .endGesture)
+        XCTAssertEqual(DownPressRule.route(Input(mode: .stepping(direction: 1, accumulatedSec: 10, ticks: 1),
+                                                 skipChip: true)), .skip)
+    }
+
+    func testARevealOnlyBringsTheHiddenSkipChipBack() {
+        XCTAssertEqual(DownPressRule.route(Input(chipRevealed: true, skipChip: true)), .revealChip)
+        XCTAssertEqual(DownPressRule.route(Input(chipRevealed: true, discFocused: true)), .revealChip)
+    }
+
+    /// Codex r2: in a long outro the skip chip auto-hides behind a drawn up-next chip; the first
+    /// Down must play the next episode, not reveal the undrawn skip chip.
+    func testADrawnUpNextChipOutranksRevealingTheHiddenSkipChip() {
+        XCTAssertEqual(DownPressRule.route(Input(chipRevealed: true, upNextOffered: true, skipChip: true)), .upNext)
+        XCTAssertEqual(DownPressRule.route(Input(chipRevealed: true, discFocused: true, upNextOffered: true)),
+                       .discToTrack)
+    }
+
+    // MARK: - R7 chip hint: drawn and spoken only when Down reaches the chip
 
     private static let modes: [TransportPreview.Mode] = [
         .idle, .stepping(direction: 1, accumulatedSec: 10, ticks: 1), .scanning(rate: 2), .scrubbing(targetSec: 30),
     ]
 
-    /// Every focus and mode combination: the hint agrees with what `resolve` (after the press
-    /// handler's scrub and scan branches) does with the same Down.
-    func testChipHintMatchesTheDownPressExhaustively() {
+    /// Every focus, mode and reveal combination: the hint agrees with the route of that Down. For
+    /// the up-next chip the hint must hold whether or not the press would also reveal the hidden
+    /// skip chip; the skip chip is drawn only while not hidden, so it never meets a reveal.
+    func testChipHintMatchesTheDownRouteExhaustively() {
         for overlay in [false, true] { for disc in [false, true] { for info in [false, true] {
             for mode in Self.modes {
-                let shown = DownPressRule.reachesChip(overlayOpen: overlay, discFocused: disc,
-                                                      infoPillFocused: info, mode: mode)
-                let consumedByGesture: Bool
-                switch mode {
-                case .scrubbing, .scanning: consumedByGesture = true
-                case .idle, .stepping: consumedByGesture = false
-                }
-                for upNext in [false, true] {
-                    let action = DownPressRule.resolve(overlayOpen: overlay, discFocused: disc, infoPillFocused: info,
-                                                       skipChip: true, playUpNext: { upNext })
-                    let performsChip = !consumedByGesture && (action == .skip || action == .playedUpNext)
-                    XCTAssertEqual(shown, performsChip,
-                                   "overlay=\(overlay) disc=\(disc) info=\(info) mode=\(mode.probeName) upNext=\(upNext)")
-                }
+                let upNextHint = DownPressRule.reachesChip(upNextChip: true, overlayOpen: overlay, discFocused: disc,
+                                                           infoPillFocused: info, mode: mode)
+                let skipHint = DownPressRule.reachesChip(upNextChip: false, overlayOpen: overlay, discFocused: disc,
+                                                         infoPillFocused: info, mode: mode)
+                let label = "overlay=\(overlay) disc=\(disc) info=\(info) mode=\(mode.probeName)"
+                for revealed in [false, true] { for skipBehind in [false, true] {
+                    let route = DownPressRule.route(Input(overlayOpen: overlay, mode: mode, chipRevealed: revealed,
+                                                          discFocused: disc, infoPillFocused: info,
+                                                          upNextOffered: true, skipChip: skipBehind))
+                    XCTAssertEqual(upNextHint, route == .upNext, "up-next chip, \(label) revealed=\(revealed)")
+                } }
+                let skipRoute = DownPressRule.route(Input(overlayOpen: overlay, mode: mode, chipRevealed: false,
+                                                          discFocused: disc, infoPillFocused: info, skipChip: true))
+                XCTAssertEqual(skipHint, skipRoute == .skip, "skip chip, \(label)")
             }
         } } }
     }
 
     func testChipHintHidesOnAFocusedDiscOrTextPillAndDuringAGesture() {
-        XCTAssertTrue(DownPressRule.reachesChip(overlayOpen: false, discFocused: false, infoPillFocused: false, mode: .idle))
-        XCTAssertFalse(DownPressRule.reachesChip(overlayOpen: false, discFocused: true, infoPillFocused: false, mode: .idle))
-        XCTAssertFalse(DownPressRule.reachesChip(overlayOpen: false, discFocused: false, infoPillFocused: true, mode: .idle))
-        XCTAssertFalse(DownPressRule.reachesChip(overlayOpen: true, discFocused: false, infoPillFocused: false, mode: .idle))
-        XCTAssertFalse(DownPressRule.reachesChip(overlayOpen: false, discFocused: false, infoPillFocused: false,
-                                                 mode: .scrubbing(targetSec: 5)))
-        XCTAssertFalse(DownPressRule.reachesChip(overlayOpen: false, discFocused: false, infoPillFocused: false,
-                                                 mode: .scanning(rate: 4)))
-        XCTAssertTrue(DownPressRule.reachesChip(overlayOpen: false, discFocused: false, infoPillFocused: false,
-                                                mode: .stepping(direction: -1, accumulatedSec: 20, ticks: 2)))
+        for upNext in [false, true] {
+            XCTAssertTrue(DownPressRule.reachesChip(upNextChip: upNext, overlayOpen: false, discFocused: false,
+                                                    infoPillFocused: false, mode: .idle))
+            XCTAssertFalse(DownPressRule.reachesChip(upNextChip: upNext, overlayOpen: false, discFocused: true,
+                                                     infoPillFocused: false, mode: .idle))
+            XCTAssertFalse(DownPressRule.reachesChip(upNextChip: upNext, overlayOpen: false, discFocused: false,
+                                                     infoPillFocused: true, mode: .idle))
+            XCTAssertFalse(DownPressRule.reachesChip(upNextChip: upNext, overlayOpen: true, discFocused: false,
+                                                     infoPillFocused: false, mode: .idle))
+            XCTAssertFalse(DownPressRule.reachesChip(upNextChip: upNext, overlayOpen: false, discFocused: false,
+                                                     infoPillFocused: false, mode: .scrubbing(targetSec: 5)))
+            XCTAssertFalse(DownPressRule.reachesChip(upNextChip: upNext, overlayOpen: false, discFocused: false,
+                                                     infoPillFocused: false, mode: .scanning(rate: 4)))
+            XCTAssertTrue(DownPressRule.reachesChip(upNextChip: upNext, overlayOpen: false, discFocused: false,
+                                                    infoPillFocused: false,
+                                                    mode: .stepping(direction: -1, accumulatedSec: 20, ticks: 2)))
+        }
     }
 
     // MARK: - Review r3
