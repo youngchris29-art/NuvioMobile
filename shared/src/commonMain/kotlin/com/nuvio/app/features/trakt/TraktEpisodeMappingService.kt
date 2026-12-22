@@ -402,6 +402,8 @@ object TraktEpisodeMappingService {
         val deferred = CompletableDeferred<List<EpisodeMappingEntry>>()
         val weOwn = cacheMutex.withLock {
             traktEpisodesCache[showLookupId]?.let { return it }
+            // Codex r2 P2: no credential, no flight of our own: a later caller with one is never left joined to it.
+            if (credential == null) return emptyList()
             if (traktEpisodesInFlight.containsKey(showLookupId)) {
                 false
             } else {
@@ -417,7 +419,7 @@ object TraktEpisodeMappingService {
         getTraktMisses++
         val startTime = TimeSource.Monotonic.markNow()
         val headers = credential?.headers ?: run {
-            cleanupTraktFlight(showLookupId)
+            cleanupTraktFlight(showLookupId, deferred)
             return emptyList()
         }
 
@@ -430,7 +432,7 @@ object TraktEpisodeMappingService {
             log.w { "getTraktEpisodes: seasons request failed id=$showLookupId: ${e.message}" }
         }.getOrNull() ?: run {
             getTraktTimeMs += startTime.elapsedNow().inWholeMilliseconds
-            cleanupTraktFlight(showLookupId)
+            cleanupTraktFlight(showLookupId, deferred)
             return emptyList()
         }
 
@@ -439,12 +441,14 @@ object TraktEpisodeMappingService {
             traktEpisodesCache[showLookupId] = traktEpisodes
         }
         deferred.complete(traktEpisodes)
-        cleanupTraktFlight(showLookupId)
+        cleanupTraktFlight(showLookupId, deferred)
         getTraktTimeMs += startTime.elapsedNow().inWholeMilliseconds
         return traktEpisodes
     }
 
-    private suspend fun cleanupTraktFlight(showLookupId: String) {
+    /** Codex r2 P2: a flight always completes (empty on a failure) before it is removed, so no joined caller waits forever. */
+    private suspend fun cleanupTraktFlight(showLookupId: String, deferred: CompletableDeferred<List<EpisodeMappingEntry>>) {
+        deferred.complete(emptyList())
         cacheMutex.withLock { traktEpisodesInFlight.remove(showLookupId) }
     }
 

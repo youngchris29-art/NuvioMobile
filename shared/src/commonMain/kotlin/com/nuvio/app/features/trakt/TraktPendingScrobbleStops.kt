@@ -203,12 +203,14 @@ class TraktPendingScrobbleStopQueue(
      * The profile's live entries, oldest first. Persists the pruning when anything expired (the
      * drain's, B2); a corrupt payload reads as empty and is left for the next bound write (I11).
      */
-    suspend fun pending(profileId: Int): List<TraktPendingScrobbleStop> = mutex.withLock {
-        val gen = generationOf(profileId)
-        val stored = read(profileId)
-        val pruned = PendingStopListOps.prune(stored, now(), ::maxAgeFor).sortedBy { it.createdAtMs }
-        if (pruned.size != stored.size && gen == generationOf(profileId)) write(profileId, pruned)
-        pruned
+    suspend fun pending(profileId: Int): List<TraktPendingScrobbleStop> {
+        var pruned = emptyList<TraktPendingScrobbleStop>()
+        // Codex r2 P2: the prune is written like every other write, in the bound section (a wipe refuses it).
+        mutate(profileId, UNGATED) { stored ->
+            pruned = PendingStopListOps.prune(stored, now(), ::maxAgeFor).sortedBy { it.createdAtMs }
+            if (pruned.size != stored.size) PendingStopWrite.Write(pruned) else PendingStopWrite.NoWrite
+        }
+        return pruned
     }
 
     suspend fun contains(profileId: Int, key: PendingStopKey): Boolean = mutex.withLock {
@@ -378,15 +380,23 @@ class TraktScrobbleStopOutbox(
     /** O2 B1a: how a live write is made for [owner]: its gate, whether it is connected, its slug and stamp. */
     private class LiveWriter(val gate: () -> Boolean, val connected: Boolean, val accountSlug: String?, val stamp: String?)
 
-    private fun writerFor(owner: TraktCallOwner, bound: TraktOwnerConnection? = null): LiveWriter = when (owner) {
+    private fun writerFor(owner: TraktCallOwner, bound: Bound = Bound.ReadNow): LiveWriter = when (owner) {
         is TraktCallOwner.Owned -> {
-            val connection = bound ?: port.connection(owner.owner)
-            // Codex r1 P1: the gate re-reads the connection in the write's commit section; another sign-in refuses it.
-            LiveWriter({ connection != null && port.connection(owner.owner) == connection }, connection != null,
-                connection?.accountSlug, owner.owner.ref.queueStamp())
+            // Codex r2 P2: a connection the caller bound, null included, is final; only an unbound call reads now.
+            val connection = if (bound is Bound.To) bound.connection else port.connection(owner.owner)
+            // Codex r1 P1: the gate re-reads the connection in the write's commit section; another sign-in refuses
+            // it. With nothing connected only a removal can run, gated on the owner as at beta.30.
+            LiveWriter({ if (connection == null) port.holds(owner.owner) else port.connection(owner.owner) == connection },
+                connection != null, connection?.accountSlug, owner.owner.ref.queueStamp())
         }
         is TraktCallOwner.Slot ->
             LiveWriter(TraktPendingScrobbleStopQueue.UNGATED, isConnected(owner.profileId), accountSlug(), stamp = null)
+    }
+
+    /** The connection a live stop is bound to (Codex r2 P2): [To] is final, null included; [ReadNow] reads it. */
+    sealed interface Bound {
+        data object ReadNow : Bound
+        data class To(val connection: TraktOwnerConnection?) : Bound
     }
 
     private val drainMutex = Mutex()
@@ -478,7 +488,7 @@ class TraktScrobbleStopOutbox(
         owner: TraktCallOwner,
         item: TraktScrobbleItem,
         progress: Float,
-        bound: TraktOwnerConnection? = null,
+        bound: Bound = Bound.ReadNow,
         deliver: suspend (TraktScrobbleItem, Float) -> TraktScrobbleDelivery,
     ): TraktScrobbleDelivery {
         val profileId = owner.profileId

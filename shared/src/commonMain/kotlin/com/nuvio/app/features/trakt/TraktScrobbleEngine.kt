@@ -176,7 +176,8 @@ class TraktScrobbleEngine(
             "stop" -> {
                 // Codex r1 P1: one sign-in from the queue write to the send, the one connected now.
                 val bound = (owner as? TraktCallOwner.Owned)?.let { port.connection(it.owner) }
-                outbox.sendStop(owner, item, clamped, bound) { stopItem, progress ->
+                val binding = if (owner is TraktCallOwner.Owned) TraktScrobbleStopOutbox.Bound.To(bound) else TraktScrobbleStopOutbox.Bound.ReadNow
+                outbox.sendStop(owner, item, clamped, binding) { stopItem, progress ->
                     deliver(owner, action, stopItem, progress, replay = false, signIn = bound?.signIn ?: NO_SIGN_IN)
                 }
             }

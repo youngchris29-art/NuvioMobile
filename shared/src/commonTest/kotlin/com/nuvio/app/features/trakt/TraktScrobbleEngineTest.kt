@@ -379,6 +379,17 @@ class TraktScrobbleEngineTest {
     }
 
     @Test
+    fun r2_aConnectionMadeAfterTheEnginesReadNeitherQueuesNorSends() = runTest {
+        val h = harness()
+        h.port.connected = false
+        // Trakt connects between the engine's read (nothing bound) and the outbox's write.
+        h.port.afterConnection = { h.port.connected = true; h.port.afterConnection = null }
+        h.engine.send(TraktCallOwner.Owned(ownerA), "stop", film, 40f)
+        assertTrue(h.posts.isEmpty())
+        assertTrue(h.pending().isEmpty(), "never queued under a sign-in the stop was not bound to")
+    }
+
+    @Test
     fun r1_controlTheSameSignInSends() = runTest {
         val h = harness()
         h.port.signIn = 9
