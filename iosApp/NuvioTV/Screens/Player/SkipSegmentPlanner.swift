@@ -345,7 +345,10 @@ struct SkipSegmentPlanner {
         case "recap":
             return String(localized: "Skip Recap")
         default:
-            return String(localized: "Skip Intro")
+            // Its own key (R7): "Skip Intro" is also the Settings toggle, whose translations name all
+            // three segments ("Intro/Outro/Rückblick überspringen"); the button says only this one.
+            return String(localized: "player.chip.skipIntro", defaultValue: "Skip Intro",
+                          comment: "Player: the skip button over an intro or opening, on every player.")
         }
     }
 

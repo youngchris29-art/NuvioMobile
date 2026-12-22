@@ -302,6 +302,87 @@ final class PlayerInsightsMPVChromeTests: XCTestCase {
                        .discToTrack)
     }
 
+    // MARK: - R7: the new route against beta.30's Down handler (Christian 12-21 21:59: keep going)
+
+    /// What one Down press does, as the player performs it.
+    private enum DownOutcome: Equatable {
+        case overlay, cancelScrubToPills, endScan, revealOnly, discToTrack, stayOnPills, playedUpNext, skip, focusPills
+    }
+
+    /// beta.30 (`89fb59a986`, `PlayerTransportInput.pressesBegan`, `.downArrow`), transcribed: the
+    /// reveal consumed the press before anything but a scrub or a scan, and `playUpNext` ran after
+    /// the disc and text-pill checks. `plays`: what `upNextPlayNow` returned.
+    private func beta30Down(_ i: Input, plays: Bool) -> DownOutcome {
+        if i.overlayOpen { return .overlay }
+        switch i.mode {
+        case .scrubbing: return .cancelScrubToPills
+        case .scanning: return .endScan
+        case .idle, .stepping: break
+        }
+        if i.chipRevealed { return .revealOnly }
+        if i.discFocused { return .discToTrack }
+        if i.infoPillFocused { return .stayOnPills }
+        if plays { return .playedUpNext }
+        if i.skipChip { return .skip }
+        return .focusPills
+    }
+
+    /// The tip: `route`, and the handler's fallback when an offered up-next cannot play this instant.
+    private func tipDown(_ i: Input, plays: Bool) -> DownOutcome {
+        var input = i
+        var route = DownPressRule.route(input)
+        if route == .upNext, !plays {
+            input.upNextOffered = false
+            route = DownPressRule.route(input)
+        }
+        switch route {
+        case .overlay: return .overlay
+        case .endGesture:
+            if case .scrubbing = i.mode { return .cancelScrubToPills }
+            return .endScan
+        case .revealChip: return .revealOnly
+        case .discToTrack: return .discToTrack
+        case .stayOnInfoPills: return .stayOnPills
+        case .upNext: return .playedUpNext
+        case .skip: return .skip
+        case .focusInfoPills: return .focusPills
+        }
+    }
+
+    /// Every state (384: up-next can play only when offered, as `NextEpisodeEngine.playNow`
+    /// and `UpNextAction(phase:)` agree): the tip differs from beta.30 exactly when the press reveals
+    /// the hidden skip chip while an up-next chip is drawn, no overlay is open, no scrub or scan
+    /// runs, and the press has somewhere else to go (a focused disc or text pill, or up-next plays).
+    /// Then it goes there at once; beta.30 spent it on the reveal. Nowhere else.
+    func testRouteDiffersFromBeta30OnlyWhereADrawnUpNextChipMeetsAReveal() {
+        var differing = 0
+        for overlay in [false, true] { for mode in Self.modes { for revealed in [false, true] {
+            for disc in [false, true] { for info in [false, true] { for skip in [false, true] {
+                for (offered, plays) in [(false, false), (true, false), (true, true)] {
+                    let input = Input(overlayOpen: overlay, mode: mode, chipRevealed: revealed, discFocused: disc,
+                                      infoPillFocused: info, upNextOffered: offered, skipChip: skip)
+                    let old = beta30Down(input, plays: plays)
+                    let tip = tipDown(input, plays: plays)
+                    var gestureFree = true
+                    if case .scrubbing = mode { gestureFree = false }
+                    if case .scanning = mode { gestureFree = false }
+                    let expectDiff = !overlay && gestureFree && revealed && offered && (disc || info || plays)
+                    let label = "overlay=\(overlay) mode=\(mode.probeName) revealed=\(revealed) disc=\(disc) "
+                        + "info=\(info) skip=\(skip) offered=\(offered) plays=\(plays): beta30=\(old) tip=\(tip)"
+                    XCTAssertEqual(old != tip, expectDiff, label)
+                    if expectDiff {
+                        differing += 1
+                        XCTAssertEqual(old, .revealOnly, label)
+                        XCTAssertEqual(tip, disc ? .discToTrack : (info ? .stayOnPills : .playedUpNext), label)
+                    }
+                }
+            } } }
+        } } }
+        // Per (idle or stepping) × (skip chip or not): offered-but-not-playing with a disc and/or a
+        // text pill focused (3 focus combos) plus offered-and-playing with any focus (4): 2 × 2 × 7.
+        XCTAssertEqual(differing, 28)
+    }
+
     // MARK: - R7 chip hint: drawn and spoken only when Down reaches the chip
 
     private static let modes: [TransportPreview.Mode] = [
