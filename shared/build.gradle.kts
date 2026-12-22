@@ -446,21 +446,22 @@ jvmTestTask.configure {
 // Trakt library refresh sends GET /users/me/lists to the next class's fake, and a connected-provider
 // read moves MDBList's store back to the active slot under a test that set it apart (the A8C5 gate,
 // 12-22). Each of these classes runs in a fresh JVM (forkEvery = 1), so none inherits another class's
-// observers. `jvmTest` is finalized by it, as with jvmTestComposeIsolated; XML under jvmTest's results
+// observers. Fully qualified names: TrackerEdgeIsolationListTest compares them with every test class
+// that uses either fake. `jvmTest` is finalized by it, as with jvmTestComposeIsolated; XML under jvmTest's results
 // folder (subfolder `isolated-tracker-edge`). Single classes: `:shared:jvmTestTrackerEdgeIsolated --tests …`.
 val trackerEdgeTestClasses = listOf(
-    "ExternalReturnOwnerTest",
-    "TrackerBoundReadTest",
-    "TrackerSendWindowTest",
-    "TrackingScrobbleCoordinatorOwnerTest",
-    "TraktActionGuardTest",
-    "TraktFlowOwnerRound6Test",
-    "TraktFlowOwnerTest",
-    "TraktOwnerCredentialTest",
-    "TraktRefusedHeadersProgressTest",
-    "TraktWatchedUnavailableTest",
-    "WatchedRefusedHeadersTest",
-).map { "com.nuvio.app.features.watchstate.$it" }
+    "com.nuvio.app.features.watchstate.ExternalReturnOwnerTest",
+    "com.nuvio.app.features.watchstate.TrackerBoundReadTest",
+    "com.nuvio.app.features.watchstate.TrackerSendWindowTest",
+    "com.nuvio.app.features.watchstate.TrackingScrobbleCoordinatorOwnerTest",
+    "com.nuvio.app.features.watchstate.TraktActionGuardTest",
+    "com.nuvio.app.features.watchstate.TraktFlowOwnerRound6Test",
+    "com.nuvio.app.features.watchstate.TraktFlowOwnerTest",
+    "com.nuvio.app.features.watchstate.TraktOwnerCredentialTest",
+    "com.nuvio.app.features.watchstate.TraktRefusedHeadersProgressTest",
+    "com.nuvio.app.features.watchstate.TraktWatchedUnavailableTest",
+    "com.nuvio.app.features.watchstate.WatchedRefusedHeadersTest",
+)
 val jvmTestTrackerEdgeIsolated = tasks.register<Test>("jvmTestTrackerEdgeIsolated") {
     description = "Runs the fake-tracker-edge classes, each in its own JVM (O2 B1b test isolation)."
     group = "verification"
