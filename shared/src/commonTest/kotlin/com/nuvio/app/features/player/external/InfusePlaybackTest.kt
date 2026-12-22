@@ -47,6 +47,7 @@ class InfusePlaybackTest {
         sourceUrl = sourceUrl,
         playbackSession = playback,
         durationMs = durationMs,
+        owner = null,
     )
 
     private fun successUrl(

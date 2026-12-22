@@ -1,5 +1,6 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.features.watchstate.OwnerWorkStamp
 import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.simkl.SimklBarrierFixture.Companion.A
 import com.nuvio.app.features.simkl.SimklBarrierFixture.Companion.B
@@ -56,7 +57,7 @@ class SimklEntrySwitchTest {
         "removeFromList" to { SimklMutationRepository.removeFromList(A, listOf(movie)) },
         "addToHistory" to { SimklMutationRepository.addToHistory(A, listOf(TrackingHistoryItem(media = movie))) },
         "removeFromHistory" to { SimklMutationRepository.removeFromHistory(A, listOf(movie)) },
-        "scrobble" to { SimklMutationRepository.scrobble(A, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(movie, 90.0)) },
+        "scrobble" to { SimklMutationRepository.scrobbleBound(A, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(movie, 90.0), SimklEntry.Owned(OwnerWorkStamp(fx.stamp(), owner = null /* no watch-state owner in this fixture: the stamp's own checks */))) },
         "push" to { SimklWatchedSyncAdapter.push(A, listOf(watched)) },
         "delete" to { SimklWatchedSyncAdapter.delete(A, listOf(watched)) },
         "applyStatusMembership" to { SimklLibraryRepository.applyStatusMembership(A, libraryItem, mapOf(planKey to true)) },

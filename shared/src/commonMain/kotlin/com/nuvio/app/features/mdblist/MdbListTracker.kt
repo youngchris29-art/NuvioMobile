@@ -1,5 +1,7 @@
 package com.nuvio.app.features.mdblist
 
+import com.nuvio.app.features.watchstate.OwnerGate
+import com.nuvio.app.features.watchstate.PlaybackOwner
 import com.nuvio.app.core.identity.CredentialContext
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.core.identity.IdentityLocks
@@ -123,7 +125,9 @@ object MdbListTracker : TrackingAuthProvider {
 
     // Fork: lazy. Upstream builds MdbListNetworkEngine (and so its platform HttpClient) eagerly.
     private val networkEngine by lazy { MdbListNetworkEngine(configuration) }
-    private val http = MdbListHttpClient(MdbListHttpEngine { request -> networkEngine.execute(request) })
+    /** Test seam (O2 B1b): the engine in place of the network one. */
+    internal var engineForTest: MdbListHttpEngine? = null
+    private val http = MdbListHttpClient(MdbListHttpEngine { request -> (engineForTest ?: networkEngine).execute(request) })
     val auth = MdbListAuthRepository(http, configuration, store)
     internal val api = MdbListApiClient(http, auth, store)
     internal val ratings = MdbListRatingsClient(api, store)
@@ -148,7 +152,7 @@ object MdbListTracker : TrackingAuthProvider {
     )
     // Upstream facf25ec3: add-on ↔ TMDB episode numbering for shows the add-on splits differently.
     internal val episodeMappings = MdbListEpisodeMappingService(scope = coroutineScope)
-    val writes = MdbListTrackingWrites(sync, history, scrobble, episodeMappings)
+    val writes = MdbListTrackingWrites(sync, history, scrobble, episodeMappings, ::scopeFor)
     val progressProvider = MdbListTrackingProgressProvider(sync, scrobble, episodeMappings, store, activeProfile, ::ensureLoaded)
     val watchedProvider = MdbListWatchedSyncAdapter(sync, history, episodeMappings, store, activeProfile)
     val libraryProvider = MdbListTrackingLibraryProvider(library, sync, ::ensureLoaded)
@@ -253,6 +257,16 @@ object MdbListTracker : TrackingAuthProvider {
             }
             if (admitted) store.scope() else null
         }
+    }
+
+    /**
+     * O2 B1b (2.6.3, 2.4.4 item 12): [owner]'s scope, read in one commit section, while [owner] holds,
+     * the tracker and the store are on its slot and its credential read has not failed; else null.
+     * It selects nothing and reads nothing from disk.
+     */
+    internal fun scopeFor(owner: PlaybackOwner): MdbListAuthScope? = IdentityLocks.withCommit {
+        val slot = owner.ref.slot
+        store.scope().takeIf { OwnerGate.holds(owner) && activeProfile.value == slot && it.profileId == slot && TrackerAuthPersistence.failedProfileId != slot }
     }
 
     /** Memory-only (fork contract, see [TrackerAuthPersistence]); the account wipe erases disk. */

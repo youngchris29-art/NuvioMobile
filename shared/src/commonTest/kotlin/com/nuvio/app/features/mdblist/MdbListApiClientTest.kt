@@ -37,7 +37,7 @@ class MdbListApiClientTest {
             "X-RateLimit-Reset" to ((harness.now + 60_000L) / 1_000L).toString()
         ))
 
-        harness.api.refreshUser()
+        harness.api.refreshUser(harness.store.scope())
         expectMdbListFailure<MdbListApiException> { harness.api.get("/sync/playback") }
 
         assertEquals(1, harness.engine.requests.size)
@@ -49,7 +49,7 @@ class MdbListApiClientTest {
         harness.connected()
         harness.reply(body = """{"user_id":42,"username":"viewer","is_supporter":true,"unknown":"field"}""")
 
-        val user = harness.api.refreshUser()
+        val user = harness.api.refreshUser(harness.store.scope())
 
         assertEquals(42L, user.id)
         assertEquals("viewer", harness.store.state.value.user?.username)
@@ -112,7 +112,7 @@ class MdbListApiClientTest {
                 harness.connected("profile-two-access", "profile-two-refresh")
             }
 
-            expectMdbListFailure<CancellationException> { harness.api.refreshUser() }
+            expectMdbListFailure<CancellationException> { harness.api.refreshUser(harness.store.scope()) }
 
             assertEquals("profile-two-access", harness.store.authorization()?.tokens?.accessToken)
             assertEquals(null, harness.store.state.value.user)
@@ -127,7 +127,7 @@ class MdbListApiClientTest {
         harness.store.saveUser(MdbListUser(42, "existing"), harness.store.scope())
         harness.reply(body = "{}")
 
-        expectMdbListFailure<MdbListAuthException> { harness.api.refreshUser() }
+        expectMdbListFailure<MdbListAuthException> { harness.api.refreshUser(harness.store.scope()) }
 
         assertEquals("existing", harness.store.state.value.user?.username)
     }

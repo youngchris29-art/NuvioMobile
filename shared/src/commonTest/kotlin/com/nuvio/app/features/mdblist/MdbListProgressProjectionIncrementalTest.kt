@@ -291,7 +291,7 @@ class MdbListProgressProjectionIncrementalTest {
         )
         harness.http.reply(body = """{"action":"pause","progress":33,"paused_at":"2026-09-06T00:00:00Z","id":77}""")
 
-        service.scrobble(harness.repository.currentScope(), TrackingScrobbleAction.PAUSE, event)
+        service.scrobble(harness.repository.currentScope(), TrackingScrobbleAction.PAUSE, event, attemptCheck = {})
 
         val after = harness.repository.currentProjection()
         assertNotSame(before, after)

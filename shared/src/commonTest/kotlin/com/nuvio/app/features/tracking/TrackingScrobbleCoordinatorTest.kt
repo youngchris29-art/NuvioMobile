@@ -1,5 +1,9 @@
 package com.nuvio.app.features.tracking
 
+import com.nuvio.app.core.identity.AccountKey
+import com.nuvio.app.features.watchstate.Incarnation
+import com.nuvio.app.features.watchstate.PlaybackOwner
+import com.nuvio.app.features.watchstate.ProfileRef
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -9,6 +13,9 @@ import kotlin.test.assertEquals
  * Simkl code is referenced.
  */
 class TrackingScrobbleCoordinatorTest {
+    // O2 B1b: the fan-out takes the viewing's owner; its seek form went with `scrobbleSeek` (2.6.12 item 5).
+    private val owner = PlaybackOwner(ProfileRef(AccountKey.Account("user-fake"), 2, Incarnation.Server("srv-fake-2")))
+
     @Test
     fun `fanout isolates one provider failure`() = runBlocking {
         val successful = FakeScrobbler(TrackingProviderId.TRAKT)
@@ -23,7 +30,7 @@ class TrackingScrobbleCoordinatorTest {
 
         val failures = dispatchTrackingScrobble(
             scrobblers = listOf(successful, failing),
-            profileId = 2,
+            owner = owner,
             action = TrackingScrobbleAction.PAUSE,
             event = event,
         )
@@ -31,32 +38,6 @@ class TrackingScrobbleCoordinatorTest {
         assertEquals(1, successful.callCount)
         assertEquals(1, failing.callCount)
         assertEquals(listOf(TrackingProviderId.SIMKL), failures.map(TrackingScrobbleFailure::providerId))
-    }
-
-    @Test
-    fun `seek fanout targets only providers that restart scrobbles`() = runBlocking {
-        val trakt = FakeScrobbler(
-            providerId = TrackingProviderId.TRAKT,
-            seekScrobblePolicy = TrackingSeekScrobblePolicy.STOP_AND_RESTART,
-        )
-        val simkl = FakeScrobbler(TrackingProviderId.SIMKL)
-        val event = TrackingScrobbleEvent(
-            media = TrackingMediaReference(
-                kind = TrackingMediaKind.MOVIE,
-                ids = TrackingExternalIds(imdb = "tt0111161"),
-            ),
-            progressPercent = 55.0,
-        )
-
-        dispatchTrackingSeekScrobble(
-            scrobblers = listOf(trakt, simkl),
-            profileId = 2,
-            action = TrackingScrobbleAction.STOP,
-            event = event,
-        )
-
-        assertEquals(1, trakt.callCount)
-        assertEquals(0, simkl.callCount)
     }
 
     private class FakeScrobbler(
@@ -67,7 +48,7 @@ class TrackingScrobbleCoordinatorTest {
         var callCount: Int = 0
 
         override suspend fun scrobble(
-            profileId: Int,
+            owner: PlaybackOwner,
             action: TrackingScrobbleAction,
             event: TrackingScrobbleEvent,
         ) {

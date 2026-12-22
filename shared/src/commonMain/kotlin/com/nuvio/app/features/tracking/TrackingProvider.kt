@@ -1,5 +1,8 @@
 package com.nuvio.app.features.tracking
 
+import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.features.watchstate.OwnerGate
+import com.nuvio.app.features.watchstate.PlaybackOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -227,6 +230,24 @@ object TrackingProviderRegistry {
 
     fun connectedScrobblers(): List<TrackingScrobbler> =
         connectedPorts(scrobblers, TrackingCapability.SCROBBLE)
+
+    /**
+     * O2 B1b (R7, 2.6.12 item 4): the connected scrobblers while [owner] holds, else none. The ports
+     * and their providers are copied first (the registry lock taken and released per copy) and each
+     * provider is loaded, outside any commit section; one commit section then reads the hold and each
+     * copied provider's connection. Nothing in that section takes the registry lock or a provider's.
+     */
+    fun connectedScrobblers(owner: PlaybackOwner): List<TrackingScrobbler> {
+        val candidates = synchronized(lock) { scrobblers.entries.map { it.key to it.value } }
+            .mapNotNull { (id, port) ->
+                authProvider(id)?.takeIf { TrackingCapability.SCROBBLE in it.descriptor.capabilities }
+                    ?.also(TrackingAuthProvider::ensureLoaded)?.let { Triple(id, port, it) }
+            }
+        return IdentityLocks.withCommit {
+            if (!OwnerGate.holds(owner)) return@withCommit emptyList()
+            candidates.filter { it.third.isAuthenticated.value }.sortedBy { it.first.ordinal }.map { it.second }
+        }
+    }
 
     fun connectedLibraryProviders(): List<TrackingLibraryProvider> =
         connectedPorts(libraryProviders, TrackingCapability.LIBRARY_READ)

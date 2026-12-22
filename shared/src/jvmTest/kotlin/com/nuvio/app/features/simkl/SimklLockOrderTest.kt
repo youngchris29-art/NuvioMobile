@@ -1,5 +1,6 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.features.watchstate.OwnerWorkStamp
 import com.nuvio.app.core.identity.TransitionKind
 import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.simkl.SimklBarrierFixture.Companion.A
@@ -192,7 +193,7 @@ class SimklLockOrderTest {
         quietly { SimklMutationRepository.removeFromList(A, listOf(movie)) }
         quietly { SimklMutationRepository.addToHistory(A, listOf(TrackingHistoryItem(media = movie))) }
         quietly { SimklMutationRepository.removeFromHistory(A, listOf(movie)) }
-        quietly { SimklMutationRepository.scrobble(A, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(movie, 90.0)) }
+        quietly { SimklMutationRepository.scrobbleBound(A, TrackingScrobbleAction.STOP, TrackingScrobbleEvent(movie, 90.0), SimklEntry.Owned(OwnerWorkStamp(fx.stamp(), owner = null /* no watch-state owner in this fixture: the stamp's own checks */))) }
         quietly { SimklWatchedSyncAdapter.push(A, listOf(watched)) }
         quietly { SimklWatchedSyncAdapter.delete(A, listOf(watched)) }
         quietly { SimklLibraryRepository.applyStatusMembership(A, libraryItem, mapOf(planKey to true)) }

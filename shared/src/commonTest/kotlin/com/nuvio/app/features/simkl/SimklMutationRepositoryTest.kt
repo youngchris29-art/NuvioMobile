@@ -1,5 +1,10 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.core.identity.AccountKey
+import com.nuvio.app.core.identity.IdentityEpoch
+import com.nuvio.app.core.identity.IdentityScope
+import com.nuvio.app.core.identity.IdentityToken
+import com.nuvio.app.core.identity.WorkStamp
 import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.tracking.TrackingEpisode
 import com.nuvio.app.features.tracking.TrackingExternalIds
@@ -190,6 +195,7 @@ class SimklMutationRepositoryTest {
         val scrobbleResult = service.scrobble(
             action = TrackingScrobbleAction.STOP,
             event = TrackingScrobbleEvent(movie(), progressPercent = 90.0),
+            op = suppliedOperation(),
         )
 
         assertEquals(2, result.attemptedCount)
@@ -272,6 +278,7 @@ class SimklMutationRepositoryTest {
             service.scrobble(
                 action = TrackingScrobbleAction.PAUSE,
                 event = TrackingScrobbleEvent(movie(), progressPercent = 45.0),
+                op = suppliedOperation(),
             )
         }
 
@@ -302,6 +309,7 @@ class SimklMutationRepositoryTest {
         val result = service.scrobble(
             action = TrackingScrobbleAction.PAUSE,
             event = TrackingScrobbleEvent(movie(), progressPercent = 45.0),
+            op = suppliedOperation(),
         )
 
         assertEquals(listOf("/scrobble/pause"), engine.paths)
@@ -335,6 +343,7 @@ class SimklMutationRepositoryTest {
         val result = service.scrobble(
             action = TrackingScrobbleAction.STOP,
             event = TrackingScrobbleEvent(movie(), progressPercent = 30.0),
+            op = suppliedOperation(),
         )
 
         assertEquals(listOf("/scrobble/stop"), engine.paths)
@@ -398,4 +407,13 @@ class SimklMutationRepositoryTest {
             headers = emptyMap(),
         )
     }
+
+    /** O2 B1b: the scrobble's operation is required (2.6.3); base mode sends with the client's own token. */
+    private fun suppliedOperation() = SimklSnapshotOperation(
+        credential = SimklCredential(
+            WorkStamp(IdentityToken(IdentityScope(AccountKey.Account("user-fake"), 1), IdentityEpoch(1), 1)), 1, 1, "fake-token",
+        ),
+        syncGeneration = 0,
+        inputSnapshot = SimklSyncSnapshot(),
+    )
 }

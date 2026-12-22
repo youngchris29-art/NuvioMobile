@@ -1,5 +1,7 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.features.watchstate.OwnerGate
+import com.nuvio.app.features.watchstate.PlaybackOwner
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -106,7 +108,7 @@ internal class SimklMutationService(
     suspend fun scrobble(
         action: TrackingScrobbleAction,
         event: TrackingScrobbleEvent,
-        op: SimklSnapshotOperation? = null,
+        op: SimklSnapshotOperation,
     ): SimklScrobbleResult {
         require(event.media.hasResolvableIdentity) { "Simkl scrobble requires a media ID or title" }
         require(event.media.kind == TrackingMediaKind.MOVIE || event.media.episode != null) {
@@ -120,7 +122,7 @@ internal class SimklMutationService(
                 retryPolicy = SimklRetryPolicy.NEVER,
                 scrobbleStopConflictIsSuccess = action == TrackingScrobbleAction.STOP,
             ),
-            op?.credential,
+            op.credential,
         )
         return response.toSimklScrobbleResult(action, event, json)
     }
@@ -235,28 +237,14 @@ object SimklMutationRepository : TrackingListWriter, TrackingHistoryWriter, Trac
         return service.removeFromHistory(items)
     }
 
+    /** O2 B1b (2.6.3): sends for [owner] only, on its own stamp; refused (logged) once it no longer holds. */
     override suspend fun scrobble(
-        profileId: Int,
+        owner: PlaybackOwner,
         action: TrackingScrobbleAction,
         event: TrackingScrobbleEvent,
     ) {
-        if (IdentityGate.barrierMode) {
-            val stamp = IdentityGate.stamp()
-            scrobbleBound(profileId, action, event, SimklEntry.Stamped(stamp))
-            return
-        }
-        if (!isActiveProfile(profileId)) return
-        SimklSyncRepository.ensureLoaded()
-        val enriched = SimklSyncRepository.state.value.snapshot.enrichMediaReference(event.media)
-        val result = service.scrobble(
-            action = action,
-            event = event.copy(
-                media = enriched.resolveAnimeEpisodeForSimkl(),
-            ),
-        )
-        if (action != TrackingScrobbleAction.START) {
-            SimklSyncRepository.commitScrobble(result)
-        }
+        val stamp = OwnerGate.stampIfHolds(owner) ?: return log.i { "[Simkl] simklScrobble refused profile=${owner.ref.slot} reason=ownerNotHeld" }
+        scrobbleBound(owner.ref.slot, action, event, SimklEntry.Owned(stamp))
     }
 
     private fun isActiveProfile(profileId: Int): Boolean = ProfileRepository.activeProfileId == profileId
@@ -278,6 +266,12 @@ object SimklMutationRepository : TrackingListWriter, TrackingHistoryWriter, Trac
             expectedSyncGeneration = null,
             site = site,
         )
+        is SimklEntry.Owned -> SimklSyncRepository.beginSnapshotOperation(
+            stamp = entry.stamp.stamp,
+            requested = profileId,
+            expectedSyncGeneration = null,
+            site = site,
+        )?.let { op -> op.copy(credential = op.credential.copy(owner = entry.stamp.owner)) }
         is SimklEntry.Supplied -> entry.op.takeIf { op -> simklEntryAdmits(requested = profileId, acting = op.credential.profileId) }
             .also { admitted ->
                 if (admitted == null) log.i { "[Simkl] $site refused profile=$profileId reason=suppliedOtherProfile" }
@@ -338,7 +332,7 @@ object SimklMutationRepository : TrackingListWriter, TrackingHistoryWriter, Trac
         profileId: Int,
         action: TrackingScrobbleAction,
         event: TrackingScrobbleEvent,
-        entry: SimklEntry,
+        entry: SimklEntry.Owned,
     ) {
         if (!isActiveProfile(profileId)) return
         SimklTestHooks.pause(SimklTestHooks.AFTER_ENTRY_CHECK)

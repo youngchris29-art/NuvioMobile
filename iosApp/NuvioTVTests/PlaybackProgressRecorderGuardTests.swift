@@ -34,7 +34,7 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
         func scrobbleStart(owner: PlaybackOwner, item: TraktItemBox, percent: Float) { starts += 1 }
         func scrobbleStop(owner: PlaybackOwner, item: TraktItemBox, percent: Float) { stops += 1 }
         func openTrackerTargets(context: PlaybackContext) -> TrackerScrobbleTargets? { hasTrackers ? Targets() : nil }
-        func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, profileId: Int32,
+        func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, owner: PlaybackOwner,
                              percent: Double, completion: (@MainActor () -> Void)?) {
             trackerDispatches.append(action)
             if let completion { trackerCompletion = completion }

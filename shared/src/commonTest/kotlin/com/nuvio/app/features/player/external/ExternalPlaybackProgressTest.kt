@@ -40,7 +40,7 @@ class ExternalPlaybackProgressTest {
 
     private val source = "https://example.com/movie.mkv"
     private val upserts = mutableListOf<Pair<WatchProgressPlaybackSession, PlayerPlaybackSnapshot>>()
-    private val scrobbles = mutableListOf<Pair<Int, TrackingScrobbleEvent>>()
+    private val scrobbles = mutableListOf<Pair<Int?, TrackingScrobbleEvent>>()
 
     private fun playback(profileId: Int = 1) = WatchProgressPlaybackSession(
         profileId = profileId, contentType = "movie", parentMetaId = "tt123", parentMetaType = "movie",
@@ -50,12 +50,14 @@ class ExternalPlaybackProgressTest {
     private fun session(
         durationMs: Long?,
         playback: WatchProgressPlaybackSession = playback(),
+        owner: ExternalOwnerRecord? = ExternalOwnerRecord("account:user-fake", 1, "srv-fake-1"),
     ) = ExternalPlaybackSession(
         id = "session-1",
         playerId = "infuse",
         sourceUrl = source,
         playbackSession = playback,
         durationMs = durationMs,
+        owner = owner,
     )
 
     private fun record(
@@ -67,7 +69,7 @@ class ExternalPlaybackProgressTest {
         positionSec = positionSec,
         existingDurationMs = { storedDurationMs },
         upsert = { playback, snapshot -> upserts += playback to snapshot },
-        scrobbleStop = { profileId, event -> scrobbles += profileId to event },
+        scrobbleStop = { owner, event -> scrobbles += owner?.ref?.slot to event },
     )
 
     @Test
@@ -98,7 +100,10 @@ class ExternalPlaybackProgressTest {
 
     @Test
     fun infuseReturnIsSavedForItsOriginalProfile() {
-        record(session(durationMs = 3_600_000L, playback = playback(profileId = 99)), positionSec = 1800.0)
+        record(
+            session(durationMs = 3_600_000L, playback = playback(profileId = 99), owner = ExternalOwnerRecord("account:user-fake", 99, "srv-fake-99")),
+            positionSec = 1800.0,
+        )
         assertEquals(99, upserts.single().first.profileId)
         assertEquals(99, scrobbles.single().first)
     }

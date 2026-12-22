@@ -69,9 +69,9 @@ final class O2RecordingBackend: PlaybackRecorderBackend {
         trail.append(.traktStop(percent: percent))
     }
     func openTrackerTargets(context: PlaybackContext) -> TrackerScrobbleTargets? { Targets() }
-    func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, profileId: Int32,
+    func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, owner: PlaybackOwner,
                          percent: Double, completion: (@MainActor () -> Void)?) {
-        trackerDispatches.append((action, profileId))
+        trackerDispatches.append((action, owner.ref.slot))
         trail.append(.tracker(action, percent: percent))
         completion?()
     }

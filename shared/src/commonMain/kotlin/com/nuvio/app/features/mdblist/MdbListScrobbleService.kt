@@ -7,7 +7,8 @@ class MdbListScrobbleService(
     private val api: MdbListApiClient,
     private val sync: MdbListSyncRepository
 ) {
-    suspend fun scrobble(scope: MdbListAuthScope, action: TrackingScrobbleAction, event: TrackingScrobbleEvent) {
+    /** [attemptCheck] (O2 B1b): the owner's check, run with the scope check around each attempt of the POST. No default. */
+    suspend fun scrobble(scope: MdbListAuthScope, action: TrackingScrobbleAction, event: TrackingScrobbleEvent, attemptCheck: () -> Unit) {
         if (!event.progressPercent.isFinite() || event.media.ids.toMdbListIds() == null) return
         sync.write(scope, setOf(MdbListSyncBucket.WATCHED, MdbListSyncBucket.PLAYBACK)) { snapshot ->
             // The published projection's index covers this snapshot (mutate() hands us the committed
@@ -15,7 +16,7 @@ class MdbListScrobbleService(
             val projection = sync.currentProjection().takeIf { it !== MdbListProgressProjection.Empty }
             val target = snapshot.mutationTarget(event.media, projection?.mediaIndex) ?: return@write snapshot to Unit
             if (target.type == MdbListItemType.SHOW || !target.scrobbleCoordinatesResolved) return@write snapshot to Unit
-            val response = api.post("/scrobble/${action.wireValue}", target.scrobbleBody(event.progressPercent.coerceIn(0.0, 100.0)).toString(), scope)
+            val response = api.post("/scrobble/${action.wireValue}", target.scrobbleBody(event.progressPercent.coerceIn(0.0, 100.0)).toString(), scope = scope, attemptCheck = attemptCheck)
             val receipt = decodeMdbListScrobbleReceipt(response, target, action, kotlin.time.Clock.System.now().toEpochMilliseconds())
             snapshot.applyScrobble(receipt, projection?.mediaIndex) to Unit
         }

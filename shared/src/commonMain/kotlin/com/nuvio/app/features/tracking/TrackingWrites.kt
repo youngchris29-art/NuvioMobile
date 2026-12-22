@@ -1,5 +1,7 @@
 package com.nuvio.app.features.tracking
 
+import com.nuvio.app.features.watchstate.PlaybackOwner
+
 enum class TrackingListStatus(val wireValue: String) {
     WATCHING("watching"),
     PLAN_TO_WATCH("plantowatch"),
@@ -87,8 +89,9 @@ interface TrackingScrobbler {
     val seekScrobblePolicy: TrackingSeekScrobblePolicy
         get() = TrackingSeekScrobblePolicy.NONE
 
+    /** O2 B1b (2.4.4 item 15, 2.6.12): every send is for [owner], the viewing's own (IK = A: none, nothing is sent). */
     suspend fun scrobble(
-        profileId: Int,
+        owner: PlaybackOwner,
         action: TrackingScrobbleAction,
         event: TrackingScrobbleEvent,
     )

@@ -1,5 +1,7 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.features.watchstate.OwnerWorkStamp
+import com.nuvio.app.features.watchstate.PlaybackOwner
 import com.nuvio.app.core.identity.WorkStamp
 
 /*
@@ -29,6 +31,8 @@ internal data class SimklCredential(
     val profileId: Int,
     val generation: Long,
     val accessToken: String,
+    /** O2 B1b (item 3): the viewing's owner on the scrobble path; the pre-send check also asks that it holds. */
+    val owner: PlaybackOwner? = null,
 ) {
     init {
         require(profileId == stamp.token.scope.slot) { "SimklCredential: profileId must be the stamp's slot" }
@@ -55,6 +59,9 @@ internal sealed interface SimklEntry {
 
     /** An outer adapter began the operation. */
     data class Supplied(val op: SimklSnapshotOperation) : SimklEntry
+
+    /** O2 B1b (2.6.3): the viewing's owner's stamp, taken while it held ([OwnerGate.stampIfHolds]). */
+    data class Owned(val stamp: OwnerWorkStamp) : SimklEntry
 }
 
 /** A device flow's generations: the flow generation and the profile generation at its start. */

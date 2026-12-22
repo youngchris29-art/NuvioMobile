@@ -11,6 +11,7 @@ import com.nuvio.app.features.tracking.buildTrackingMediaReference
 import com.nuvio.app.features.watching.domain.isShortPlaceholderDuration
 import com.nuvio.app.features.watchprogress.WatchProgressPlaybackSession
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
+import com.nuvio.app.features.watchstate.PlaybackOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -95,7 +96,7 @@ internal fun writeExternalPlaybackProgress(
     positionSec: Double,
     existingDurationMs: (WatchProgressPlaybackSession) -> Long?,
     upsert: (WatchProgressPlaybackSession, PlayerPlaybackSnapshot) -> Unit,
-    scrobbleStop: (profileId: Int, event: TrackingScrobbleEvent) -> Unit,
+    scrobbleStop: (owner: PlaybackOwner?, event: TrackingScrobbleEvent) -> Unit,
 ) {
     val playback = session.playbackSession
     val durationMs = session.durationMs?.takeIf { it > 0L }
@@ -113,7 +114,8 @@ internal fun writeExternalPlaybackProgress(
         episodeTitle = playback.episodeTitle,
     )
     if (!media.hasResolvableIdentity) return
-    scrobbleStop(playback.profileId, TrackingScrobbleEvent(media = media, progressPercent = percent))
+    // O2 B1b (2.6.12): the hand-off's saved owner, never the profile current at the return.
+    scrobbleStop(session.owner?.toOwner(), TrackingScrobbleEvent(media = media, progressPercent = percent))
 }
 
 /**
@@ -130,11 +132,13 @@ internal fun activeProfileProgressDurationMs(playback: WatchProgressPlaybackSess
     )?.durationMs?.takeIf { it > 0L }
 }
 
-private fun launchExternalPlaybackStopScrobble(profileId: Int, event: TrackingScrobbleEvent) {
+private fun launchExternalPlaybackStopScrobble(owner: PlaybackOwner?, event: TrackingScrobbleEvent) {
+    // B12 (IK = A): a return with no saved owner makes no tracker call.
+    if (owner == null) return log.i { "[WatchState] tracker skipped reason=unowned site=externalReturn" }
     externalPlaybackScope.launch {
         try {
             TrackingScrobbleCoordinator.scrobble(
-                profileId = profileId,
+                owner = owner,
                 action = TrackingScrobbleAction.STOP,
                 event = event,
             )

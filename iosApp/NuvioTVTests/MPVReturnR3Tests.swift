@@ -76,7 +76,7 @@ final class TrackerReturnChainTests: XCTestCase {
         func scrobbleStart(owner: PlaybackOwner, item: TraktItemBox, percent: Float) {}
         func scrobbleStop(owner: PlaybackOwner, item: TraktItemBox, percent: Float) {}
         func openTrackerTargets(context: PlaybackContext) -> TrackerScrobbleTargets? { Targets() }
-        func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, profileId: Int32,
+        func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, owner: PlaybackOwner,
                              percent: Double, completion: (@MainActor () -> Void)?) {
             shared?("\(name) \(action == .start ? "start" : "stop") \(Int(percent))")
             if let completion { pending.append(completion) }
@@ -87,7 +87,7 @@ final class TrackerReturnChainTests: XCTestCase {
     private func context() -> PlaybackContext {
         PlaybackContext(url: URL(string: "https://example.invalid/a.mkv")!, title: "T", contentType: "movie",
                         parentMetaId: "tt1", videoId: "tt1", season: nil, episode: nil, poster: nil, background: nil,
-                        providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: nil)
+                        providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: O2Fixture.owner())   // O2 B1b: an unowned viewing opens no tracker session (B12)
     }
 
     /// The old session's start is still in flight when the replacement happens: its stop is deferred
@@ -273,7 +273,7 @@ final class TrackerOwnerGateTests: XCTestCase {
     private func context() -> PlaybackContext {
         PlaybackContext(url: URL(string: "https://example.invalid/a.mkv")!, title: "T", contentType: "movie",
                         parentMetaId: "tt1", videoId: "tt1", season: nil, episode: nil, poster: nil, background: nil,
-                        providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: nil)
+                        providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: O2Fixture.owner())   // O2 B1b: an unowned viewing opens no tracker session (B12)
     }
 
     /// r4-2: the identity changes while the old start is in flight: the deferred stop is dropped, and
@@ -496,7 +496,7 @@ final class TrackerChainAbandonTests: XCTestCase {
     private func context() -> PlaybackContext {
         PlaybackContext(url: URL(string: "https://example.invalid/a.mkv")!, title: "T", contentType: "movie",
                         parentMetaId: "tt1", videoId: "tt1", season: nil, episode: nil, poster: nil, background: nil,
-                        providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: nil)
+                        providerName: nil, providerAddonId: nil, streamTitle: nil, streamSubtitle: nil, externalSubtitles: [], owner: O2Fixture.owner())   // O2 B1b: an unowned viewing opens no tracker session (B12)
     }
 
     func testATimedOutHoldDropsTheTrackerSessionsDeferredStop() {

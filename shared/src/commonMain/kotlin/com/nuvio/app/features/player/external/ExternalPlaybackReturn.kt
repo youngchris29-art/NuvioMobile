@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player.external
 
+import com.nuvio.app.features.watchstate.PlaybackOwner
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.watchprogress.WatchProgressPlaybackSession
 import io.ktor.http.Url
@@ -49,11 +50,13 @@ object ExternalPlaybackReturn {
         sourceUrl: String,
         playbackSession: WatchProgressPlaybackSession,
         durationMs: Long?,
+        owner: PlaybackOwner?,
     ): ExternalPlaybackSession = handler.prepare(
         playerId = playerId,
         sourceUrl = sourceUrl,
         playbackSession = playbackSession,
         durationMs = durationMs,
+        owner = owner,
     )
 
     /** Drops the pending session, whichever it is (the player could not be opened). */
@@ -107,6 +110,7 @@ internal class ExternalPlaybackReturnHandler(
         sourceUrl: String,
         playbackSession: WatchProgressPlaybackSession,
         durationMs: Long?,
+        owner: PlaybackOwner?,
     ): ExternalPlaybackSession {
         val resolvedDurationMs = durationMs?.takeIf { it > 0L }
             ?: runCatching { existingDurationMs(playbackSession) }
@@ -119,6 +123,7 @@ internal class ExternalPlaybackReturnHandler(
             sourceUrl = sourceUrl,
             playbackSession = playbackSession,
             durationMs = resolvedDurationMs,
+            owner = owner?.let(ExternalOwnerRecord::of),
         )
         synchronized(lock) { save(json.encodeToString(session)) }
         return session

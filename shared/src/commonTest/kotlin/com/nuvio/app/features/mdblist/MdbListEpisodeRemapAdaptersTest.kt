@@ -30,10 +30,10 @@ class MdbListEpisodeRemapAdaptersTest {
     fun `a scrobble for the add-on's S2E11 goes out as TMDB's S1E35`() = runTest {
         val h = MdbListSyncTestHarness(backgroundScope)
         val writer = MdbListTrackingWrites(h.repository, MdbListHistoryService(h.http.api, h.repository),
-            MdbListScrobbleService(h.http.api, h.repository), splitAnimeMappings())
+            MdbListScrobbleService(h.http.api, h.repository), splitAnimeMappings(), { null })
         h.http.reply(body = """{"action":"pause","progress":50,"paused_at":"$MDBLIST_TEST_TIME"}""")
 
-        writer.scrobble(1, TrackingScrobbleAction.PAUSE, TrackingScrobbleEvent(episodeReference(2, 11), 50.0))
+        writer.scrobbleIn(h.repository.currentScope(), {}, TrackingScrobbleAction.PAUSE, TrackingScrobbleEvent(episodeReference(2, 11), 50.0))
 
         val show = mdbListResponseElement(h.http.engine.requests.single().body).objectValue().objectValue("show")!!
         assertEquals(1, show.text("season")?.toInt())
@@ -47,7 +47,7 @@ class MdbListEpisodeRemapAdaptersTest {
     fun `history writes and removals translate the episode the same way`() = runTest {
         val h = MdbListSyncTestHarness(backgroundScope)
         val writer = MdbListTrackingWrites(h.repository, MdbListHistoryService(h.http.api, h.repository),
-            MdbListScrobbleService(h.http.api, h.repository), splitAnimeMappings())
+            MdbListScrobbleService(h.http.api, h.repository), splitAnimeMappings(), { null })
         h.http.reply(body = """{"updated":{"episodes":1}}""")
         writer.addToHistory(1, listOf(TrackingHistoryItem(episodeReference(2, 11), 0L)))
         h.http.reply(body = """{"deleted":{"episodes":1}}""")
@@ -372,8 +372,8 @@ class MdbListEpisodeRemapAdaptersTest {
             MdbListTestAddonEpisodes(seasons = listOf(4), titles = mapOf(1 to 1 to "A", 1 to 2 to "B", 1 to 3 to "Recap", 1 to 4 to "C")),
             MdbListTestTmdbSeasons(seasons = listOf(3), titles = mapOf(1 to 1 to "A", 1 to 2 to "B", 1 to 3 to "C"), lookup = mapOf("tt1" to 1)),
         )
-        val writer = MdbListTrackingWrites(h.repository, MdbListHistoryService(h.http.api, h.repository), MdbListScrobbleService(h.http.api, h.repository), mappings)
-        writer.scrobble(1, TrackingScrobbleAction.PAUSE, TrackingScrobbleEvent(episodeReference(1, 3), 50.0))
+        val writer = MdbListTrackingWrites(h.repository, MdbListHistoryService(h.http.api, h.repository), MdbListScrobbleService(h.http.api, h.repository), mappings, { null })
+        writer.scrobbleIn(h.repository.currentScope(), {}, TrackingScrobbleAction.PAUSE, TrackingScrobbleEvent(episodeReference(1, 3), 50.0))
         assertTrue(h.http.engine.requests.isEmpty())
         val added = writer.addToHistory(1, listOf(TrackingHistoryItem(episodeReference(1, 3), 0L)))
         assertEquals(1, added.attemptedCount)
@@ -384,7 +384,7 @@ class MdbListEpisodeRemapAdaptersTest {
         assertTrue(h.http.engine.requests.isEmpty())
         // The episode after it is written as TMDB's S1E3.
         h.http.reply(body = """{"action":"pause","progress":50,"paused_at":"$MDBLIST_TEST_TIME"}""")
-        writer.scrobble(1, TrackingScrobbleAction.PAUSE, TrackingScrobbleEvent(episodeReference(1, 4), 50.0))
+        writer.scrobbleIn(h.repository.currentScope(), {}, TrackingScrobbleAction.PAUSE, TrackingScrobbleEvent(episodeReference(1, 4), 50.0))
         val show = mdbListResponseElement(h.http.engine.requests.single().body).objectValue().objectValue("show")!!
         assertEquals(1 to 3, show.text("season")?.toInt() to show.text("episode")?.toInt())
     }
@@ -518,8 +518,8 @@ class MdbListEpisodeRemapAdaptersTest {
         // Specials never seed next-up (the projection's own rule), so only the remapped S2E11 seed is there.
         assertEquals(setOf(2 to 11), provider.snapshot().entries.map { it.seasonNumber to it.episodeNumber }.toSet())
         h.http.reply(body = """{"action":"pause","progress":50,"paused_at":"$MDBLIST_TEST_TIME"}""")
-        MdbListTrackingWrites(h.repository, MdbListHistoryService(h.http.api, h.repository), MdbListScrobbleService(h.http.api, h.repository), mappings)
-            .scrobble(1, TrackingScrobbleAction.PAUSE, TrackingScrobbleEvent(episodeReference(0, 2), 50.0))
+        MdbListTrackingWrites(h.repository, MdbListHistoryService(h.http.api, h.repository), MdbListScrobbleService(h.http.api, h.repository), mappings, { null })
+            .scrobbleIn(h.repository.currentScope(), {}, TrackingScrobbleAction.PAUSE, TrackingScrobbleEvent(episodeReference(0, 2), 50.0))
         val show = mdbListResponseElement(h.http.engine.requests.single().body).objectValue().objectValue("show")!!
         assertEquals(0 to 2, show.text("season")?.toInt() to show.text("episode")?.toInt())
     }

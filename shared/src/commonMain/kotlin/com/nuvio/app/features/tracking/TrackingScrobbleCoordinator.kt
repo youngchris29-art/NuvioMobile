@@ -1,7 +1,7 @@
 package com.nuvio.app.features.tracking
 
 import co.touchlab.kermit.Logger
-import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.watchstate.PlaybackOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -15,16 +15,26 @@ data class TrackingScrobbleFailure(
 object TrackingScrobbleCoordinator {
     private val log = Logger.withTag("TrackingScrobble")
 
+    /** Test-only (O2 B1b, T-B29 (g)): runs after the recipients are chosen, before any is sent to. */
+    internal var afterRecipientsForTest: suspend (List<TrackingScrobbler>) -> Unit = {}
+
+    /**
+     * O2 B1b (2.6.12 items 4, 5): the fan-out for [owner], the external return's saved one. The
+     * recipients are the connected scrobblers while [owner] holds, decided in one commit section
+     * ([TrackingProviderRegistry.connectedScrobblers]); a refusal sends nothing to any tracker. Each
+     * recipient's own send then takes [owner]'s credential, scope or stamp.
+     */
     suspend fun scrobble(
-        profileId: Int,
+        owner: PlaybackOwner,
         action: TrackingScrobbleAction,
         event: TrackingScrobbleEvent,
     ): List<TrackingScrobbleFailure> {
-        if (profileId != ProfileRepository.activeProfileId) return emptyList()
         TrackingProviderRegistry.ensureLoaded()
+        val recipients = TrackingProviderRegistry.connectedScrobblers(owner)
+        afterRecipientsForTest(recipients)
         val failures = dispatchTrackingScrobble(
-            scrobblers = TrackingProviderRegistry.connectedScrobblers(),
-            profileId = profileId,
+            scrobblers = recipients,
+            owner = owner,
             action = action,
             event = event,
         )
@@ -35,54 +45,18 @@ object TrackingScrobbleCoordinator {
         }
         return failures
     }
-
-    suspend fun scrobbleSeek(
-        profileId: Int,
-        action: TrackingScrobbleAction,
-        event: TrackingScrobbleEvent,
-    ): List<TrackingScrobbleFailure> {
-        if (profileId != ProfileRepository.activeProfileId) return emptyList()
-        TrackingProviderRegistry.ensureLoaded()
-        val failures = dispatchTrackingSeekScrobble(
-            scrobblers = TrackingProviderRegistry.connectedScrobblers(),
-            profileId = profileId,
-            action = action,
-            event = event,
-        )
-        failures.forEach { failure ->
-            log.w(failure.cause) {
-                "${failure.providerId.storageId} seek scrobble ${action.wireValue} failed"
-            }
-        }
-        return failures
-    }
 }
-
-// Fork: public (upstream: internal) — shared tests consume these cross-module.
-suspend fun dispatchTrackingSeekScrobble(
-    scrobblers: Collection<TrackingScrobbler>,
-    profileId: Int,
-    action: TrackingScrobbleAction,
-    event: TrackingScrobbleEvent,
-): List<TrackingScrobbleFailure> = dispatchTrackingScrobble(
-    scrobblers = scrobblers.filter { scrobbler ->
-        scrobbler.seekScrobblePolicy == TrackingSeekScrobblePolicy.STOP_AND_RESTART
-    },
-    profileId = profileId,
-    action = action,
-    event = event,
-)
 
 suspend fun dispatchTrackingScrobble(
     scrobblers: Collection<TrackingScrobbler>,
-    profileId: Int,
+    owner: PlaybackOwner,
     action: TrackingScrobbleAction,
     event: TrackingScrobbleEvent,
 ): List<TrackingScrobbleFailure> = supervisorScope {
     scrobblers.map { scrobbler ->
         async {
             try {
-                scrobbler.scrobble(profileId = profileId, action = action, event = event)
+                scrobbler.scrobble(owner = owner, action = action, event = event)
                 null
             } catch (error: CancellationException) {
                 throw error

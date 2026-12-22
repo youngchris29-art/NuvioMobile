@@ -1,5 +1,6 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.features.watchstate.OwnerWorkStamp
 import com.nuvio.app.features.simkl.SimklBarrierFixture.Companion.A
 import com.nuvio.app.features.simkl.SimklBarrierFixture.Companion.B
 import com.nuvio.app.features.simkl.SimklBarrierFixture.Companion.TOKEN_X
@@ -88,7 +89,7 @@ class SimklTokenScopeTest {
             95.0,
         )
         val scrobble = async(Dispatchers.Default) {
-            runCatching { SimklMutationRepository.scrobble(A, TrackingScrobbleAction.STOP, event) }
+            runCatching { SimklMutationRepository.scrobbleBound(A, TrackingScrobbleAction.STOP, event, SimklEntry.Owned(OwnerWorkStamp(fx.stamp(), owner = null /* no watch-state owner in this fixture: the stamp's own checks */))) }
         }
         delay(200) // the scrobble is stamped, captured and queued on the request mutex
         fx.switchWithSync(B)

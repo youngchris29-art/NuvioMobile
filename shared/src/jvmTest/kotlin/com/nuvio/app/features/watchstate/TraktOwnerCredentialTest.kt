@@ -219,10 +219,11 @@ class TraktOwnerCredentialTest {
     @Test
     fun tB18_theSeamSendsNothingWhenNoOwnerIsCaptured() = runBlocking {
         withTimeout(60_000) {
+            // O2 B1b: the seam takes the owner it is given; a closed window refuses its credential.
             val open = IdentityRuntime.snapshot()
             IdentityRuntime.setForTest(open.copy(window = TransitionKind.ProfileSelect))
             try {
-                TraktScrobbleRepository.scrobble(1, TrackingScrobbleAction.STOP, stopEvent())
+                TraktScrobbleRepository.scrobble(ownerA, TrackingScrobbleAction.STOP, stopEvent())
             } finally {
                 IdentityRuntime.setForTest(open)
             }
@@ -232,11 +233,12 @@ class TraktOwnerCredentialTest {
     }
 
     @Test
-    fun r4_theSeamRefusesAnEventForAnotherSlotThanTheCapturedOwners() = runBlocking {
+    fun b1b_theSeamRefusesAPassedOwnerThatNoLongerHolds() = runBlocking {
         withTimeout(60_000) {
+            // O2 B1b: B1a's slot check went with the capture (9c item 3); the passed owner is refused instead.
             fake.reply("/scrobble/stop", 201, "{}")
-            switchToSlotTwo() // the coordinator accepted slot 1's event; the switch lands before the capture
-            TraktScrobbleRepository.scrobble(1, TrackingScrobbleAction.STOP, stopEvent())
+            switchToSlotTwo() // the coordinator accepted A's stop; the switch lands before the seam
+            TraktScrobbleRepository.scrobble(ownerA, TrackingScrobbleAction.STOP, stopEvent())
             assertTrue(fake.requests.none { it.path.startsWith("/scrobble") }, "never sent")
             assertNull(TraktPendingScrobbleStopStorage.load(1), "nothing queued for slot 1")
             assertNull(TraktPendingScrobbleStopStorage.load(2), "nothing queued for slot 2")
@@ -267,7 +269,7 @@ class TraktOwnerCredentialTest {
     fun tB18_controlTheSeamSendsForTheCapturedOwner() = runBlocking {
         withTimeout(60_000) {
             fake.reply("/scrobble/stop", 201, "{}")
-            TraktScrobbleRepository.scrobble(1, TrackingScrobbleAction.STOP, stopEvent())
+            TraktScrobbleRepository.scrobble(ownerA, TrackingScrobbleAction.STOP, stopEvent())
             assertEquals(listOf("access-1"), fake.requests.filter { it.path == "/scrobble/stop" }.map { it.bearer })
         }
     }
@@ -275,13 +277,13 @@ class TraktOwnerCredentialTest {
     @Test
     fun tB25_aSwitchAfterTheSeamsCaptureRefusesItsCredentialAndItsSend() = runBlocking {
         withTimeout(60_000) {
-            // The capture is taken at entry; TAR's refresh lock is held so the switch lands before the read.
+            // The owner is passed at entry; TAR's refresh lock is held so the switch lands before the read.
             val refreshMutex = TraktAuthRepository::class.java.getDeclaredField("refreshMutex")
                 .apply { isAccessible = true }.get(TraktAuthRepository) as Mutex
             fake.reply("/scrobble/stop", 201, "{}")
             assertTrue(refreshMutex.tryLock())
             val seam = async(Dispatchers.Default) {
-                TraktScrobbleRepository.scrobble(1, TrackingScrobbleAction.STOP, stopEvent())
+                TraktScrobbleRepository.scrobble(ownerA, TrackingScrobbleAction.STOP, stopEvent())
             }
             // No hook marks "captured, waiting on the lock": losing this race fails red (B's send), never green.
             delay(500)

@@ -1,5 +1,6 @@
 package com.nuvio.app.features.simkl
 
+import com.nuvio.app.features.watchstate.OwnerGate
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.coroutines.uncaughtCoroutineLogger
 import com.nuvio.app.core.identity.CommitKind
@@ -754,7 +755,8 @@ object SimklAuthRepository : TrackingAuthProvider {
     internal fun preSendCheck(credential: SimklCredential): SimklPreSend {
         var current = false
         val committed = IdentityGate.commitBound(credential.stamp, CommitKind.RemoteSend, "simklPreSend") {
-            current = withCurrentCredential(credential) { it }
+            // O2 B1b (item 3): the owner first, outside authLock (no new edge); a same-slot replacement keeps the epoch.
+            current = credential.owner?.let(OwnerGate::holds) != false && withCurrentCredential(credential) { it }
         } is CommitResult.Committed
         val decision = simklPreSend(simklProceed(identityCommits = committed, credentialCurrent = current))
         if (decision is SimklPreSend.Abort) {

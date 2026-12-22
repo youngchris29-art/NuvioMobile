@@ -197,17 +197,12 @@ object TraktScrobbleRepository : TrackingScrobbler {
      * dedupe/retry machinery, so wiring the coordinator up later changes no Trakt behaviour.
      */
     override suspend fun scrobble(
-        profileId: Int,
+        owner: PlaybackOwner,
         action: TrackingScrobbleAction,
         event: TrackingScrobbleEvent,
     ) {
-        // O2 B1a (2.4.4 item 8, T-B18, T-B25): the owner captured at entry, in B1a alone (B1b passes
-        // the external return's own). None: nothing is sent (IK = A).
-        // Codex r4 P1: an event for another slot than the captured owner's is refused, as the slot engine did.
-        val owner = PlaybackOwner.capture()?.takeIf { it.ref.slot == profileId } ?: run {
-            trace("[WatchState] tracker skipped reason=unowned provider=trakt site=seam")
-            return
-        }
+        // O2 B1b (9c item 3): the owner passed in, the external return's saved one, checked by the
+        // coordinator. Nothing here captures; the issuer refuses an owner that no longer holds.
         val item = buildItem(event.media, TraktAuthRepository.credentialFor(owner)) ?: return
         engine.send(TraktCallOwner.Owned(owner), action.wireValue, item, event.progressPercent.toFloat())
     }

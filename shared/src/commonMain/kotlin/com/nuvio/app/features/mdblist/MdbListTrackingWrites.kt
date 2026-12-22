@@ -9,6 +9,9 @@ import com.nuvio.app.features.tracking.TrackingScrobbleAction
 import com.nuvio.app.features.tracking.TrackingScrobbleEvent
 import com.nuvio.app.features.tracking.TrackingScrobbler
 import com.nuvio.app.features.tracking.TrackingSeekScrobblePolicy
+import com.nuvio.app.core.identity.IdentityLocks
+import com.nuvio.app.features.watchstate.OwnerGate
+import com.nuvio.app.features.watchstate.PlaybackOwner
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
 
@@ -22,6 +25,8 @@ class MdbListTrackingWrites internal constructor(
     private val history: MdbListHistoryService,
     private val scrobble: MdbListScrobbleService,
     private val episodeMappings: MdbListEpisodeMappingService,
+    /** O2 B1b (2.6.3): [MdbListTracker.scopeFor], the owner's scope while it holds. */
+    private val scopeFor: (PlaybackOwner) -> MdbListAuthScope?,
 ) : TrackingHistoryWriter, TrackingScrobbler {
     private val log = Logger.withTag("MdbListWrites")
     override val providerId = TrackingProviderId.MDBLIST
@@ -41,17 +46,30 @@ class MdbListTrackingWrites internal constructor(
         return result.copy(attemptedCount = items.size, notFoundCount = result.notFoundCount + items.size - mapped.size)
     }
 
-    override suspend fun scrobble(profileId: Int, action: TrackingScrobbleAction, event: TrackingScrobbleEvent) {
-        val scope = scope(profileId)
-        val media = event.media.inMdbListNumbering() ?: return
-        scrobble.scrobble(scope, action, event.copy(media = media))
+    /**
+     * O2 B1b (2.6.3, 2.4.4 item 12): the owner's scope ([scopeFor]; refused: nothing is sent), carried
+     * into every call, and the owner checked again with the scope around each attempt of the POST.
+     */
+    override suspend fun scrobble(owner: PlaybackOwner, action: TrackingScrobbleAction, event: TrackingScrobbleEvent) {
+        val scope = scopeFor(owner) ?: return log.i { "[MdbList] scrobble refused profile=${owner.ref.slot} reason=ownerNotHeld" }
+        scrobbleIn(scope, { if (!IdentityLocks.withCommit { OwnerGate.holds(owner) }) throw CancellationException("MDBList owner changed") }, action, event)
     }
 
-    /** Null for an add-on episode MDBList has no counterpart for: not written (Codex r5 #2). */
-    private suspend fun TrackingMediaReference.inMdbListNumbering(): TrackingMediaReference? {
+    /** The scrobble for [scope]; [attemptCheck] runs with the scope check around each attempt of the POST. */
+    internal suspend fun scrobbleIn(scope: MdbListAuthScope, attemptCheck: () -> Unit, action: TrackingScrobbleAction, event: TrackingScrobbleEvent) {
+        val media = event.media.inMdbListNumbering(scope) ?: return
+        scrobble.scrobble(scope, action, event.copy(media = media), attemptCheck)
+    }
+
+    /**
+     * Null for an add-on episode MDBList has no counterpart for: not written (Codex r5 #2). A
+     * [scope] (the scrobble's) reads that scope's projection, the empty one when it has none.
+     */
+    private suspend fun TrackingMediaReference.inMdbListNumbering(scope: MdbListAuthScope? = null): TrackingMediaReference? {
         if (episode == null) return this
         sync.ensureLoaded()
-        return episodeMappings.toMdbListNumbering(this, sync.currentProjection().mediaIndex)
+        val projection = if (scope == null) sync.currentProjection() else sync.projectionFor(scope) ?: MdbListProgressProjection.Empty
+        return episodeMappings.toMdbListNumbering(this, projection.mediaIndex)
             ?: null.also { log.i { "Skipped an MDBList write for ${catalog?.videoId ?: stableKey}: the add-on's episode has no TMDB counterpart" } }
     }
 

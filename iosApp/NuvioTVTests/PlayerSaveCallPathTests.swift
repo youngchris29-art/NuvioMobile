@@ -678,12 +678,11 @@ final class PlayerSaveCallPathTests: XCTestCase {
         XCTAssertEqual(O2Source.count("func write(", in: source), 1)
     }
 
-    // MARK: T-A15 (Swift half), inverted by O2 B1a's T-B20 (IK = A)
+    // MARK: T-A15 (Swift half), inverted by O2 B1a's T-B20 and B1b's tracker half (IK = A)
 
     func testAnUnownedViewingWritesNoProgressAndMakesNoTraktCall() {
         let backend = O2RecordingBackend()
         let recorder = PlaybackProgressRecorder(context: O2Fixture.context(owner: nil), owner: nil, backend: backend)
-        let slot = ActiveProfileProvider.shared.activeProfileId
 
         recorder.startTrakt(positionSec: 60, durationSec: duration)
         backend.finishBuild()
@@ -698,9 +697,8 @@ final class PlayerSaveCallPathTests: XCTestCase {
         XCTAssertEqual(backend.startProfiles, [], "T-B20: no Trakt start for an unowned viewing")
         XCTAssertEqual(backend.stopProfiles, [], "T-B20: no Trakt stop for an unowned viewing")
         XCTAssertFalse(backend.trail.contains { if case .note = $0 { return true }; return false }, "no Trakt note")
-        // Simkl and MDBList stay as at beta.30 until B1b (B17).
-        XCTAssertEqual(backend.trackerDispatches.count, 2, "the tracker start and stop")
-        XCTAssertTrue(backend.trackerDispatches.allSatisfy { $0.1 == slot })
+        // O2 B1b (B12, IK = A): Simkl and MDBList now refuse an unowned viewing too (B17's row closed).
+        XCTAssertEqual(backend.trackerDispatches.count, 0, "T-B20: no tracker start or stop for an unowned viewing")
     }
 
     func testAnOwnedViewingsTraktCallsCarryItsOwner() {

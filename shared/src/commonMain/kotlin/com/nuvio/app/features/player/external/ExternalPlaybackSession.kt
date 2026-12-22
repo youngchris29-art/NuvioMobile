@@ -19,4 +19,6 @@ data class ExternalPlaybackSession(
     val sourceUrl: String,
     val playbackSession: WatchProgressPlaybackSession,
     val durationMs: Long?,
+    /** O2 B1b: the hand-off's owner; null for a session saved before it (beta.30, B1a) or launched unowned. */
+    val owner: ExternalOwnerRecord? = null,
 )

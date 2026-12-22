@@ -36,7 +36,7 @@ class MdbListScrobbleServiceTest {
                 val timestamp = if (start) "started_at" else "paused_at"
                 harness.http.reply(body = """{"action":"$responseAction","progress":$expected,"$timestamp":"$MDBLIST_TEST_TIME"}""")
 
-                service(harness).scrobble(harness.repository.currentScope(), action, TrackingScrobbleEvent(media, progress))
+                service(harness).scrobble(harness.repository.currentScope(), action, TrackingScrobbleEvent(media, progress), attemptCheck = {})
 
                 val request = harness.http.engine.requests.last()
                 assertEquals("/scrobble/${action.wireValue}", request.path)
@@ -56,7 +56,7 @@ class MdbListScrobbleServiceTest {
         harness.seed(harness.snapshot().copy(watched = emptyList(), playback = listOf(mdbListTestPlayback())))
         harness.http.reply(201, """{"id":8,"action":"start","progress":90,"started_at":"2026-09-06T01:00:00Z"}""")
 
-        service(harness).scrobble(harness.repository.currentScope(), TrackingScrobbleAction.START, event(90.0))
+        service(harness).scrobble(harness.repository.currentScope(), TrackingScrobbleAction.START, event(90.0), attemptCheck = {})
 
         assertTrue(harness.repository.currentSnapshot()?.watched?.isEmpty() == true)
         assertTrue(harness.repository.currentSnapshot()?.playback?.isEmpty() == true)
@@ -72,7 +72,7 @@ class MdbListScrobbleServiceTest {
                     """{"id":7,"action":"pause","progress":$progress,"paused_at":"2026-09-06T01:00:00Z"}"""
                 } else """{"action":"scrobble","progress":$progress,"watched_at":"2026-09-06T01:00:00Z"}""")
 
-                service(harness).scrobble(harness.repository.currentScope(), action, event(progress))
+                service(harness).scrobble(harness.repository.currentScope(), action, event(progress), attemptCheck = {})
 
                 assertEquals(progress >= 80.0, harness.repository.currentSnapshot()!!.watched.isNotEmpty())
                 assertEquals(progress < 80.0, harness.repository.currentSnapshot()!!.playback.isNotEmpty())
@@ -87,7 +87,7 @@ class MdbListScrobbleServiceTest {
         val harness = MdbListSyncTestHarness(backgroundScope)
         harness.http.reply(body = """{"action":"pause","progress":35}""", headers = mapOf("Date" to "Sun, 06 Sep 2026 01:00:00 GMT"))
 
-        service(harness).scrobble(harness.repository.currentScope(), TrackingScrobbleAction.STOP, event(35.0))
+        service(harness).scrobble(harness.repository.currentScope(), TrackingScrobbleAction.STOP, event(35.0), attemptCheck = {})
 
         val playback = harness.repository.currentSnapshot()!!.playback.single()
         assertEquals(null, playback.id)
@@ -125,7 +125,7 @@ class MdbListScrobbleServiceTest {
             val harness = MdbListSyncTestHarness(backgroundScope)
             harness.http.reply(body = body)
             expectMdbListFailure<MdbListDecodingException> {
-                service(harness).scrobble(harness.repository.currentScope(), TrackingScrobbleAction.PAUSE, event(40.0))
+                service(harness).scrobble(harness.repository.currentScope(), TrackingScrobbleAction.PAUSE, event(40.0), attemptCheck = {})
             }
             assertTrue(harness.repository.currentSnapshot()?.playback?.isEmpty() == true)
             assertTrue(harness.repository.currentSnapshot()?.watched?.isEmpty() == true)
@@ -166,7 +166,7 @@ class MdbListScrobbleServiceTest {
         val harness = MdbListSyncTestHarness(backgroundScope)
         val dispatched = CompletableDeferred<Unit>()
         harness.http.engine.intercept = { dispatched.complete(Unit); awaitCancellation() }
-        val job = launch { service(harness).scrobble(harness.repository.currentScope(), TrackingScrobbleAction.STOP, event(95.0)) }
+        val job = launch { service(harness).scrobble(harness.repository.currentScope(), TrackingScrobbleAction.STOP, event(95.0), attemptCheck = {}) }
         runCurrent()
         assertTrue(dispatched.isCompleted)
         job.cancel()
@@ -180,9 +180,9 @@ class MdbListScrobbleServiceTest {
     fun `unsupported identifiers and nonfinite progress never dispatch requests`() = runTest {
         val harness = MdbListSyncTestHarness(backgroundScope)
         val service = service(harness)
-        service.scrobble(harness.repository.currentScope(), TrackingScrobbleAction.PAUSE, event(Double.NaN))
-        service.scrobble(harness.repository.currentScope(), TrackingScrobbleAction.PAUSE, event(Double.POSITIVE_INFINITY))
-        service.scrobble(harness.repository.currentScope(), TrackingScrobbleAction.PAUSE, event(40.0).copy(media = event(40.0).media.copy(ids = TrackingExternalIds(mal = 100))))
+        service.scrobble(harness.repository.currentScope(), TrackingScrobbleAction.PAUSE, event(Double.NaN), attemptCheck = {})
+        service.scrobble(harness.repository.currentScope(), TrackingScrobbleAction.PAUSE, event(Double.POSITIVE_INFINITY), attemptCheck = {})
+        service.scrobble(harness.repository.currentScope(), TrackingScrobbleAction.PAUSE, event(40.0).copy(media = event(40.0).media.copy(ids = TrackingExternalIds(mal = 100))), attemptCheck = {})
         assertTrue(harness.http.engine.requests.isEmpty())
         assertFalse(harness.repository.state.value.hasLoaded)
     }

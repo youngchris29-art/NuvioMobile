@@ -61,7 +61,8 @@ protocol PlaybackRecorderBackend: AnyObject {
     func scrobbleStop(owner: PlaybackOwner, item: TraktItemBox, percent: Float)
     /// The connected non-Trakt scrobblers for `context`, nil when there are none.
     func openTrackerTargets(context: PlaybackContext) -> TrackerScrobbleTargets?
-    func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, profileId: Int32,
+    /// O2 B1b: every Simkl / MDBList send is for the viewing's owner (`context.owner`).
+    func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, owner: PlaybackOwner,
                          percent: Double, completion: (@MainActor () -> Void)?)
 }
 
@@ -140,13 +141,13 @@ final class LivePlaybackRecorderBackend: PlaybackRecorderBackend {
         return LiveTargets(media: media, recipients: targets)
     }
 
-    func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, profileId: Int32,
+    func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, owner: PlaybackOwner,
                          percent: Double, completion: (@MainActor () -> Void)?) {
         guard let live = targets as? LiveTargets else { return }
         let wire: TrackingScrobbleAction = action == .start ? .start : .stop
         TrackingScrobbleCoordinatorKt.dispatchTrackingScrobble(
             scrobblers: live.recipients,
-            profileId: profileId,
+            owner: owner,
             action: wire,
             event: TrackingScrobbleEvent(media: live.media, progressPercent: percent)
         ) { failures, _ in
@@ -591,7 +592,8 @@ final class TrackerScrobbleSession {
     private let gate: PlaybackWriteGate
     private let backend: PlaybackRecorderBackend
     private var sequencer = TrackerScrobbleSequencer()
-    private var profileId: Int32 = 0
+    /// O2 B1b: the viewing's owner (`context.owner`), set when the session opens.
+    private var owner: PlaybackOwner?
     private var targets: TrackerScrobbleTargets?
 
     /// `owner` nil (the mpv controller's use) = today's behaviour; with one, every dispatch is refused
@@ -611,9 +613,15 @@ final class TrackerScrobbleSession {
             return
         }
         guard sequencer.start() else { return }
+        // B12 (IK = A): an unowned viewing opens no session and sends nothing.
+        guard let viewingOwner = context.owner else {
+            print(Self.unownedSkipLine)
+            _ = sequencer.startCompleted()
+            return
+        }
         guard let opened = backend.openTrackerTargets(context: context) else { _ = sequencer.startCompleted(); return }
         targets = opened
-        profileId = ActiveProfileProvider.shared.activeProfileId
+        owner = viewingOwner
         dispatch(.start, percent: TrackerScrobblePolicy.percent(positionSec: positionSec, durationSec: durationSec)) { [weak self] in
             self?.startFinished()
         }
@@ -671,7 +679,10 @@ final class TrackerScrobbleSession {
     }
 
     private func dispatch(_ action: TrackerScrobbleDispatch, percent: Double, completion: (@MainActor () -> Void)? = nil) {
-        guard let targets else { return }
-        backend.dispatchTracker(action, targets: targets, profileId: profileId, percent: percent, completion: completion)
+        guard let targets, let owner else { return }
+        backend.dispatchTracker(action, targets: targets, owner: owner, percent: percent, completion: completion)
     }
+
+    /// B12's skip line for Simkl and MDBList (no ids). Pinned by `TrackerScrobbleSessionOwnerTests`.
+    nonisolated static let unownedSkipLine = "[WatchState] tracker skipped reason=unowned provider=others"
 }

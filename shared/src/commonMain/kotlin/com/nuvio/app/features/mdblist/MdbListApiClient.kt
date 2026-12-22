@@ -16,12 +16,14 @@ class MdbListApiClient(
         acceptedStatuses: Set<Int> = emptySet()
     ): MdbListHttpResponse = execute(MdbListHttpMethod.GET, path, query, "", scope, acceptedStatuses)
 
+    /** [attemptCheck] (O2 B1b): run with the scope check before each attempt, after a transport failure and after each response. */
     suspend fun post(
         path: String,
         body: String,
         scope: MdbListAuthScope = store.scope(),
-        query: Map<String, String> = emptyMap()
-    ): MdbListHttpResponse = execute(MdbListHttpMethod.POST, path, query, body, scope)
+        query: Map<String, String> = emptyMap(),
+        attemptCheck: () -> Unit = {}
+    ): MdbListHttpResponse = execute(MdbListHttpMethod.POST, path, query, body, scope, attemptCheck = attemptCheck)
 
     suspend fun put(
         path: String,
@@ -34,7 +36,7 @@ class MdbListApiClient(
         scope: MdbListAuthScope = store.scope()
     ): MdbListHttpResponse = execute(MdbListHttpMethod.DELETE, path, emptyMap(), "", scope)
 
-    suspend fun refreshUser(scope: MdbListAuthScope = store.scope()): MdbListUser {
+    suspend fun refreshUser(scope: MdbListAuthScope): MdbListUser {
         val previousLimitKey = limitKey(scope)
         val response = get("/user", scope = scope)
         val user = runCatching {
@@ -53,7 +55,8 @@ class MdbListApiClient(
         query: Map<String, String>,
         body: String,
         scope: MdbListAuthScope,
-        acceptedStatuses: Set<Int> = emptySet()
+        acceptedStatuses: Set<Int> = emptySet(),
+        attemptCheck: () -> Unit = {}
     ): MdbListHttpResponse {
         var authorization = auth.authorization(scope)
         repeat(2) { attempt ->
@@ -66,7 +69,7 @@ class MdbListApiClient(
                     accessToken = authorization.tokens.accessToken,
                     limitKey = limitKey(scope)
                 ),
-                checkScope = { store.checkScope(scope) }
+                checkScope = { store.checkScope(scope); attemptCheck() }
             )
             if (response.status == 401) {
                 if (attempt == 1) {

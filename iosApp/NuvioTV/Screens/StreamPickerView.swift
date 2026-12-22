@@ -1779,14 +1779,16 @@ struct StreamPickerView: View {
         var callbackSuccessUrl: String?
         var callbackErrorUrl: String?
         if Self.returnReportingPlayerIds.contains(playerId), let sourceURL = URL(string: urlString) {
+            // O2 B1b: one context, so the session's owner is the hand-off's own capture.
+            // `listedStream: listed` so a ytId-only stream's session stores no expiring link.
+            let handoff = context(url: sourceURL, stream: stream, listedStream: listed)
             let session = ExternalPlaybackReturn.shared.prepare(
                 playerId: playerId,
                 sourceUrl: urlString,
-                // `listedStream: listed` so a ytId-only stream's session stores no expiring link.
                 playbackSession: PlaybackProgressRecorder.playbackSession(
-                    for: context(url: sourceURL, stream: stream, listedStream: listed),
-                    profileId: ActiveProfileProvider.shared.activeProfileId),
-                durationMs: externalDurationMs(progress: progress).map { KotlinLong(value: $0) }
+                    for: handoff, profileId: ActiveProfileProvider.shared.activeProfileId),
+                durationMs: externalDurationMs(progress: progress).map { KotlinLong(value: $0) },
+                owner: handoff.owner
             )
             let callbacks = ExternalPlaybackCallbacks.shared.build(
                 scheme: AppCallbackScheme.value, playerId: playerId, sessionId: session.id

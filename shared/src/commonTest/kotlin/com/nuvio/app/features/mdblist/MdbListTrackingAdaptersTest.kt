@@ -7,6 +7,10 @@ import com.nuvio.app.features.tracking.TrackingScrobbleAction
 import com.nuvio.app.features.tracking.TrackingScrobbleEvent
 import com.nuvio.app.features.tracking.TrackingSeekScrobblePolicy
 import com.nuvio.app.features.watched.watchedItemKey
+import com.nuvio.app.core.identity.AccountKey
+import com.nuvio.app.features.watchstate.Incarnation
+import com.nuvio.app.features.watchstate.PlaybackOwner
+import com.nuvio.app.features.watchstate.ProfileRef
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -36,13 +40,14 @@ class MdbListTrackingAdaptersTest {
     fun sharedScrobblerUsesSeekPolicyAndRejectsWrongProfileBeforeWriting() = runTest {
         val h = MdbListSyncTestHarness(backgroundScope)
         val writer = MdbListTrackingWrites(h.repository, MdbListHistoryService(h.http.api, h.repository),
-            MdbListScrobbleService(h.http.api, h.repository), mdbListTestEpisodeMappings())
+            MdbListScrobbleService(h.http.api, h.repository), mdbListTestEpisodeMappings(), { null })
         assertEquals(TrackingSeekScrobblePolicy.STOP_AND_RESTART, writer.seekScrobblePolicy)
         val event = TrackingScrobbleEvent(TrackingMediaReference(TrackingMediaKind.MOVIE, ids = TrackingExternalIds(tmdb = 1)), 50.45989227294922)
-        expectMdbListFailure<CancellationException> { writer.scrobble(2, TrackingScrobbleAction.PAUSE, event) }
-        assertTrue(h.http.engine.requests.isEmpty())
+        // O2 B1b: the wrong-profile case is a wrong-owner case now, on the real barrier (TrackerBoundReadTest, jvmTest).
+        writer.scrobble(PlaybackOwner(ProfileRef(AccountKey.None, 2, Incarnation.Guest)), TrackingScrobbleAction.PAUSE, event)
+        assertTrue(h.http.engine.requests.isEmpty(), "an owner with no scope sends nothing")
         h.http.reply(body = """{"action":"pause","progress":50.45,"paused_at":"$MDBLIST_TEST_TIME"}""")
-        writer.scrobble(1, TrackingScrobbleAction.PAUSE, event)
+        writer.scrobbleIn(h.repository.currentScope(), {}, TrackingScrobbleAction.PAUSE, event)
         assertEquals("50.45", mdbListResponseElement(h.http.engine.requests.single().body).objectValue().text("progress"))
         assertEquals(50.45f, h.repository.currentProjection().progress.single().progressPercent)
     }
