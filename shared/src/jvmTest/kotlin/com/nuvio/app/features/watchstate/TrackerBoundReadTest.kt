@@ -2,6 +2,7 @@ package com.nuvio.app.features.watchstate
 
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.features.mdblist.MdbListTracker
+import com.nuvio.app.features.mdblist.PlatformMdbListAuthPersistence
 import com.nuvio.app.features.simkl.SimklMutationRepository
 import com.nuvio.app.features.tracking.TrackingScrobbleAction
 import kotlinx.coroutines.runBlocking
@@ -10,6 +11,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -93,6 +95,18 @@ class TrackerBoundReadTest {
         assertNull(MdbListTracker.scopeFor(rig.ownerA), "MDBList's scope is only the owner's own slot")
         runBlocking { withTimeout(30_000) { runCatching { MdbListTracker.writes.scrobble(rig.ownerA, TrackingScrobbleAction.STOP, rig.movieStop()) } } }
         assertEquals(emptyList(), rig.scrobbleSends().filter { it.startsWith("mdblist") }, "no MDBList scrobble with slot 2's sign-in")
+    }
+
+    @Test
+    fun mdbListSignedOutGivesNoScopeWhileTheOwnerHolds() {
+        rig.acceptStops()
+        PlatformMdbListAuthPersistence.write(1, null)
+        MdbListTracker.store.reloadCurrentProfile()
+        assertFalse(MdbListTracker.store.state.value.isAuthenticated, "MDBList is disconnected at slot 1")
+        assertTrue(IdentityLocks.withCommit { OwnerGate.holds(rig.ownerA) }, "A still holds the watch state")
+        assertNull(MdbListTracker.scopeFor(rig.ownerA), "no scope while signed out")
+        runBlocking { withTimeout(30_000) { runCatching { MdbListTracker.writes.scrobble(rig.ownerA, TrackingScrobbleAction.STOP, rig.movieStop()) } } }
+        assertEquals(emptyList(), rig.scrobbleSends().filter { it.startsWith("mdblist") }, "no MDBList scrobble while signed out")
     }
 
     @Test

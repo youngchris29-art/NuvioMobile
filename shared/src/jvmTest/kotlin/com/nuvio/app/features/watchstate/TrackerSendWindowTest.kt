@@ -87,6 +87,21 @@ class TrackerSendWindowTest {
         }
     }
 
+    /**
+     * Waits until a coroutine is queued on [mutex] (held by the test): the call under test is then past its issuer
+     * and waits before its first attempt, so the change that follows reaches the attempt check, not the issuer.
+     * Reads the semaphore's raw permit count (negative = waiters), there being no public way.
+     */
+    private suspend fun awaitAWaiter(mutex: Mutex, what: String) {
+        val field = generateSequence<Class<*>>(mutex.javaClass) { it.superclass }
+            .flatMap { it.declaredFields.asSequence() }
+            .firstOrNull { it.name.startsWith("_availablePermits") && it.type == Int::class.javaPrimitiveType }
+            ?.apply { isAccessible = true }
+            ?: error("no permit field on ${mutex.javaClass.name}: the wait cannot be observed")
+        withTimeout(15_000) { while (field.getInt(mutex) >= 0) delay(5) }
+        assertTrue(field.getInt(mutex) < 0, what)
+    }
+
     // ── Trakt: after the issuer (credentialFor and the sign-in binding), before the attempt ──────
 
     /** The stop outbox's session lock: the seam has its credential and binding, and waits here before its first attempt. */
@@ -101,8 +116,7 @@ class TrackerSendWindowTest {
             val lock = traktOutboxLock()
             withTimeout(15_000) { lock.lock() }
             val call = async(Dispatchers.Default) { TraktScrobbleRepository.scrobble(rig.ownerA, TrackingScrobbleAction.STOP, rig.movieStop()) }
-            // No hook marks "issued, waiting on the outbox": losing this race refuses at the issuer instead (still no send).
-            delay(500)
+            awaitAWaiter(lock, "Trakt's seam is past its issuer, waiting on the outbox")
             change(heldWindow)
             lock.unlock()
             call.await()
@@ -159,9 +173,7 @@ class TrackerSendWindowTest {
             val call = async(Dispatchers.Default) {
                 runCatching { MdbListTracker.writes.scrobble(rig.ownerA, TrackingScrobbleAction.STOP, rig.movieStop()) }
             }
-            // No hook marks "scope issued, waiting on the sync lock": losing this race passes through scopeFor's
-            // refusal instead, so the held-window case also asserts the store's scope stayed current.
-            delay(500)
+            awaitAWaiter(mutex, "MDBList's scrobble is past scopeFor, waiting on the sync lock")
             change(heldWindow)
             if (heldWindow) assertEquals(1, MdbListTracker.store.scope().profileId, "the store's scope is still slot 1's")
             mutex.unlock()

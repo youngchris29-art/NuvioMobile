@@ -261,12 +261,12 @@ object MdbListTracker : TrackingAuthProvider {
 
     /**
      * O2 B1b (2.6.3, 2.4.4 item 12): [owner]'s scope, read in one commit section, while [owner] holds,
-     * the tracker and the store are on its slot and its credential read has not failed; else null.
+     * the tracker and the store are on its slot, the store is signed in and its credential read has not failed; else null.
      * It selects nothing and reads nothing from disk.
      */
     internal fun scopeFor(owner: PlaybackOwner): MdbListAuthScope? = IdentityLocks.withCommit {
         val slot = owner.ref.slot
-        store.scope().takeIf { OwnerGate.holds(owner) && activeProfile.value == slot && it.profileId == slot && TrackerAuthPersistence.failedProfileId != slot }
+        store.scope().takeIf { OwnerGate.holds(owner) && activeProfile.value == slot && it.profileId == slot && store.state.value.isAuthenticated && TrackerAuthPersistence.failedProfileId != slot }
     }
 
     /** Memory-only (fork contract, see [TrackerAuthPersistence]); the account wipe erases disk. */
