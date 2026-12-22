@@ -73,6 +73,19 @@ final class PlayerTransportUITests: XCTestCase {
         return cond(probe(app))
     }
 
+    /// `waitFor`, returning the probe snapshot that met `cond` (nil on timeout), so a test can assert
+    /// on that same moment instead of on a later read.
+    private func waitSnapshot(_ app: XCUIApplication, timeout: TimeInterval = 4,
+                              _ cond: ([String: String]) -> Bool) -> [String: String]? {
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            let p = probe(app)
+            if cond(p) { return p }
+            if Date() >= end { return nil }
+            Thread.sleep(forTimeInterval: 0.3)
+        } while true
+    }
+
     // MARK: Legs
 
     func testHoldStepCommitsOnce() throws {
@@ -390,18 +403,26 @@ final class PlayerTransportUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(minX, 60, "chip crosses the leading safe area: \(probeText(app))")
         XCTAssertLessThanOrEqual(maxX, 1861, "chip crosses the trailing edge padding: \(probeText(app))")
         XCTAssertLessThanOrEqual(h, 90, "chip wrapped onto a second line: \(probeText(app))")
+        // The chip auto-hides 10 s after it first appears (`SkipSegmentPlanner.chipAutoHideSec`) and the
+        // legs below take up to ~6.5 s of probe reads on a slow simulator run (12-22: the old order raced
+        // the hide and lost 3 of 13). So the first 10 s run out here; the Up that raises the bar brings
+        // the chip back on a fresh 10 s (any press does), and every check below reads a snapshot early in
+        // that second life. That Up also raises the bar with the track focused (it is no disc move).
+        XCTAssertTrue(waitFor(app, timeout: 15) { $0["chip"] == "0" }, "chip never auto-hid: \(probeText(app))")
         remote.press(.up)
-        XCTAssertTrue(waitFor(app, timeout: 4) { (Int($0["chipMaxX"] ?? "") ?? Int.max) <= 1835 },
-                      "chip did not re-pin for the raised bar: \(probeText(app))")
-        let up = probe(app)
-        XCTAssertGreaterThanOrEqual(Int(up["chipMinX"] ?? "") ?? -1, 60, "chip crosses the leading safe area with the bar up: \(probeText(app))")
-        XCTAssertEqual(up["chipHint"], "1", "hint missing with the track focused: \(probeText(app))")
+        let up = waitSnapshot(app, timeout: 4) { $0["chip"] == "1" && (Int($0["chipMaxX"] ?? "") ?? Int.max) <= 1835 }
+        XCTAssertNotNil(up, "chip did not come back re-pinned for the raised bar: \(probeText(app))")
+        XCTAssertGreaterThanOrEqual(Int(up?["chipMinX"] ?? "") ?? -1, 60, "chip crosses the leading safe area with the bar up: \(probeText(app))")
+        XCTAssertEqual(up?["chipHint"], "1", "hint missing with the track focused: \(probeText(app))")
         // Codex r1: a focused disc owns Down (back to the track), so the hint must not promise a skip.
         remote.press(.up)
         XCTAssertTrue(waitFor(app, timeout: 4) { $0["chipHint"] == "0" }, "hint still shown on a focused disc: \(probeText(app))")
         remote.press(.down)
-        XCTAssertTrue(waitFor(app, timeout: 4) { $0["chipHint"] == "1" }, "hint did not come back on the track: \(probeText(app))")
-        XCTAssertEqual(probe(app)["chip"], "1", "the disc-to-track Down skipped: \(probeText(app))")
+        // The hint back and the chip still drawn, in the same snapshot: the Down went disc to track and
+        // did not skip (a skip clears the chip at once).
+        let back = waitSnapshot(app, timeout: 4) { $0["chipHint"] == "1" }
+        XCTAssertNotNil(back, "hint did not come back on the track: \(probeText(app))")
+        XCTAssertEqual(back?["chip"], "1", "the disc-to-track Down skipped: \(back.map { $0.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: " ") } ?? probeText(app))")
         print("[SeekProbe] hint leg end: \(probeText(app))")
     }
 
