@@ -86,14 +86,14 @@ class TraktPendingScrobbleStopsTest {
         /** O2 B1a: the owned path's port (the Slot path above ignores it). */
         val port = FakeTraktOwnerPort()
 
-        suspend fun pending(profileId: Int = 1) = queue.pending(profileId)
+        suspend fun pending(profileId: Int = 1) = queue.pending(profileId, TraktPendingScrobbleStopQueue.UNGATED)
     }
 
     private suspend fun Harness.drain(
         outbox: TraktScrobbleStopOutbox,
         profileId: Int = 1,
         deliver: suspend (TraktScrobbleItem, Float) -> TraktScrobbleDelivery,
-    ) = outbox.drain(profileId, remote, deliver)
+    ) = outbox.drain(TraktCallOwner.Slot(profileId), remote, signIn = null, deliver = deliver)
 
     private fun movie(imdb: String = "tt0111161") =
         TraktScrobbleItem.Movie(title = "Film", year = 1994, ids = TraktExternalIds(imdb = imdb))

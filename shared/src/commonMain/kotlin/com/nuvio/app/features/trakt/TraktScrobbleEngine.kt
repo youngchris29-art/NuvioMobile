@@ -72,7 +72,7 @@ data class TraktOwnerConnection(val accountSlug: String?, val signIn: Long = 0L)
 
 /**
  * O2 B1a (2.4.4 item 4): Trakt's live calls for a viewing's owner. Every one is read for [PlaybackOwner]
- * and refused once it no longer holds. The replay keeps the engine's slot lambdas until B2 (B14).
+ * and refused once it no longer holds. O2 B2: the owned replay's too (B14 ends).
  */
 interface TraktOwnerPort {
     /** Whether [owner] still holds; called inside the queue write's commit section (I6). */
@@ -86,11 +86,14 @@ interface TraktOwnerPort {
 
     /** The post-stop progress refresh for [owner] (R3, I13). */
     suspend fun refreshProgress(owner: PlaybackOwner)
+
+    /** O2 B2 (item 6): [owner]'s Trakt user settings, refreshed only while it holds on the sign-in [signIn]. */
+    suspend fun refreshAccount(owner: PlaybackOwner, signIn: Long)
 }
 
 /**
  * Who a live call is for. [Owned]: the tvOS app's viewing owner, every read and write bound to it.
- * [Slot]: composeApp in base mode (row IT, B26) on beta.30's current-slot path, as the replay, until B2.
+ * [Slot]: composeApp in base mode (row IT, B26) on beta.30's current-slot path, its replay included.
  */
 sealed interface TraktCallOwner {
     val profileId: Int
@@ -114,7 +117,7 @@ sealed interface TraktCallOwner {
  */
 class TraktScrobbleEngine(
     private val activeProfileId: () -> Int,
-    /** The replay's and the Slot path's current-slot credential (B14, "replay, B2"). */
+    /** The Slot path's current-slot credential (base mode, B26). */
     private val currentCredential: suspend () -> TraktCredential?,
     private val isAuthenticated: () -> Boolean,
     private val authenticatedChanges: () -> Flow<Boolean>,
@@ -124,6 +127,8 @@ class TraktScrobbleEngine(
     private val http: suspend (method: String, url: String, body: String, credential: TraktCredential, extraHeaders: Map<String, String>) -> TraktHttpReply?,
     private val refreshProgress: suspend () -> Unit,
     private val port: TraktOwnerPort,
+    /** O2 B2 (item 1): whom a replay of a slot is for; null = nothing runs. Base mode: [TraktCallOwner.Slot]. */
+    private val replayOwner: suspend (profileId: Int) -> TraktCallOwner?,
     val queue: TraktPendingScrobbleStopQueue,
     private val now: () -> Long,
     newId: () -> String,
@@ -349,23 +354,31 @@ class TraktScrobbleEngine(
         }
     }
 
-    /** Drains [profileId]'s pending stops now (the worker's body; tests call it directly). */
+    /**
+     * Drains [profileId]'s pending stops now (the worker's body; tests call it directly). O2 B2 (items 2
+     * and 3): an owned drain reads, writes and sends as its owner, on the sign-in of the credential issued
+     * here; a Slot drain is base mode's (B26).
+     */
     suspend fun replay(profileId: Int = activeProfileId()): TraktPendingStopDrainResult {
-        if (activeProfileId() != profileId) return TraktPendingStopDrainResult()
-        if (queue.pending(profileId).isEmpty()) return TraktPendingStopDrainResult()
-        val credential = currentCredential()
+        val owner = replayOwner(profileId) ?: return TraktPendingStopDrainResult()
+        val owned = (owner as? TraktCallOwner.Owned)?.owner
+        if (owned == null && activeProfileId() != profileId) return TraktPendingStopDrainResult()
+        val gate = outbox.writerGate(owner)
+        if (queue.pending(profileId, gate).isEmpty()) return TraktPendingStopDrainResult()
+        val credential = if (owned != null) port.credential(owned) else currentCredential()
         if (credential == null) {
             trace("Trakt pending stop replay deferred: no Trakt auth for profile $profileId (kept)")
-            return TraktPendingStopDrainResult(kept = queue.pending(profileId).size)
+            return TraktPendingStopDrainResult(kept = queue.pending(profileId, gate).size)
         }
-        val result = outbox.drain(profileId, remote(credential)) { item, progress ->
-            deliver(TraktCallOwner.Slot(profileId), "stop", item, progress, replay = true)
+        val signIn = credential.generation.takeIf { owned != null }
+        val result = outbox.drain(owner, remote(credential), signIn) { item, progress ->
+            deliver(owner, "stop", item, progress, replay = true, signIn = signIn)
         }
         trace(
             "Trakt pending stop replay done profile=$profileId sent=${result.sent} kept=${result.kept} " +
                 "dropped=${result.dropped} superseded=${result.superseded}",
         )
-        if (result.sent > 0) refreshProgress()
+        if (result.sent > 0) if (owned != null) port.refreshProgress(owned) else refreshProgress()
         return result
     }
 

@@ -38,8 +38,8 @@ class TraktPendingScrobbleStopsOwnerCheckTest {
         val cleared = queue.clearProfile(1) { false }
 
         assertFalse(cleared)
-        assertEquals(listOf("a"), queue.pending(1).map { it.id })
-        assertEquals(listOf("b"), queue.pending(2).map { it.id })
+        assertEquals(listOf("a"), queue.pending(1, TraktPendingScrobbleStopQueue.UNGATED).map { it.id })
+        assertEquals(listOf("b"), queue.pending(2, TraktPendingScrobbleStopQueue.UNGATED).map { it.id })
         assertTrue(storage.containsKey(1), "slot 1 storage must be untouched")
     }
 
@@ -51,9 +51,9 @@ class TraktPendingScrobbleStopsOwnerCheckTest {
         val cleared = queue.clearProfile(1) { true }
 
         assertTrue(cleared)
-        assertEquals(emptyList(), queue.pending(1).map { it.id })
+        assertEquals(emptyList(), queue.pending(1, TraktPendingScrobbleStopQueue.UNGATED).map { it.id })
         assertFalse(storage.containsKey(1))
-        assertEquals(listOf("b"), queue.pending(2).map { it.id })
+        assertEquals(listOf("b"), queue.pending(2, TraktPendingScrobbleStopQueue.UNGATED).map { it.id })
     }
 
     @Test

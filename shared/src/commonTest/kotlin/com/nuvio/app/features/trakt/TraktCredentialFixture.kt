@@ -58,8 +58,11 @@ internal class FakeTraktOwnerPort(
 
     override fun holds(owner: com.nuvio.app.features.watchstate.PlaybackOwner): Boolean = holds.invoke(owner)
 
+    /** O2 B2 (T-B35): how many connection reads were made. */
+    var connectionAsks = 0
+
     override fun connection(owner: com.nuvio.app.features.watchstate.PlaybackOwner): TraktOwnerConnection? =
-        (if (connected && holds.invoke(owner)) TraktOwnerConnection(slug, signIn) else null).also { afterConnection?.invoke() }
+        (if (connected && holds.invoke(owner)) TraktOwnerConnection(slug, signIn) else null).also { connectionAsks += 1; afterConnection?.invoke() }
 
     override suspend fun credential(owner: com.nuvio.app.features.watchstate.PlaybackOwner): TraktCredential? {
         credentialAsks += owner
@@ -72,5 +75,14 @@ internal class FakeTraktOwnerPort(
 
     override suspend fun refreshProgress(owner: com.nuvio.app.features.watchstate.PlaybackOwner) {
         refreshed += owner
+    }
+
+    /** O2 B2: each owned settings refresh asked, with its sign-in; [onRefreshAccount] models what it does. */
+    val accountRefreshes = mutableListOf<Pair<com.nuvio.app.features.watchstate.PlaybackOwner, Long>>()
+    var onRefreshAccount: (() -> Unit)? = null
+
+    override suspend fun refreshAccount(owner: com.nuvio.app.features.watchstate.PlaybackOwner, signIn: Long) {
+        accountRefreshes += owner to signIn
+        onRefreshAccount?.invoke()
     }
 }

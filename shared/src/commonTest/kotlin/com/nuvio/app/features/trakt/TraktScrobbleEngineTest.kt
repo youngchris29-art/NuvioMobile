@@ -43,6 +43,10 @@ class TraktScrobbleEngineTest {
         /** O2 B1a: the owned path's port (the Slot path above ignores it). */
         val port = FakeTraktOwnerPort()
 
+        /** O2 B2: whom a replay is for (base mode's Slot unless a test says otherwise). */
+        var ownerOfReplay: suspend (Int) -> TraktCallOwner? = { TraktCallOwner.Slot(it) }
+        val traces = mutableListOf<String>()
+
         val queue = TraktPendingScrobbleStopQueue(
             load = { storage[it] },
             save = { profileId, payload -> storage[profileId] = payload },
@@ -76,6 +80,7 @@ class TraktScrobbleEngineTest {
             },
             refreshProgress = { refreshes += 1 },
             port = port,
+            replayOwner = { ownerOfReplay(it) },
             queue = queue,
             now = { nowMs },
             newId = { "id-${nextId++}" },
@@ -84,10 +89,11 @@ class TraktScrobbleEngineTest {
             parseIsoMs = ::parseTraktIsoDateTimeToEpochMs,
             formatIsoMs = { ms -> Instant.fromEpochMilliseconds(ms).toString() },
             sleep = { sleeps += it },
+            trace = { traces += it },
         )
 
         val posts get() = calls.filter { it.method == "POST" }
-        suspend fun pending() = queue.pending(1)
+        suspend fun pending() = queue.pending(1, TraktPendingScrobbleStopQueue.UNGATED)
     }
 
     private fun TestScope.harness() = Harness(backgroundScope)
@@ -461,5 +467,67 @@ class TraktScrobbleEngineTest {
         h.port.holds = { false }
         h.engine.send(TraktCallOwner.Owned(ownerA), "start", film, 5f)
         assertTrue(h.posts.isEmpty())
+    }
+
+    // ── O2 B2: the owned drain's two hold checks (T-B35) ─────────────────────────────────────────
+    // The slot's row is replaced in place: the port stops holding ownerA while activeProfileId() is still 1.
+
+    private suspend fun Harness.queueOwned(id: String, item: TraktScrobbleItem, createdAtMs: Long = nowMs) {
+        queue.enqueue(
+            TraktPendingScrobbleStop(
+                id = id,
+                profileId = 1,
+                itemKey = item.itemKey,
+                item = TraktPendingScrobbleItem.from(item),
+                progress = 40f,
+                createdAtMs = createdAtMs,
+                ownerStamp = ownerA.ref.queueStamp(),
+            ), TraktPendingScrobbleStopQueue.UNGATED
+        )
+    }
+
+    @Test
+    fun tB35_aRowReplacedBeforeTheDrainsEntryCheckMakesNoReadNoRequestAndNoWrite() = runTest {
+        val h = harness()
+        h.ownerOfReplay = { TraktCallOwner.Owned(ownerA) }
+        h.queueOwned("a", film)
+        val stored = h.storage.toMap()
+        h.port.credentialFor = { owner ->
+            h.port.holds = { false } // replaced right after the replay's credential was issued
+            TraktCredentialFixture.credential(headers = TraktCredentialFixture.headersOf(owner), slot = 1, account = owner.ref.account)
+        }
+        h.engine.replay(1)
+        assertEquals(1, h.activeProfile, "the slot still names 1")
+        assertEquals(0, h.port.connectionAsks, "no connection read")
+        assertEquals(listOf(ownerA), h.port.credentialAsks, "no credential read after the issue")
+        assertTrue(h.port.accountRefreshes.isEmpty())
+        assertTrue(h.calls.isEmpty(), "no remote call")
+        assertTrue(h.traces.none { "pending for profile" in it }, "the drain never started: ${h.traces}")
+        assertEquals(stored, h.storage.toMap(), "no queue write")
+    }
+
+    @Test
+    fun tB35_aRowReplacedBetweenTwoEntriesStopsAtTheLoopHead() = runTest {
+        val h = harness()
+        h.ownerOfReplay = { TraktCallOwner.Owned(ownerA) }
+        val second = TraktScrobbleItem.Movie(title = "Second", year = 2001, ids = TraktExternalIds(imdb = "tt0000002"))
+        h.queueOwned("a", film, createdAtMs = h.nowMs - 2)
+        h.queueOwned("b", second, createdAtMs = h.nowMs - 1)
+        var asksAtFlip = -1
+        var callsAtFlip = -1
+        var refreshesAtFlip = -1
+        h.onPost = {
+            h.port.holds = { false }
+            asksAtFlip = h.port.connectionAsks + h.port.credentialAsks.size
+            refreshesAtFlip = h.port.accountRefreshes.size
+            callsAtFlip = h.calls.size
+        }
+        h.engine.replay(1)
+        assertEquals(1, h.posts.size, "the first entry was sent, the second never reached")
+        assertEquals(asksAtFlip, h.port.connectionAsks + h.port.credentialAsks.size, "no connection or credential read after the switch")
+        assertEquals(refreshesAtFlip, h.port.accountRefreshes.size)
+        assertEquals(callsAtFlip, h.calls.size, "no remote call after the switch")
+        assertEquals(listOf("b"), h.pending().map { it.id }, "the second entry is kept, untouched")
+        assertEquals(0, h.pending().single().attempts)
     }
 }

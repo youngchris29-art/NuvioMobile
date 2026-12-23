@@ -13,8 +13,9 @@ import kotlin.test.assertTrue
  *  1. `@CurrentProfileCredentials` is opted into only by the listed files, never file-wide.
  *  2. No playback or queue file opts in: TraktScrobbleEngine, TraktPendingScrobbleStops,
  *     TraktEpisodeMappingService, the pending-stop list and codec, OwnerGate, TraktCredential.
- *     TraktScrobbleRepository opts in only on its two temporary "replay, B2" rows (B14); its player
- *     and seam functions and its three base-mode Current entries (marked, which needs no opt-in) do not.
+ *     TraktScrobbleRepository opts in only on its two base-mode Slot rows (B26), each of which reads
+ *     nothing in barrier mode (O2 B2); its player and seam functions and its three base-mode Current
+ *     entries (marked, which needs no opt-in) do not.
  *  3. TraktProgressRepository opts in only on its current-profile provider, and the owner refresh
  *     (`invalidateAndRefresh(owner`, `refreshNow(owner`) reads no current credential.
  *  4. Row IT: the three Current entries are marked and hidden from Objective-C, and only
@@ -28,7 +29,7 @@ class CurrentCredentialOptInTest {
 
     private val optInFiles = setOf(
         "TraktAuthRepository.kt",
-        // "replay, B2" (B14): its two replay rows only, checked below.
+        // Base mode, B26: its two Slot-path rows only, checked below.
         "TraktScrobbleRepository.kt",
         "TraktWatchedSyncAdapter.kt",
         "TraktRelatedRepository.kt",
@@ -124,13 +125,17 @@ class CurrentCredentialOptInTest {
     }
 
     @Test
-    fun scrobbleRepositoryOptsInOnlyOnItsReplayRows() {
+    fun scrobbleRepositoryOptsInOnlyOnItsBaseModeSlotRows() {
         val lines = source("TraktScrobbleRepository.kt").readLines()
         val optIns = lines.withIndex().filter { (_, line) -> marker in line && "OptIn" in line }
-        assertEquals(2, optIns.size, "TraktScrobbleRepository's two replay rows")
+        assertEquals(2, optIns.size, "TraktScrobbleRepository's two base-mode Slot rows")
         for ((index, _) in optIns) {
-            val declaration = lines.drop(index + 1).first { it.isNotBlank() && !it.trimStart().startsWith("@") }
+            val rest = lines.drop(index + 1).dropWhile { it.isBlank() || it.trimStart().startsWith("@") }
+            val declaration = rest.first()
             assertTrue("fun replayCredential(" in declaration || "fun replayAccountSlug(" in declaration, "opt-in at line ${index + 1} sits on: ${declaration.trim()}")
+            // O2 B2 (item 9): in barrier mode neither reads the current profile's credential or slug.
+            val head = rest.take(2).joinToString(" ")
+            assertTrue("if (IdentityGate.barrierMode) null else" in head, "${declaration.trim()} must return null in barrier mode")
         }
     }
 

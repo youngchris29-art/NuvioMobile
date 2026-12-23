@@ -205,17 +205,20 @@ class TraktPendingScrobbleStopQueue(
     }
 
     /**
-     * The profile's live entries, oldest first. Persists the pruning when anything expired (the
-     * drain's, B2); a corrupt payload reads as empty and is left for the next bound write (I11).
+     * The profile's live entries, oldest first. A corrupt payload reads as empty and is left for the next
+     * bound write (I11). O2 B2 (I6, I11, T-B11): the pruned list is returned whatever [gate] says; the prune
+     * is written only while it holds and no wipe happened since (its own section: `mutate` would skip the read).
      */
-    suspend fun pending(profileId: Int): List<TraktPendingScrobbleStop> {
-        var pruned = emptyList<TraktPendingScrobbleStop>()
-        // Codex r2 P2: the prune is written like every other write, in the bound section (a wipe refuses it).
-        mutate(profileId, UNGATED) { stored ->
-            pruned = PendingStopListOps.prune(stored, now(), ::maxAgeFor).sortedBy { it.createdAtMs }
-            if (pruned.size != stored.size) PendingStopWrite.Write(pruned) else PendingStopWrite.NoWrite
+    suspend fun pending(profileId: Int, gate: () -> Boolean): List<TraktPendingScrobbleStop> = mutex.withLock {
+        val gen = generationOf(profileId)
+        IdentityLocks.withCommit {
+            val stored = read(profileId)
+            val pruned = PendingStopListOps.prune(stored, now(), ::maxAgeFor).sortedBy { it.createdAtMs }
+            if (pruned.size != stored.size && gate() && gen == generationOf(profileId)) {
+                CredentialLoadGate.timed("trakt", "pendingStops") { write(profileId, pruned) }
+            }
+            pruned
         }
-        return pruned
     }
 
     suspend fun contains(profileId: Int, key: PendingStopKey): Boolean = mutex.withLock {
@@ -300,7 +303,7 @@ class TraktPendingScrobbleStopQueue(
     }
 
     companion object {
-        /** The replay's writes and the Slot path (beta.30's, B14, B26): no owner gate until B2. */
+        /** The Slot path's writes (base mode, beta.30's, B26) and I10's acknowledgement: no owner gate. */
         val UNGATED: () -> Boolean = { true }
 
         const val DEFAULT_MAX_PER_PROFILE = 10
@@ -425,12 +428,11 @@ class TraktScrobbleStopOutbox(
 
     // The item a live `start` opened and no `stop` closed yet, and whose (O2 B1a: the owner, so a
     // replaced row's session is another's). The drain leaves its old entry alone so a replay cannot
-    // end the session that is playing right now; it compares the slot (B2 compares the owner).
+    // end the session that is playing right now; O2 B2 (9c item 4): only the drain owner's own session.
     @Volatile
     private var openSession: Pair<TraktCallOwner, String>? = null
 
-    private fun openFor(profileId: Int, itemKey: String): Boolean =
-        openSession?.let { (owner, key) -> owner.profileId == profileId && key == itemKey } == true
+    private fun openFor(owner: TraktCallOwner, itemKey: String): Boolean = openSession == (owner to itemKey)
 
     /** Codex r1 P2: a start its owner no longer holds opens nothing, so it cannot replace another's session. */
     fun onSessionStarted(owner: TraktCallOwner, itemKey: String) {
@@ -545,7 +547,7 @@ class TraktScrobbleStopOutbox(
         try {
             log("Trakt pending stop queued id=${entry.id} profile=$profileId item=${entry.itemKey} progress=${formatProgress(progress)}")
             val result = deliver(item, progress)
-            resolve(entry, result, replay = false, owner = owner)
+            resolve(entry, result, owner = owner, replay = false)
             return result
         } finally {
             inFlightMutex.withLock { inFlight -= entry.key }
@@ -553,65 +555,90 @@ class TraktScrobbleStopOutbox(
     }
 
     /**
-     * Replays [profileId]'s pending stops, oldest first, while that profile stays active. Each
-     * entry is first checked against what Trakt holds now ([remote]); an entry Trakt already has,
-     * or that newer activity supersedes, is dropped without a request. An entry that cannot be
-     * checked is never sent. A RETRYABLE failure moves on to the next entry; OFFLINE, NOT_READY or a
-     * failed check stops the drain.
+     * Replays [owner]'s pending stops, oldest first, while it holds. Each entry is first checked against
+     * what Trakt holds now ([remote]); an entry Trakt already has, or that newer activity supersedes, is
+     * dropped without a request. An entry that cannot be checked is never sent. A RETRYABLE failure moves
+     * on to the next entry; OFFLINE, NOT_READY or a failed check stops the drain. O2 B2: an [Owned]
+     * drain's every read, write and send is its owner's, on the one sign-in [signIn] (I6, I7, I8); a
+     * [Slot] drain (base mode, B26) is beta.30's, with [signIn] null.
      */
     suspend fun drain(
-        profileId: Int,
+        owner: TraktCallOwner,
         remote: TraktReplayRemote,
+        signIn: Long?,
         deliver: suspend (TraktScrobbleItem, Float) -> TraktScrobbleDelivery,
     ): TraktPendingStopDrainResult {
-        if (activeProfileId() != profileId) return TraktPendingStopDrainResult()
+        val profileId = owner.profileId
+        val gate = writerGate(owner)
+        val owned = (owner as? TraktCallOwner.Owned)?.owner
+        // T-B35: the owned drain asks its owner, never the slot (a row replaced in place keeps the slot).
+        val holds = { if (owned != null) port.holds(owned) else activeProfileId() == profileId }
+        if (!holds()) return TraktPendingStopDrainResult()
         return drainMutex.withLock {
             var sent = 0
             var dropped = 0
             var superseded = 0
-            val entries = queue.pending(profileId)
+            val entries = queue.pending(profileId, gate)
             if (entries.isEmpty()) return@withLock TraktPendingStopDrainResult()
             log("Trakt pending stop replay: ${entries.size} pending for profile $profileId")
             val checks = RemoteChecks(remote, sinceMs = entries.minOf { it.createdAtMs } - clockSlackMs)
+            // B2 item 5: the account read. Owned: the owner's connection on the bound sign-in, else Refused.
+            val readSlug = {
+                if (owned == null) SlugRead.Issued(remote.accountSlug())
+                else port.connection(owned)?.takeIf { it.signIn == signIn }?.let { SlugRead.Issued(it.accountSlug) } ?: SlugRead.Refused
+            }
             var accountRefreshed = false
             for (entry in entries) {
-                if (activeProfileId() != profileId) break
-                if (openFor(profileId, entry.itemKey)) continue
+                if (!holds()) break
+                if (openFor(owner, entry.itemKey)) continue
                 if (inFlightMutex.withLock { entry.key in inFlight }) continue
                 // A live stop for the same item may have superseded this entry since the snapshot.
                 if (!queue.contains(profileId, entry.key)) continue
-                val item = entry.item.toScrobbleItem()
-                if (item == null) {
-                    queue.remove(profileId, entry.key, TraktPendingScrobbleStopQueue.UNGATED)
-                    dropped += 1
-                    continue
-                }
-                entry.accountSlug?.let { expected ->
-                    var current = remote.accountSlug()
-                    if (current == null && !accountRefreshed) {
-                        // The settings fetch at connect time may have failed: try once per drain.
-                        accountRefreshed = true
-                        remote.refreshAccount()
-                        current = remote.accountSlug()
-                    }
-                    if (current == null) {
-                        log("Trakt pending stop replay deferred id=${entry.id}: Trakt account not known yet (kept)")
-                        return@withLock result(profileId, sent, dropped, superseded)
-                    }
-                    if (!current.equals(expected, ignoreCase = true)) {
-                        queue.remove(profileId, entry.key, TraktPendingScrobbleStopQueue.UNGATED)
-                        log("Trakt pending stop replay dropped id=${entry.id}: queued for another Trakt account")
+                // B2 item 4 (I8, HD = A): another owner's entry, or one with no stamp, is dropped while the owner holds.
+                if (owned != null) {
+                    val ownership = PendingStopOwnerRule.decide(entry.ownerStamp, owned.ref.queueStamp())
+                    if (ownership != PendingStopOwnership.Same) {
+                        // A refused removal (owner gone, or superseded meanwhile) counts nothing; the loop head ends a lost owner.
+                        if (!queue.remove(profileId, entry.key, gate)) continue
+                        log("Trakt pending stop dropped reason=${if (ownership == PendingStopOwnership.Other) "owner" else "legacy"} id=${entry.id}")
                         dropped += 1
                         continue
                     }
                 }
+                val item = entry.item.toScrobbleItem()
+                if (item == null) {
+                    if (!queue.remove(profileId, entry.key, gate)) continue
+                    dropped += 1
+                    continue
+                }
+                var slug = ReplaySlugRule.decide(entry.accountSlug, readSlug(), accountRefreshed)
+                if (slug == ReplaySlugVerdict.Refresh) {
+                    // The settings fetch at connect time may have failed: try once per drain, then read again.
+                    accountRefreshed = true
+                    // An owned read with no bound sign-in is Refused, never Refresh, so signIn is set here.
+                    if (owned != null) port.refreshAccount(owned, signIn!!) else remote.refreshAccount()
+                    slug = ReplaySlugRule.decide(entry.accountSlug, readSlug(), refreshTried = true)
+                }
+                when (slug) {
+                    ReplaySlugVerdict.StopKept, ReplaySlugVerdict.Refresh -> {
+                        log("Trakt pending stop replay deferred id=${entry.id}: Trakt account not known yet (kept)")
+                        return@withLock result(profileId, gate, sent, dropped, superseded)
+                    }
+                    ReplaySlugVerdict.Drop -> {
+                        if (!queue.remove(profileId, entry.key, gate)) continue
+                        log("Trakt pending stop replay dropped id=${entry.id}: queued for another Trakt account")
+                        dropped += 1
+                        continue
+                    }
+                    ReplaySlugVerdict.Continue, ReplaySlugVerdict.SkipCompare -> Unit
+                }
                 when (val verdict = checks.verdict(entry)) {
                     Verdict.UNKNOWN -> {
                         log("Trakt pending stop replay deferred id=${entry.id}: Trakt state could not be read (kept)")
-                        return@withLock result(profileId, sent, dropped, superseded)
+                        return@withLock result(profileId, gate, sent, dropped, superseded)
                     }
                     Verdict.ALREADY_PLAYED, Verdict.ALREADY_PAUSED, Verdict.NEWER_ON_TRAKT -> {
-                        queue.remove(profileId, entry.key, TraktPendingScrobbleStopQueue.UNGATED)
+                        if (!queue.remove(profileId, entry.key, gate)) continue
                         log("Trakt pending stop replay skipped id=${entry.id}: ${verdict.reason} (removed)")
                         superseded += 1
                         continue
@@ -623,25 +650,25 @@ class TraktScrobbleStopOutbox(
                 // one especially): look again, ordered against [sendStop] and
                 // [noteSessionProgress], right before sending.
                 val stillOurs = sessionMutex.withLock {
-                    !openFor(profileId, entry.itemKey) && queue.contains(profileId, entry.key)
+                    !openFor(owner, entry.itemKey) && queue.contains(profileId, entry.key)
                 }
                 if (!stillOurs) continue
                 val result = deliver(item, entry.progress)
-                when (resolve(entry, result, replay = true, owner = TraktCallOwner.Slot(profileId))) {
+                when (resolve(entry, result, owner = owner)) {
                     Resolution.REMOVED_SENT -> sent += 1
                     Resolution.REMOVED_DROPPED -> dropped += 1
                     Resolution.KEPT -> Unit
                 }
                 if (result == TraktScrobbleDelivery.NOT_READY || result == TraktScrobbleDelivery.OFFLINE) break
             }
-            result(profileId, sent, dropped, superseded)
+            result(profileId, gate, sent, dropped, superseded)
         }
     }
 
-    private suspend fun result(profileId: Int, sent: Int, dropped: Int, superseded: Int) =
+    private suspend fun result(profileId: Int, gate: () -> Boolean, sent: Int, dropped: Int, superseded: Int) =
         TraktPendingStopDrainResult(
             sent = sent,
-            kept = queue.pending(profileId).size,
+            kept = queue.pending(profileId, gate).size,
             dropped = dropped,
             superseded = superseded,
         )
@@ -710,13 +737,13 @@ class TraktScrobbleStopOutbox(
     /**
      * What Trakt's answer does to [entry]. O2 B1a (R4, I10): an answer removes exactly that entry by
      * key and stamp, with no owner gate; `SKIPPED` is not an answer and keeps it (B24); a counted
-     * failure is a live write, gated by [owner] (the replay's is ungated until B2).
+     * failure is a write gated by [owner], the replay's included (O2 B2, I6).
      */
     private suspend fun resolve(
         entry: TraktPendingScrobbleStop,
         result: TraktScrobbleDelivery,
-        replay: Boolean,
         owner: TraktCallOwner,
+        replay: Boolean = true,
     ): Resolution {
         val stage = if (replay) "replayed" else "live"
         return when (result) {
@@ -739,15 +766,14 @@ class TraktScrobbleStopOutbox(
                 Resolution.KEPT
             }
             TraktScrobbleDelivery.RETRYABLE -> {
-                val gate = if (replay) TraktPendingScrobbleStopQueue.UNGATED else writerGate(owner)
-                val kept = queue.recordFailedAttempt(entry.profileId, entry.key, maxReplayAttempts, gate)
+                val kept = queue.recordFailedAttempt(entry.profileId, entry.key, maxReplayAttempts, writerGate(owner))
                 log("Trakt pending stop $stage failed id=${entry.id} (${if (kept) "kept" else "dropped after $maxReplayAttempts attempts"})")
                 if (kept) Resolution.KEPT else Resolution.REMOVED_DROPPED
             }
         }
     }
 
-    private fun writerGate(owner: TraktCallOwner): () -> Boolean = when (owner) {
+    fun writerGate(owner: TraktCallOwner): () -> Boolean = when (owner) {
         is TraktCallOwner.Owned -> { { port.holds(owner.owner) } }
         is TraktCallOwner.Slot -> TraktPendingScrobbleStopQueue.UNGATED
     }

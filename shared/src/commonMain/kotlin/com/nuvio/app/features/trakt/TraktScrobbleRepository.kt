@@ -8,6 +8,10 @@ import com.nuvio.app.core.identity.CurrentProfileCredentials
 import com.nuvio.app.core.identity.IdentityGate
 import com.nuvio.app.features.watchstate.OwnerGate
 import com.nuvio.app.features.watchstate.PlaybackOwner
+import com.nuvio.app.features.watchstate.WatchStateOwner
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.experimental.ExperimentalObjCRefinement
 import kotlin.native.HiddenFromObjC
 import com.nuvio.app.core.profile.ActiveProfileProvider
@@ -129,6 +133,7 @@ object TraktScrobbleRepository : TrackingScrobbler {
                 }
         },
         port = LivePort,
+        replayOwner = ::replayOwner,
         queue = TraktPendingScrobbleStopQueue(
             load = TraktPendingScrobbleStopStorage::load,
             save = TraktPendingScrobbleStopStorage::save,
@@ -162,15 +167,39 @@ object TraktScrobbleRepository : TrackingScrobbler {
                     log.w { "Failed to refresh Trakt progress after stop: ${error.message}" }
                 }
         }
+
+        override suspend fun refreshAccount(owner: PlaybackOwner, signIn: Long) {
+            runCatching { TraktAuthRepository.refreshUserSettings(owner, signIn) }
+                .onFailure { error -> if (error is CancellationException) throw error }
+        }
     }
 
-    /** "replay, B2" (B14): the replay's and the Slot path's current-slot credential, until B2. */
-    @OptIn(CurrentProfileCredentials::class)
-    private suspend fun replayCredential(): TraktCredential? = TraktAuthRepository.credentialForCurrent().credential
+    /** The replay's longest wait for its slot's owner to load (IZ = A). */
+    private const val REPLAY_OWNER_WAIT_MS = 30_000L
 
-    /** "replay, B2" (B14): the replay's and the Slot path's account slug, until B2. */
+    /**
+     * O2 B2 (item 1, IZ = A): whom a replay of [profileId] is for. Base mode: the slot (B26). Barrier mode:
+     * the owner loaded at [profileId], waited for outside any lock (a launch drain is requested before the
+     * load); another slot's owner, or none within the wait, runs nothing. IZ = B is the bare capture.
+     */
+    private suspend fun replayOwner(profileId: Int): TraktCallOwner? {
+        if (!IdentityGate.barrierMode) return TraktCallOwner.Slot(profileId)
+        val owner = withTimeoutOrNull(REPLAY_OWNER_WAIT_MS) {
+            combine(IdentityGate.state, WatchStateOwner.installedSeq) { _, _ -> PlaybackOwner.capture() }.first { it != null }
+        }
+        if (owner?.ref?.slot == profileId) return TraktCallOwner.Owned(owner)
+        trace("[WatchState] tracker skipped reason=${if (owner == null) "unowned" else "slotChanged"} provider=trakt site=replay slot=$profileId")
+        return null
+    }
+
+    /** Base mode, B26: the Slot path's current-slot credential; none in barrier mode. */
     @OptIn(CurrentProfileCredentials::class)
-    private fun replayAccountSlug(): String? = TraktAuthRepository.currentAccountSlug()
+    private suspend fun replayCredential(): TraktCredential? =
+        if (IdentityGate.barrierMode) null else TraktAuthRepository.credentialForCurrent().credential
+
+    /** Base mode, B26: the Slot path's account slug; none in barrier mode. */
+    @OptIn(CurrentProfileCredentials::class)
+    private fun replayAccountSlug(): String? = if (IdentityGate.barrierMode) null else TraktAuthRepository.currentAccountSlug()
 
     /**
      * BUG-220 queue/replay lines. Kermit goes to os_log on Apple, which the device console pipe

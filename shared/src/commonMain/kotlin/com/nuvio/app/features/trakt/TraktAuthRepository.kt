@@ -177,7 +177,7 @@ object TraktAuthRepository : TrackingAuthProvider {
      */
     private fun currentUserSlug(): String? = authState.userSlug?.takeIf(String::isNotBlank)
 
-    /** "replay, B2" (B14): the loaded profile's slug for the replay's and the Slot path's entries, until B2. */
+    /** Base mode, B26: the loaded profile's slug for the Slot path's entries and its replay. */
     @CurrentProfileCredentials
     @HiddenFromObjC
     internal fun currentAccountSlug(): String? = currentUserSlug()
@@ -472,6 +472,22 @@ object TraktAuthRepository : TrackingAuthProvider {
 
     suspend fun refreshUserSettings(profileId: Int = currentProfileId): String? =
         refreshUserSettings(admitOwner(profileId) ?: return null)
+
+    /**
+     * O2 B2 (item 6, B11 gone): the owned replay's settings refresh. Admitted in one commit section only
+     * while [owner] holds on the sign-in [signIn] (T-B34); the GET carries that sign-in's token and its
+     * answer is stored only if the sign-in has not moved (`writeFor`).
+     */
+    @HiddenFromObjC
+    suspend fun refreshUserSettings(owner: PlaybackOwner, signIn: Long): String? = refreshUserSettings(
+        IdentityLocks.withCommit {
+            if (admit(owner.ref.slot) && OwnerGate.holds(owner) && profileGeneration == signIn) {
+                FlowOwner(owner.ref.slot, profileGeneration, liveAccount())
+            } else {
+                null
+            }
+        } ?: return null,
+    )
 
     private suspend fun refreshUserSettings(owner: FlowOwner): String? {
         val headers = authorizedHeadersFor(owner) ?: return null
