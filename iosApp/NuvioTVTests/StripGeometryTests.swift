@@ -223,6 +223,28 @@ final class StripGeometryTests: XCTestCase {
         XCTAssertEqual(rail.stageHeight, plain.stageHeight, accuracy: 0.001)
     }
 
+    /// BUG-278: with the tab bar at the top the stage block starts at 140 (the bar measured y 46 to
+    /// 114 in the 1080p sim); the 20 pt come out of the synopsis slot only, never the strip.
+    func testTabBarAtTopMovesOnlyTheStageBlock() {
+        for dp: CGFloat in [96, 126, 160, 200] {
+            for titles in [true, false] {
+                let base = inputs(dp: dp, titles: titles, noZoom: false)
+                var tabs = base
+                tabs.tabBarAtTop = true
+                let rail = StripGeometry.make(base), top = StripGeometry.make(tabs)
+                let label = "dp=\(dp) titles=\(titles)"
+                XCTAssertEqual(rail.stageBlockTop, 120, accuracy: 0.001, label)
+                XCTAssertEqual(top.stageBlockTop, 140, accuracy: 0.001, label)
+                XCTAssertGreaterThanOrEqual(top.stageBlockTop, 114 + 16, label)
+                XCTAssertEqual(top.synopsisSlot, rail.synopsisSlot - 20, accuracy: 0.001, label)
+                XCTAssertEqual(top.stageHeight, rail.stageHeight, accuracy: 0.001, label)
+                XCTAssertEqual(top.stripHeight, rail.stripHeight, accuracy: 0.001, label)
+                XCTAssertEqual(top.logoSlot, rail.logoSlot, accuracy: 0.001, label)
+                XCTAssertGreaterThanOrEqual(top.synopsisLines, 2, label)
+            }
+        }
+    }
+
     func testPixelCeilAndPeek() {
         XCTAssertEqual(StripGeometry.pixelCeil(496.452), 496.5, accuracy: 0.0001)
         XCTAssertEqual(StripGeometry.pixelCeil(475.5), 475.5, accuracy: 0.0001)

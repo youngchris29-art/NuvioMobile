@@ -34,6 +34,9 @@ nonisolated struct StripGeometry: Equatable, Sendable {
         var screenHeight: CGFloat
         /// `\.railLeadingInset` (R1): 36 with the rail Always Visible, else 0.
         var leadingInset: CGFloat
+        /// BUG-278: Navigation Style Tabs, whose system tab bar is drawn over the top of the
+        /// screen. The stage block then starts at `stageBlockTopUnderTabBar`.
+        var tabBarAtTop: Bool
 
         /// The caption and synopsis defaults are the SYSTEM font's numbers, not the live metrics:
         /// those are main-actor state, and a nonisolated initializer's default arguments may not
@@ -47,7 +50,8 @@ nonisolated struct StripGeometry: Equatable, Sendable {
              folderCaptionHeight: CGFloat = StripGeometry.systemCaptionLineHeight,
              synopsisLineHeight: CGFloat = StripGeometry.systemSynopsisLineHeight,
              screenHeight: CGFloat = StripGeometry.defaultScreenHeight,
-             leadingInset: CGFloat = 0) {
+             leadingInset: CGFloat = 0,
+             tabBarAtTop: Bool = false) {
             self.posterHeight = posterHeight
             self.posterWidth = posterWidth
             self.titlesShown = titlesShown
@@ -58,6 +62,7 @@ nonisolated struct StripGeometry: Equatable, Sendable {
             self.synopsisLineHeight = synopsisLineHeight
             self.screenHeight = screenHeight
             self.leadingInset = leadingInset
+            self.tabBarAtTop = tabBarAtTop
         }
     }
 
@@ -105,6 +110,10 @@ nonisolated struct StripGeometry: Equatable, Sendable {
     nonisolated static let stageFloor: CGFloat = 420
     /// `Theme.Size.heroForegroundTopPadNuvio`: the stage block starts under the tab bar zone.
     nonisolated static let stageBlockTopInset: CGFloat = Theme.Size.heroForegroundTopPadNuvio
+    /// BUG-278: the stage block's top with the tab bar at the top. Measured in the 1080p sim on
+    /// 2026-12-23 (`StageTabBarInsetUITests`): the bar spans y 46 to 114, so the 120 above left
+    /// the title 6 pt under it. 140 keeps a 26 pt gap. The Rail keeps 120.
+    nonisolated static let stageBlockTopUnderTabBar: CGFloat = 140
     /// `Theme.Spacing.screen` (60) + the tvOS side safe area (80): the Stage root ignores the safe
     /// area, so its rows carry both, which is exactly where Classic's rows sit and what
     /// `RowEdgeMargins.standard` assumes.
@@ -157,7 +166,8 @@ nonisolated struct StripGeometry: Equatable, Sendable {
         let strip = page + peek
         let stage = max(stageFloor, i.screenHeight - strip)
         let logo = stage < compactLogoBelowStage ? logoSlotCompact : logoSlotFull
-        let synopsis = stage - stageBlockTopInset - logo - slotGap - metaSlot - slotGap - stageBottomGap
+        let blockTop = i.tabBarAtTop ? stageBlockTopUnderTabBar : stageBlockTopInset
+        let synopsis = stage - blockTop - logo - slotGap - metaSlot - slotGap - stageBottomGap
 
         return StripGeometry(rowHeight: row,
                              focusLift: lift,
@@ -168,7 +178,7 @@ nonisolated struct StripGeometry: Equatable, Sendable {
                              logoSlot: logo,
                              synopsisSlot: synopsis,
                              synopsisLines: synopsisLines(slot: synopsis, lineHeight: i.synopsisLineHeight),
-                             stageBlockTop: stageBlockTopInset,
+                             stageBlockTop: blockTop,
                              contentLeading: edgeMargin + i.leadingInset,
                              fits: fits,
                              layoutPosterHeight: layoutPoster,
@@ -284,7 +294,8 @@ extension StripGeometry.Inputs {
     /// follow the Open Sans choice and Larger Text). The folder Rows page (W2-B) builds its geometry
     /// the same way, passing its own `\.railLeadingInset`.
     @MainActor
-    static func live(style: PosterStyle, noZoom: Bool, leadingInset: CGFloat) -> StripGeometry.Inputs {
+    static func live(style: PosterStyle, noZoom: Bool, leadingInset: CGFloat,
+                     tabBarAtTop: Bool = false) -> StripGeometry.Inputs {
         StripGeometry.Inputs(posterHeight: style.height,
                              posterWidth: style.width,
                              titlesShown: style.showTitle,
@@ -295,7 +306,8 @@ extension StripGeometry.Inputs {
                              titleHeight: Theme.Font.sectionTitleLineHeight,
                              folderCaptionHeight: Theme.Font.uiFont(for: .caption2).lineHeight.rounded(.up),
                              synopsisLineHeight: Theme.Font.synopsisLineHeight,
-                             leadingInset: leadingInset)
+                             leadingInset: leadingInset,
+                             tabBarAtTop: tabBarAtTop)
     }
 }
 

@@ -218,6 +218,11 @@ struct StageTextBlock: View {
     /// W2-A's Continue Watching copy input (`StageController.copySource`); a nil lookup = Classic copy.
     @ObservedObject var copySource: StageCopySource
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if DEBUG
+    /// BUG-278 oracle: the text slot's LAID-OUT top in screen points (`onGeometryChange` on the
+    /// framed slot, not an accessibility frame), read by `debug_stageTop`.
+    @State private var debugSlotTop: CGFloat = -1
+    #endif
 
     init(swap: StageSwapDriver,
          geometry: StripGeometry,
@@ -245,6 +250,11 @@ struct StageTextBlock: View {
                 .accessibilityElement()
                 .accessibilityLabel("stage text slot")
                 .accessibilityIdentifier("stage_text_slot_bounds")
+            Text(verbatim: "debug_stageTop slot=\(Int(debugSlotTop.rounded())) block=\(Int(geometry.stageBlockTop))")
+                .font(.system(size: 8))
+                .opacity(0.011)
+                .accessibilityIdentifier("debug_stageTop")
+                .allowsHitTesting(false)
             #endif
             if let shown = output.shown {
                 // BUG-173: the heading of the row the shown item came from (Home's collection
@@ -299,6 +309,9 @@ struct StageTextBlock: View {
         .frame(width: Theme.Size.heroInfoPanelWidth,
                height: max(0, geometry.stageHeight - geometry.stageBlockTop - StripGeometry.stageBottomGap),
                alignment: .topLeading)
+        #if DEBUG
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { debugSlotTop = $0 }
+        #endif
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("stage_text_slot")
         .padding(.top, geometry.stageBlockTop)

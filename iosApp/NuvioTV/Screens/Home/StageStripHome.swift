@@ -193,7 +193,9 @@ struct StageStripHome: View {
     // MARK: Geometry
 
     private var geometry: StripGeometry {
-        StripGeometry.make(.live(style: posterStyle, noZoom: noZoomOnFocus, leadingInset: railLeadingInset))
+        // BUG-278: Tabs draws the system bar over the stage's top; the Rail does not.
+        StripGeometry.make(.live(style: posterStyle, noZoom: noZoomOnFocus, leadingInset: railLeadingInset,
+                                 tabBarAtTop: !NavigationChrome.isRail()))
     }
 
     // MARK: Rows
