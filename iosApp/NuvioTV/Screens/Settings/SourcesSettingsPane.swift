@@ -375,7 +375,9 @@ struct SourcesSettingsPane: View {
             ),
             options: Self.librarySourceLabels.map(\.code),
             descriptionID: .sourcesLibrarySource,
-            label: { code in LanguageOptions.name(forCode: code, in: Self.librarySourceLabels) }
+            label: { code in LanguageOptions.name(forCode: code, in: Self.librarySourceLabels) },
+            value: { code in Self.inUseValue(picked: code, inUse: model.librarySourceInUse,
+                                             labels: Self.librarySourceLabels) }
         )
 
         SettingsPickerRow(
@@ -386,8 +388,20 @@ struct SourcesSettingsPane: View {
             ),
             options: Self.watchProgressSourceLabels.map(\.code),
             descriptionID: .sourcesWatchProgressSource,
-            label: { code in LanguageOptions.name(forCode: code, in: Self.watchProgressSourceLabels) }
+            label: { code in LanguageOptions.name(forCode: code, in: Self.watchProgressSourceLabels) },
+            value: { code in Self.inUseValue(picked: code, inUse: model.watchProgressSourceInUse,
+                                             labels: Self.watchProgressSourceLabels) }
         )
+    }
+
+    /// BUG-302: the row's value is the source in use. While the picked tracker is not connected
+    /// that is the Nuvio option, named with the pick it stands in for ("Nuvio Library (Trakt not
+    /// connected)"); the list itself keeps the plain names.
+    static func inUseValue(picked: String, inUse: String, labels: [(name: String, code: String)]) -> String {
+        let pickedName = LanguageOptions.name(forCode: picked, in: labels)
+        guard inUse != picked else { return pickedName }
+        let inUseName = LanguageOptions.name(forCode: inUse, in: labels)
+        return String(localized: "\(inUseName) (\(pickedName) not connected)")
     }
 
     /// FEAT-10: one toggle per search-capable catalog. Rows derive from the installed addons

@@ -91,6 +91,13 @@ final class SettingsViewModel: ObservableObject {
     @Published private(set) var librarySourceMode = "trakt"
     /// Which backend owns Continue Watching / watched history: "trakt", "simkl", or "nuvio_sync".
     @Published private(set) var watchProgressSource = "trakt"
+    /// BUG-302: the source actually in use for each pick (the Nuvio option while the picked tracker
+    /// is not connected), shown as the row's value. Same keys as the two picks above.
+    @Published private(set) var librarySourceInUse = "local"
+    @Published private(set) var watchProgressSourceInUse = "nuvio_sync"
+    private var storedLibrarySourceMode: LibrarySourceMode?
+    private var storedWatchProgressSource: WatchProgressSource?
+    private var connectedTrackers: Set<TrackingProviderId> = []
     /// FEAT-38: pure black background for OLED screens. Backed by
     /// `ThemeSettingsRepository.amoledEnabled` (profile-scoped, synced); `AppearanceSettingsPane`
     /// binds directly to this member.
@@ -184,6 +191,7 @@ final class SettingsViewModel: ObservableObject {
     private var cardDepthWatcher: FlowWatcher?
     private var metaScreenWatcher: FlowWatcher?
     private var trackingSettingsWatcher: FlowWatcher?
+    private var connectedTrackersWatcher: FlowWatcher?
     private var searchStateWatcher: FlowWatcher?
     private var amoledWatcher: FlowWatcher?
     private var recentSearchesWatcher: FlowWatcher?
@@ -328,6 +336,14 @@ final class SettingsViewModel: ObservableObject {
             guard let self, let state = emitted as? TraktSettingsUiState else { return }
             self.assign(\.librarySourceMode, Self.librarySourceModeKey(state.librarySourceMode))
             self.assign(\.watchProgressSource, Self.watchProgressSourceKey(state.watchProgressSource))
+            self.storedLibrarySourceMode = state.librarySourceMode
+            self.storedWatchProgressSource = state.watchProgressSource
+            self.refreshSourcesInUse()
+        }
+        connectedTrackersWatcher = FlowWatcherKt.watch(TrackingProviderRegistry.shared.connectedProviderIds) { [weak self] emitted in
+            guard let self, let ids = emitted as? Set<TrackingProviderId> else { return }
+            self.connectedTrackers = ids
+            self.refreshSourcesInUse()
         }
 
         // The catalog list is derived from the installed add-ons; sync it whenever they change so
@@ -385,6 +401,7 @@ final class SettingsViewModel: ObservableObject {
         cardDepthWatcher?.cancel(); cardDepthWatcher = nil
         metaScreenWatcher?.cancel(); metaScreenWatcher = nil
         trackingSettingsWatcher?.cancel(); trackingSettingsWatcher = nil
+        connectedTrackersWatcher?.cancel(); connectedTrackersWatcher = nil
         searchStateWatcher?.cancel(); searchStateWatcher = nil
         amoledWatcher?.cancel(); amoledWatcher = nil
         recentSearchesWatcher?.cancel(); recentSearchesWatcher = nil
@@ -937,6 +954,18 @@ final class SettingsViewModel: ObservableObject {
     /// "local", "trakt", "simkl", or "mdblist" → the shared `LibrarySourceMode`. Comparisons use `==` against
     /// the bridged Kotlin enum rather than `switch` (same caution as `setCardDepthSurface`: Kotlin
     /// enum entries are not guaranteed to import as an exhaustively-switchable Swift enum).
+    /// BUG-302: recomputes both in-use keys from the stored picks and the connected trackers.
+    private func refreshSourcesInUse() {
+        if let stored = storedLibrarySourceMode {
+            assign(\.librarySourceInUse, Self.librarySourceModeKey(
+                TrackingSourcesKt.librarySourceModeInUse(stored: stored, connected: connectedTrackers)))
+        }
+        if let stored = storedWatchProgressSource {
+            assign(\.watchProgressSourceInUse, Self.watchProgressSourceKey(
+                TrackingSourcesKt.watchProgressSourceInUse(stored: stored, connected: connectedTrackers)))
+        }
+    }
+
     private static func librarySourceModeKey(_ mode: LibrarySourceMode) -> String {
         if mode == .trakt { return "trakt" }
         if mode == .simkl { return "simkl" }
@@ -1113,6 +1142,7 @@ final class SettingsViewModel: ObservableObject {
         cardDepthWatcher?.cancel()
         metaScreenWatcher?.cancel()
         trackingSettingsWatcher?.cancel()
+        connectedTrackersWatcher?.cancel()
         searchStateWatcher?.cancel()
         amoledWatcher?.cancel()
         recentSearchesWatcher?.cancel()

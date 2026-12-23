@@ -61,3 +61,20 @@ fun effectiveLibrarySourceMode(
     return requestedSource.takeIf { isProviderAuthenticated(providerId) }
         ?: LibrarySourceMode.LOCAL
 }
+
+/**
+ * BUG-302: the source Settings › Sources shows as in use for a stored choice, given the trackers
+ * connected right now ([TrackingProviderRegistry.connectedProviderIds]). The same fallback as
+ * [effectiveLibrarySourceMode]: every tracker registers a library provider, so "connected" is the
+ * whole test. Display only; the stored value is never rewritten.
+ */
+fun librarySourceModeInUse(
+    stored: LibrarySourceMode,
+    connected: Set<TrackingProviderId>,
+): LibrarySourceMode = effectiveLibrarySourceMode(stored) { it in connected }
+
+/** BUG-302: [librarySourceModeInUse] for Watch Progress Source ([effectiveWatchProgressSource]). */
+fun watchProgressSourceInUse(
+    stored: WatchProgressSource,
+    connected: Set<TrackingProviderId>,
+): WatchProgressSource = effectiveWatchProgressSource(stored) { it in connected }
