@@ -422,6 +422,20 @@ class TraktReplayOwnerTest {
     }
 
     @Test
+    fun tB10Control_anUnknownSlugRefreshedWhileTheOwnerHoldsIsSentWithTheOwnersCredential() = runBlocking {
+        withTimeout(60_000) {
+            slugNotKnownYet()
+            queue(1, entry(1, stampA, slug = "slug-1"))
+            rig.trakt.reply("/users/settings", 200, settingsBody)
+            val result = replay()
+            assertEquals(listOf("access-1"), rig.trakt.requestsTo("/users/settings").map { it.bearer }, "the refresh carries A's credential")
+            assertEquals(1, result.sent, "the re-read after the refresh found A's slug: the stop is sent")
+            assertEquals(listOf("access-1"), stops().map { it.bearer })
+            assertEquals("slug-1", TraktAuthRepository.connectionFor(ownerA)?.accountSlug, "the refreshed slug is stored for A")
+        }
+    }
+
+    @Test
     fun tB10_aSwitchDuringTheSettingsRefreshKeepsTheEntryAndStopsTheDrain() =
         changeDuringTheSettingsRefresh({ rig.switchToSlotTwo() }, "T-B10, switch")
 
