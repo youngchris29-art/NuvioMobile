@@ -109,6 +109,40 @@
         }
       }
     },
+    "%@ (%@ not connected)": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%@ nicht verbunden)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%@ no conectado)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%@ non connecté)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%@ non connesso)"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (%@ chưa kết nối)"
+          }
+        }
+      }
+    },
     "%@ (%lld)": {
       "localizations": {
         "de": {
@@ -1579,6 +1613,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld danh mục từ %@"
+          }
+        }
+      }
+    },
+    "%lld changes": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Änderungen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld cambios"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld modifications"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld modifiche"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld thay đổi"
           }
         }
       }
@@ -3251,6 +3319,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "1 addon"
+          }
+        }
+      }
+    },
+    "1 change": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 Änderung"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 cambio"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 modification"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 modifica"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 thay đổi"
           }
         }
       }
@@ -5267,6 +5369,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Giới thiệu"
+          }
+        }
+      }
+    },
+    "About %lld GB": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Etwa %lld GB"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unos %lld GB"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Environ %lld Go"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Circa %lld GB"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Khoảng %lld GB"
           }
         }
       }
@@ -8202,6 +8338,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Áp dụng thay đổi từ trình duyệt?"
+          }
+        }
+      }
+    },
+    "Apply changes from your phone?": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Änderungen vom Telefon übernehmen?"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Aplicar los cambios desde tu teléfono?"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Appliquer les modifications depuis votre téléphone ?"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applicare le modifiche dal telefono?"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Áp dụng thay đổi từ điện thoại?"
           }
         }
       }
@@ -11894,6 +12064,74 @@
         }
       }
     },
+    "Check failed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prüfung fehlgeschlagen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La comprobación falló"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Échec de la vérification"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controllo non riuscito"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kiểm tra thất bại"
+          }
+        }
+      }
+    },
+    "Check now": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jetzt prüfen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprobar ahora"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier maintenant"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controlla ora"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kiểm tra ngay"
+          }
+        }
+      }
+    },
     "Check the highlighted fields.": {
       "localizations": {
         "de": {
@@ -12650,6 +12888,40 @@
         }
       }
     },
+    "Chooses where your library is saved and read from. A tracker you pick takes over once it is connected in Services. Until then Nuvio Library is used, and the row shows it.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Legt fest, wo deine Bibliothek gespeichert und gelesen wird. Ein gewählter Tracker übernimmt, sobald er unter Dienste verbunden ist. Bis dahin wird die Nuvio-Bibliothek verwendet, und die Zeile zeigt das an."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige dónde se guarda y se lee tu biblioteca. Un tracker que elijas toma el relevo en cuanto está conectado en Servicios. Hasta entonces se usa la Biblioteca Nuvio, y la fila lo muestra."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choisit où votre bibliothèque est enregistrée et lue. Un tracker que vous choisissez prend le relais dès qu’il est connecté dans Services. D’ici là, la Bibliothèque Nuvio est utilisée, et la ligne l’indique."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sceglie dove viene salvata e letta la tua libreria. Un tracker che scegli subentra appena è connesso in Servizi. Fino ad allora si usa la Libreria Nuvio, e la riga lo mostra."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chọn nơi lưu và đọc thư viện của bạn. Trình theo dõi bạn chọn sẽ tiếp quản ngay khi được kết nối trong Dịch vụ. Trước đó, Thư viện Nuvio được dùng và hàng này sẽ hiển thị điều đó."
+          }
+        }
+      }
+    },
     "Chooses where your library is saved and read from. If the service you pick is not connected, Nuvio Library is used instead. Default: Nuvio Library.": {
       "localizations": {
         "de": {
@@ -12850,6 +13122,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Chọn thẻ tập nào hiển thị huy hiệu đánh giá: tất cả, chỉ những tập đã xem hoặc không có. Mặc định: Hiển thị."
+          }
+        }
+      }
+    },
+    "Chooses which service keeps Continue Watching and watched history. A tracker you pick takes over once it is connected in Services. Until then Nuvio Sync is used, and the row shows it.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Legt fest, welcher Dienst Weiterschauen und den Verlauf gesehener Titel führt. Ein gewählter Tracker übernimmt, sobald er unter Dienste verbunden ist. Bis dahin wird Nuvio-Sync verwendet, und die Zeile zeigt das an."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige qué servicio guarda Seguir viendo y el historial de vistos. Un tracker que elijas toma el relevo en cuanto está conectado en Servicios. Hasta entonces se usa Sincronización Nuvio, y la fila lo muestra."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choisit quel service gère Continuer à regarder et l’historique des titres vus. Un tracker que vous choisissez prend le relais dès qu’il est connecté dans Services. D’ici là, Nuvio Sync est utilisé, et la ligne l’indique."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sceglie quale servizio gestisce Continua a guardare e la cronologia dei titoli visti. Un tracker che scegli subentra appena è connesso in Servizi. Fino ad allora si usa Nuvio Sync, e la riga lo mostra."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chọn dịch vụ lưu Tiếp tục xem và lịch sử đã xem. Trình theo dõi bạn chọn sẽ tiếp quản ngay khi được kết nối trong Dịch vụ. Trước đó, Nuvio Sync được dùng và hàng này sẽ hiển thị điều đó."
           }
         }
       }
@@ -13292,6 +13598,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Xóa mẫu"
+          }
+        }
+      }
+    },
+    "Clear the custom poster pattern": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eigenes Poster-Muster löschen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Borrar el patrón de póster personalizado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Effacer le modèle d’affiche personnalisé"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancella il modello poster personalizzato"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xóa mẫu poster tùy chỉnh"
           }
         }
       }
@@ -14108,6 +14448,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cấu hình"
+          }
+        }
+      }
+    },
+    "Confirm": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bestätigen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirmar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirmer"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conferma"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xác nhận"
           }
         }
       }
@@ -15812,6 +16186,40 @@
         }
       }
     },
+    "Couldn't start": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start fehlgeschlagen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo iniciar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de démarrer"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile avviare"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Không thể khởi động"
+          }
+        }
+      }
+    },
     "Couldn't start MDBList sign-in. Try again.": {
       "localizations": {
         "de": {
@@ -16424,7 +16832,40 @@
         }
       }
     },
-    "Couldn’t update your library.": {},
+    "Couldn’t update your library.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deine Bibliothek konnte nicht aktualisiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo actualizar tu biblioteca."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de mettre à jour votre bibliothèque."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile aggiornare la tua libreria."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Không thể cập nhật thư viện của bạn."
+          }
+        }
+      }
+    },
     "Country": {
       "localizations": {
         "de": {
@@ -24984,6 +25425,40 @@
         }
       }
     },
+    "Ignore the poster pattern (it must be an http(s) URL)": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poster-Muster ignorieren (es muss eine http(s)-URL sein)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ignorar el patrón de póster (debe ser una URL http(s))"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ignorer le modèle d’affiche (il doit s’agir d’une URL http(s))"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ignora il modello poster (deve essere un URL http(s))"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bỏ qua mẫu poster (phải là URL http(s))"
+          }
+        }
+      }
+    },
     "Import Badge Pack": {
       "localizations": {
         "de": {
@@ -25014,6 +25489,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nhập gói huy hiệu"
+          }
+        }
+      }
+    },
+    "Import badge pack %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Badge-Paket %@ importieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar el paquete de insignias %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importer le pack de badges %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importa il pacchetto badge %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhập gói huy hiệu %@"
+          }
+        }
+      }
+    },
+    "Import badge pack %@ and make it the active pack": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Badge-Paket %@ importieren und als aktives Paket verwenden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar el paquete de insignias %@ y convertirlo en el paquete activo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importer le pack de badges %@ et en faire le pack actif"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importa il pacchetto badge %@ e rendilo il pacchetto attivo"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhập gói huy hiệu %@ và đặt làm gói đang dùng"
           }
         }
       }
@@ -25559,6 +26102,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cài addon"
+          }
+        }
+      }
+    },
+    "Install add-on %@ at the end of the list": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add-on %@ am Ende der Liste installieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar el complemento %@ al final de la lista"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installer l’addon %@ en fin de liste"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installa il componente aggiuntivo %@ in fondo all’elenco"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cài addon %@ ở cuối danh sách"
+          }
+        }
+      }
+    },
+    "Install add-on %@ at the end of the list (turned off)": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add-on %@ am Ende der Liste installieren (ausgeschaltet)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar el complemento %@ al final de la lista (desactivado)"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installer l’addon %@ en fin de liste (désactivé)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installa il componente aggiuntivo %@ in fondo all’elenco (disattivato)"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cài addon %@ ở cuối danh sách (đang tắt)"
           }
         }
       }
@@ -26694,6 +27305,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lớn nhất trước"
+          }
+        }
+      }
+    },
+    "Last checked": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zuletzt geprüft"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Última comprobación"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dernière vérification"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultimo controllo"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lần kiểm tra gần nhất"
           }
         }
       }
@@ -28276,6 +28921,40 @@
         }
       }
     },
+    "Manage add-ons, catalogs and Home rows from a phone or laptop browser on the same network. Nothing changes until you confirm it here.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verwalte Add-ons, Kataloge und Start-Reihen im Browser eines Telefons oder Laptops im selben Netzwerk. Nichts ändert sich, bis du es hier bestätigst."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gestiona complementos, catálogos y filas de inicio desde el navegador de un teléfono o un portátil en la misma red. Nada cambia hasta que lo confirmes aquí."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gérez les addons, les catalogues et les lignes d’accueil depuis le navigateur d’un téléphone ou d’un ordinateur sur le même réseau. Rien ne change tant que vous ne confirmez pas ici."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gestisci componenti aggiuntivi, cataloghi e righe home dal browser di un telefono o di un portatile sulla stessa rete. Non cambia nulla finché non confermi qui."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quản lý addon, danh mục và hàng Trang chủ từ trình duyệt trên điện thoại hoặc máy tính xách tay trong cùng mạng. Không có gì thay đổi cho đến khi bạn xác nhận tại đây."
+          }
+        }
+      }
+    },
     "Manage from phone": {
       "localizations": {
         "de": {
@@ -29398,6 +30077,40 @@
         }
       }
     },
+    "Move Home row %@ to position %lld": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start-Reihe %@ an Position %lld verschieben"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mover la fila de inicio %@ a la posición %lld"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Déplacer la ligne d’accueil %@ en position %lld"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sposta la riga home %@ in posizione %lld"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chuyển hàng Trang chủ %@ đến vị trí %lld"
+          }
+        }
+      }
+    },
     "Move Up": {
       "localizations": {
         "de": {
@@ -29428,6 +30141,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Chuyển lên"
+          }
+        }
+      }
+    },
+    "Move add-on %@ to position %lld": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add-on %@ an Position %lld verschieben"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mover el complemento %@ a la posición %lld"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Déplacer l’addon %@ en position %lld"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sposta il componente aggiuntivo %@ in posizione %lld"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chuyển addon %@ đến vị trí %lld"
           }
         }
       }
@@ -30246,6 +30993,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mới"
+          }
+        }
+      }
+    },
+    "New code": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neuer Code"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Código nuevo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nouveau code"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuovo codice"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mã mới"
           }
         }
       }
@@ -31920,6 +32701,40 @@
         }
       }
     },
+    "Not checked yet": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Noch nicht geprüft"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aún no comprobado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pas encore vérifié"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non ancora controllato"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chưa kiểm tra"
+          }
+        }
+      }
+    },
     "Not configured": {
       "localizations": {
         "de": {
@@ -32188,6 +33003,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Không có gì để làm mới."
+          }
+        }
+      }
+    },
+    "Nothing would change.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es würde sich nichts ändern."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No cambiaría nada."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rien ne changerait."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non cambierebbe nulla."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sẽ không có gì thay đổi."
           }
         }
       }
@@ -34956,6 +35805,40 @@
         }
       }
     },
+    "Opens Add-ons › Manage from phone, where a phone or laptop browser can manage add-ons, Home rows, API keys and badge packs.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffnet Add-ons › Am Telefon verwalten, wo der Browser eines Telefons oder Laptops Add-ons, Start-Reihen, API-Schlüssel und Badge-Pakete verwalten kann."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre Complementos › Gestionar desde el teléfono, donde el navegador de un teléfono o un portátil puede gestionar complementos, filas de inicio, claves API y paquetes de insignias."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvre Addons › Gérer depuis le téléphone, où le navigateur d’un téléphone ou d’un ordinateur peut gérer les addons, les lignes d’accueil, les clés API et les packs de badges."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apre Componenti aggiuntivi › Gestisci dal telefono, dove il browser di un telefono o di un portatile può gestire componenti aggiuntivi, righe home, chiavi API e pacchetti badge."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở Addon › Quản lý từ điện thoại, nơi trình duyệt trên điện thoại hoặc máy tính xách tay có thể quản lý addon, hàng Trang chủ, khóa API và gói huy hiệu."
+          }
+        }
+      }
+    },
     "Opens a config page you can use from a phone on the same network.": {
       "localizations": {
         "de": {
@@ -35535,48 +36418,6 @@
         }
       }
     },
-    "player.chip.skipIntro": {
-      "comment": "Player: the skip button over an intro or opening, on every player.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Skip Intro"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Intro überspringen"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saltar intro"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Passer l’intro"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Salta Intro"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bỏ qua Đoạn mở đầu"
-          }
-        }
-      }
-    },
     "PRIMARY": {
       "localizations": {
         "de": {
@@ -35607,6 +36448,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "CHÍNH"
+          }
+        }
+      }
+    },
+    "Page opened": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seite geöffnet"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Página abierta"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Page ouverte"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pagina aperta"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã mở trang"
           }
         }
       }
@@ -38675,6 +39550,40 @@
         }
       }
     },
+    "QR code for the setup page": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR-Code für die Einrichtungsseite"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Código QR de la página de configuración"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code QR de la page de configuration"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codice QR della pagina di configurazione"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mã QR cho trang thiết lập"
+          }
+        }
+      }
+    },
     "QR sign-in from your phone": {
       "localizations": {
         "de": {
@@ -39186,6 +40095,40 @@
         }
       }
     },
+    "Re-check every enabled add-on and update its response time": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jedes aktive Add-on erneut prüfen und seine Antwortzeit aktualisieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volver a comprobar cada complemento activado y actualizar su tiempo de respuesta"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revérifier chaque addon activé et mettre à jour son temps de réponse"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ricontrolla ogni componente aggiuntivo attivo e aggiorna il suo tempo di risposta"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kiểm tra lại mọi addon đang bật và cập nhật thời gian phản hồi"
+          }
+        }
+      }
+    },
     "Re-check installed add-ons for catalogs.": {
       "localizations": {
         "de": {
@@ -39250,6 +40193,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tải lại mã nhà cung cấp từ mọi kho."
+          }
+        }
+      }
+    },
+    "Ready": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bereit"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prêt"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pronto"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sẵn sàng"
           }
         }
       }
@@ -40003,6 +40980,40 @@
         }
       }
     },
+    "Reject": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ablehnen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rechazar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refuser"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rifiuta"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Từ chối"
+          }
+        }
+      }
+    },
     "Relaunch, scroll Home down ten rows and back up, then photograph this panel": {
       "localizations": {
         "fr": {
@@ -40377,6 +41388,40 @@
         }
       }
     },
+    "Remote Setup moved to Add-ons › Manage from phone. Opening that section starts a small web page on your home network, so a phone or laptop can manage add-ons, Home rows, API keys and badge packs. Nothing changes until you confirm it on the TV.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Remote-Konfiguration ist jetzt unter Add-ons › Am Telefon verwalten. Wenn du diesen Bereich öffnest, startet eine kleine Webseite in deinem Heimnetz, damit ein Telefon oder Laptop Add-ons, Start-Reihen, API-Schlüssel und Badge-Pakete verwalten kann. Nichts ändert sich, bis du es am Fernseher bestätigst."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La configuración remota se ha movido a Complementos › Gestionar desde el teléfono. Al abrir esa sección se inicia una pequeña página web en tu red doméstica, para que un teléfono o un portátil pueda gestionar complementos, filas de inicio, claves API y paquetes de insignias. Nada cambia hasta que lo confirmes en la TV."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La configuration à distance se trouve désormais dans Addons › Gérer depuis le téléphone. Ouvrir cette section lance une petite page web sur votre réseau domestique, pour qu’un téléphone ou un ordinateur puisse gérer les addons, les lignes d’accueil, les clés API et les packs de badges. Rien ne change tant que vous ne confirmez pas sur la TV."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La configurazione remota ora si trova in Componenti aggiuntivi › Gestisci dal telefono. Aprire quella sezione avvia una piccola pagina web sulla rete di casa, così un telefono o un portatile può gestire componenti aggiuntivi, righe home, chiavi API e pacchetti badge. Non cambia nulla finché non confermi sulla TV."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thiết lập từ xa đã chuyển sang Addon › Quản lý từ điện thoại. Mở mục đó sẽ khởi động một trang web nhỏ trong mạng gia đình, để điện thoại hoặc máy tính xách tay có thể quản lý addon, hàng Trang chủ, khóa API và gói huy hiệu. Không có gì thay đổi cho đến khi bạn xác nhận trên TV."
+          }
+        }
+      }
+    },
     "Remove": {
       "localizations": {
         "de": {
@@ -40611,6 +41656,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Gỡ kho"
+          }
+        }
+      }
+    },
+    "Remove add-on %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add-on %@ entfernen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar el complemento %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimer l’addon %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimuovi il componente aggiuntivo %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xóa addon %@"
           }
         }
       }
@@ -41501,6 +42580,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Phân giải các nguồn đã lưu đệm hàng đầu thành liên kết trực tiếp khi danh sách nguồn đang mở, để Phát bắt đầu ngay."
+          }
+        }
+      }
+    },
+    "Responds in %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antwortet in %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Responde en %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Répond en %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Risponde in %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phản hồi trong %@"
           }
         }
       }
@@ -42700,6 +43813,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Quét mã QR bằng camera điện thoại và duyệt đăng nhập — không cần gõ trên TV."
+          }
+        }
+      }
+    },
+    "Scan the code with your phone's camera, or open the address in any browser on this network.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanne den Code mit der Kamera deines Telefons oder öffne die Adresse in einem beliebigen Browser in diesem Netzwerk."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanea el código con la cámara de tu teléfono o abre la dirección en cualquier navegador de esta red."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scannez le code avec l’appareil photo de votre téléphone, ou ouvrez l’adresse dans n’importe quel navigateur sur ce réseau."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inquadra il codice con la fotocamera del telefono, oppure apri l’indirizzo in un browser qualsiasi su questa rete."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quét mã bằng camera điện thoại, hoặc mở địa chỉ trong bất kỳ trình duyệt nào trên mạng này."
           }
         }
       }
@@ -44033,6 +45180,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "Đặt giao diện phụ đề và ngôn ngữ âm thanh, phụ đề nào được chọn tự động khi bắt đầu phát."
+          }
+        }
+      }
+    },
+    "Set the MDBList API key": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MDBList-API-Schlüssel festlegen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Establecer la clave API de MDBList"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Définir la clé API MDBList"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imposta la chiave API di MDBList"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đặt khóa API MDBList"
+          }
+        }
+      }
+    },
+    "Set the MDBList API key and turn MDBList on": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MDBList-API-Schlüssel festlegen und MDBList einschalten"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Establecer la clave API de MDBList y activar MDBList"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Définir la clé API MDBList et activer MDBList"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imposta la chiave API di MDBList e attiva MDBList"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đặt khóa API MDBList và bật MDBList"
+          }
+        }
+      }
+    },
+    "Set the custom poster pattern": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eigenes Poster-Muster festlegen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Establecer el patrón de póster personalizado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Définir le modèle d’affiche personnalisé"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imposta il modello poster personalizzato"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đặt mẫu poster tùy chỉnh"
           }
         }
       }
@@ -47715,7 +48964,40 @@
         }
       }
     },
-    "Signing out…": {},
+    "Signing out…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abmelden…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerrando sesión…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Déconnexion…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disconnessione…"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang đăng xuất…"
+          }
+        }
+      }
+    },
     "Signs you in to, or out of, your Nuvio account. Signing in syncs your library and watch progress across devices. Either way, the local data on this Apple TV is cleared first.": {
       "localizations": {
         "de": {
@@ -48358,6 +49640,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bỏ qua màn hình chọn hồ sơ và mở hồ sơ bạn dùng gần nhất. Hồ sơ có PIN vẫn yêu cầu nhập PIN. Mặc định: Tắt."
+          }
+        }
+      }
+    },
+    "Slow, %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Langsam, %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lento, %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lent, %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lento, %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chậm, %@"
           }
         }
       }
@@ -49694,6 +51010,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Giới hạn khởi động"
+          }
+        }
+      }
+    },
+    "Starting…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird gestartet…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Iniciando…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Démarrage…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avvio…"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang khởi động…"
           }
         }
       }
@@ -51541,7 +52891,40 @@
         }
       }
     },
-    "Switching profile…": {},
+    "Switching profile…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Profil wird gewechselt…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiando de perfil…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changement de profil…"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambio profilo…"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang chuyển hồ sơ…"
+          }
+        }
+      }
+    },
     "Switching resumes from your last saved position.": {
       "localizations": {
         "de": {
@@ -53685,6 +55068,40 @@
         }
       }
     },
+    "The setup page was opened on a phone or laptop. Make your changes there, then confirm them here. Leaving this section closes the page.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Einrichtungsseite wurde auf einem Telefon oder Laptop geöffnet. Nimm dort deine Änderungen vor und bestätige sie dann hier. Wenn du diesen Bereich verlässt, wird die Seite geschlossen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La página de configuración se abrió en un teléfono o un portátil. Haz los cambios allí y confírmalos aquí. Salir de esta sección cierra la página."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La page de configuration a été ouverte sur un téléphone ou un ordinateur. Faites vos modifications là-bas, puis confirmez-les ici. Quitter cette section ferme la page."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La pagina di configurazione è stata aperta su un telefono o un portatile. Fai lì le modifiche, poi confermale qui. Uscire da questa sezione chiude la pagina."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trang thiết lập đã được mở trên điện thoại hoặc máy tính xách tay. Hãy thay đổi ở đó, rồi xác nhận tại đây. Rời khỏi mục này sẽ đóng trang."
+          }
+        }
+      }
+    },
     "The tvOS version installed on this Apple TV.": {
       "localizations": {
         "de": {
@@ -53886,6 +55303,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Đây có vẻ là máy chủ trong mạng riêng, nhưng Nuvio vẫn không thể xác minh ai kiểm soát nó."
+          }
+        }
+      }
+    },
+    "This changed while it was open (the TV's lists moved, or a newer change from the phone replaced it). Check the changes again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das hat sich geändert, während es geöffnet war (die Listen des Fernsehers haben sich verschoben, oder eine neuere Änderung vom Telefon hat es ersetzt). Prüfe die Änderungen erneut."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esto cambió mientras estaba abierto (las listas de la TV se movieron, o un cambio más reciente del teléfono lo reemplazó). Vuelve a comprobar los cambios."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ceci a changé pendant que c’était ouvert (les listes de la TV ont bougé, ou une modification plus récente du téléphone l’a remplacé). Vérifiez à nouveau les modifications."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "È cambiato mentre era aperto (gli elenchi della TV si sono spostati, oppure una modifica più recente dal telefono lo ha sostituito). Controlla di nuovo le modifiche."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mục này đã thay đổi khi đang mở (danh sách trên TV đã thay đổi, hoặc một thay đổi mới hơn từ điện thoại đã thay thế nó). Hãy kiểm tra lại các thay đổi."
           }
         }
       }
@@ -56212,6 +57663,142 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tắt tùy chọn này trong Cài đặt → Nguồn để xem chúng."
+          }
+        }
+      }
+    },
+    "Turn off Home row %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start-Reihe %@ ausschalten"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desactivar la fila de inicio %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Désactiver la ligne d’accueil %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disattiva la riga home %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tắt hàng Trang chủ %@"
+          }
+        }
+      }
+    },
+    "Turn off add-on %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add-on %@ ausschalten"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desactivar el complemento %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Désactiver l’addon %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disattiva il componente aggiuntivo %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tắt addon %@"
+          }
+        }
+      }
+    },
+    "Turn on Home row %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start-Reihe %@ einschalten"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activar la fila de inicio %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activer la ligne d’accueil %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attiva la riga home %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bật hàng Trang chủ %@"
+          }
+        }
+      }
+    },
+    "Turn on add-on %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add-on %@ einschalten"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activar el complemento %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Activer l’addon %@"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attiva il componente aggiuntivo %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bật addon %@"
           }
         }
       }
@@ -60657,7 +62244,40 @@
       }
     },
     "audio %@": {},
-    "audio only": {},
+    "audio only": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "nur Audio"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "solo audio"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "audio seul"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "solo audio"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "chỉ âm thanh"
+          }
+        }
+      }
+    },
     "bridged": {},
     "budget used": {
       "localizations": {
@@ -62095,8 +63715,41 @@
     },
     "escalations %lld": {},
     "focused": {
-      "shouldTranslate": false
+      "shouldTranslate": false,
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "fokussiert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "enfocado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ciblé"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "con focus"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "đang chọn"
+          }
+        }
+      }
     },
+    "folder_grid_geometry style=%@ pane=%@,%@ rows=%@ cols=%@ chips=%lld": {},
     "https://backend.example.com": {
       "localizations": {
         "de": {
@@ -62234,7 +63887,40 @@
       }
     },
     "native": {},
-    "no audio": {},
+    "no audio": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "kein Audio"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "sin audio"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "sans audio"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "senza audio"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "không có âm thanh"
+          }
+        }
+      }
+    },
     "no seek index": {
       "localizations": {
         "de": {
@@ -62401,6 +64087,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "trên %@"
+          }
+        }
+      }
+    },
+    "player.chip.skipIntro": {
+      "comment": "Player: the skip button over an intro or opening, on every player.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip Intro"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Intro überspringen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saltar intro"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Passer l’intro"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salta Intro"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bỏ qua Đoạn mở đầu"
           }
         }
       }
@@ -62646,6 +64374,7 @@
         }
       }
     },
+    "scrolled=%lld phase=%lld chip=%@ reveal=%lld style=%@ body=%lld": {},
     "searching…": {
       "localizations": {
         "de": {
@@ -62681,7 +64410,39 @@
       }
     },
     "selected": {
-      "shouldTranslate": false
+      "shouldTranslate": false,
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ausgewählt"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "seleccionado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "sélectionné"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "selezionato"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "đã chọn"
+          }
+        }
+      }
     },
     "settings.language.original": {
       "comment": "Audio language choice: play the title's original-language audio track. Not the sort order.",
