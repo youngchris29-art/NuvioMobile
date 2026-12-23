@@ -7208,7 +7208,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Un interruttore A/B per ogni quanto il lettore mpv salva una piccola immagine del video per l’anteprima di ricerca. Auto ne salva una ogni 10 secondi di riproduzione. Off non ne salva nessuna. Se l’app si chiude durante un salvataggio, il salvataggio si ferma su questa Apple TV finché non scegli un valore qui."
+            "value": "Un interruttore A/B per ogni quanto il lettore mpv salva una piccola immagine del video per l’anteprima di ricerca. Auto ne salva una ogni 10 secondi di riproduzione. Disattivato non ne salva nessuna. Se l’app si chiude durante un salvataggio, il salvataggio si ferma su questa Apple TV finché non scegli un valore qui."
           }
         },
         "vi": {
@@ -20906,7 +20906,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sfuma i bordi sinistro e destro delle righe in modo che i poster che escono dallo schermo si fondano con lo sfondo. Il bordo sinistro sfuma solo dopo che una riga è stata fatta scorrere. Off per impostazione predefinita."
+            "value": "Sfuma i bordi sinistro e destro delle righe in modo che i poster che escono dallo schermo si fondano con lo sfondo. Il bordo sinistro sfuma solo dopo che una riga è stata fatta scorrere. Disattivato per impostazione predefinita."
           }
         },
         "vi": {
@@ -24939,7 +24939,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Se nessuna traccia dei sottotitoli è nella lingua impostata in Sottotitoli, ne sceglie una in questa lingua. Nessuna per impostazione predefinita. Nascosta mentre Sottotitoli è su Off, che resta sempre disattivato."
+            "value": "Se nessuna traccia dei sottotitoli è nella lingua impostata in Sottotitoli, ne sceglie una in questa lingua. Nessuna per impostazione predefinita. Nascosta mentre Sottotitoli è su Disattivato, che resta sempre disattivato."
           }
         },
         "vi": {
@@ -26960,7 +26960,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Permette ad Aether di salvare in anticipo più video su questa Apple TV, oltre al suo piccolo buffer integrato, così i file grandi continuano anche se la connessione rallenta. Massimo usa fino a un quarto dello spazio libero. Il video in più si cancella poco dopo la fine. I video che Aether decodifica via software usano invece la memoria, entro un piccolo limite fisso. Solo motore Aether. Solo questa Apple TV. Predefinito: Off."
+            "value": "Permette ad Aether di salvare in anticipo più video su questa Apple TV, oltre al suo piccolo buffer integrato, così i file grandi continuano anche se la connessione rallenta. Massimo usa fino a un quarto dello spazio libero. Il video in più si cancella poco dopo la fine. I video che Aether decodifica via software usano invece la memoria, entro un piccolo limite fisso. Solo motore Aether. Solo questa Apple TV. Predefinito: Disattivato."
           }
         },
         "vi": {
@@ -32725,7 +32725,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off"
+            "value": "Disattivato"
           }
         },
         "vi": {
@@ -32759,7 +32759,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off dopo un arresto anomalo"
+            "value": "Disattivato dopo un arresto anomalo"
           }
         },
         "vi": {
@@ -32793,7 +32793,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off dopo un arresto anomalo in una riproduzione precedente"
+            "value": "Disattivato dopo un arresto anomalo in una riproduzione precedente"
           }
         },
         "vi": {
@@ -32862,7 +32862,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · chiave API salvata"
+            "value": "Disattivato · chiave API salvata"
           }
         },
         "vi": {
@@ -32930,7 +32930,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · layout classico con il logo in basso a sinistra"
+            "value": "Disattivato · layout classico con il logo in basso a sinistra"
           }
         },
         "vi": {
@@ -32964,7 +32964,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · le pagine dei dettagli mostrano solo lo sfondo"
+            "value": "Disattivato · le pagine dei dettagli mostrano solo lo sfondo"
           }
         },
         "vi": {
@@ -32998,7 +32998,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · le pagine dei dettagli mostrano solo l'immagine fissa"
+            "value": "Disattivato · le pagine dei dettagli mostrano solo l'immagine fissa"
           }
         },
         "vi": {
@@ -33135,7 +33135,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · l'illustrazione hero home è sempre visibile"
+            "value": "Disattivato · l'illustrazione hero home è sempre visibile"
           }
         },
         "vi": {
@@ -33169,7 +33169,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · Home inizia direttamente con le righe del catalogo"
+            "value": "Disattivato · Home inizia direttamente con le righe del catalogo"
           }
         },
         "vi": {
@@ -33271,7 +33271,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · i poster mostrano solo l'illustrazione"
+            "value": "Disattivato · i poster mostrano solo l'illustrazione"
           }
         },
         "vi": {
@@ -33305,7 +33305,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · l'hero mostra solo l'illustrazione"
+            "value": "Disattivato · l'hero mostra solo l'illustrazione"
           }
         },
         "vi": {
@@ -33339,7 +33339,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · i trailer vengono riprodotti solo se selezionati"
+            "value": "Disattivato · i trailer vengono riprodotti solo se selezionati"
           }
         },
         "vi": {
@@ -33407,7 +33407,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · Attivalo prima di scorrere la Home in basso e poi di nuovo in alto, o di aprire e chiudere schermate di dettaglio"
+            "value": "Disattivato · Attivalo prima di scorrere la Home in basso e poi di nuovo in alto, o di aprire e chiudere schermate di dettaglio"
           }
         },
         "vi": {
@@ -33441,7 +33441,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · Attivalo se ti viene chiesto un report dell'artwork del Hero, poi riavvia l'app"
+            "value": "Disattivato · Attivalo se ti viene chiesto un report dell'artwork del Hero, poi riavvia l'app"
           }
         },
         "vi": {
@@ -33475,7 +33475,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · le date di rilascio dei componenti aggiuntivi sono utilizzate così come sono"
+            "value": "Disattivato · le date di rilascio dei componenti aggiuntivi sono utilizzate così come sono"
           }
         },
         "vi": {
@@ -33509,7 +33509,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off · le righe usano il nome del catalogo del addon"
+            "value": "Disattivato · le righe usano il nome del catalogo del addon"
           }
         },
         "vi": {
@@ -33685,7 +33685,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On"
+            "value": "Attivato"
           }
         },
         "vi": {
@@ -33890,7 +33890,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On · un trailer muto viene riprodotto dietro la descrizione nelle pagine dei dettagli"
+            "value": "Attivato · un trailer muto viene riprodotto dietro la descrizione nelle pagine dei dettagli"
           }
         },
         "vi": {
@@ -33992,7 +33992,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On · chiave API salvata"
+            "value": "Attivato · chiave API salvata"
           }
         },
         "vi": {
@@ -34197,7 +34197,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On · l'illustrazione hero home si attenua solo quando il carosello hero ha fuoco"
+            "value": "Attivato · l'illustrazione hero home si attenua solo quando il carosello hero ha fuoco"
           }
         },
         "vi": {
@@ -34231,7 +34231,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On · Home si apre con un banner rotante creato da un massimo di 2 dei tuoi cataloghi"
+            "value": "Attivato · Home si apre con un banner rotante creato da un massimo di 2 dei tuoi cataloghi"
           }
         },
         "vi": {
@@ -34265,7 +34265,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On · riproduce il trailer a schermo intero poco dopo l'apertura di un titolo"
+            "value": "Attivato · riproduce il trailer a schermo intero poco dopo l'apertura di un titolo"
           }
         },
         "vi": {
@@ -34299,7 +34299,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On · poster e descrizione compaiono in alto a destra, in stile Nuvio"
+            "value": "Attivato · poster e descrizione compaiono in alto a destra, in stile Nuvio"
           }
         },
         "vi": {
@@ -34333,7 +34333,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On · i poster riproducono un'anteprima muta del trailer dopo un momento di focus"
+            "value": "Attivato · i poster riproducono un'anteprima muta del trailer dopo un momento di focus"
           }
         },
         "vi": {
@@ -34401,7 +34401,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On · mostra il poster del titolo sul lato destro della pagina dei dettagli"
+            "value": "Attivato · mostra il poster del titolo sul lato destro della pagina dei dettagli"
           }
         },
         "vi": {
@@ -34435,7 +34435,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On · le date di trasmissione TMDB sostituiscono le date di rilascio dei componenti aggiuntivi"
+            "value": "Attivato · le date di trasmissione TMDB sostituiscono le date di rilascio dei componenti aggiuntivi"
           }
         },
         "vi": {
@@ -34503,7 +34503,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On · l'hero riproduce il suo trailer da solo, senza attendere il focus"
+            "value": "Attivato · l'hero riproduce il suo trailer da solo, senza attendere il focus"
           }
         },
         "vi": {
@@ -34537,7 +34537,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On · titolo e descrizione a sinistra, artwork a destra, hero fissato mentre le righe scorrono"
+            "value": "Attivato · titolo e descrizione a sinistra, artwork a destra, hero fissato mentre le righe scorrono"
           }
         },
         "vi": {
@@ -34605,7 +34605,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "On · le righe leggono come \"Film popolari\""
+            "value": "Attivato · le righe leggono come \"Film popolari\""
           }
         },
         "vi": {
@@ -46922,7 +46922,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mostra il poster, il titolo e cosa sta facendo il lettore (connessione, preparazione, buffering) mentre un video si avvia, in entrambi i lettori. Off mostra un semplice indicatore di caricamento. Attivo per impostazione predefinita."
+            "value": "Mostra il poster, il titolo e cosa sta facendo il lettore (connessione, preparazione, buffering) mentre un video si avvia, in entrambi i lettori. Disattivato mostra un semplice indicatore di caricamento. Attivo per impostazione predefinita."
           }
         },
         "vi": {
@@ -46990,7 +46990,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mostra l’ora nell’angolo mentre i controlli del lettore sono visibili. Off per impostazione predefinita."
+            "value": "Mostra l’ora nell’angolo mentre i controlli del lettore sono visibili. Disattivato per impostazione predefinita."
           }
         },
         "vi": {
