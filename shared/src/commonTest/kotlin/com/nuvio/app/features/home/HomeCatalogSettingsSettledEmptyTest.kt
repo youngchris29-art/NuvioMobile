@@ -253,6 +253,9 @@ class HomeCatalogSettingsSettledEmptyTest {
         HomeCatalogSettingsRepository.syncCatalogs(listOf(catalogAddon(), streamOnly))
         val restored = HomeCatalogSettingsRepository.uiState.value.items.filterNot { it.isCollection }
             .associate { it.key to Triple(it.order, it.customTitle, it.enabled) }
+        assertEquals(listOf(key("new"), key("top"), key("old")),
+            listOf("new", "top", "old").map(::key).sortedBy { restored.getValue(it).first },
+            "a reinstall restores the saved order")
         assertEquals("Fresh Picks", restored.getValue(key("new")).second, "a reinstall restores the title")
         assertFalse(restored.getValue(key("old")).third, "a reinstall restores the off state")
     }
@@ -272,5 +275,114 @@ class HomeCatalogSettingsSettledEmptyTest {
         HomeCatalogSettingsRepository.syncCatalogs(emptyList(), settled = true)
         assertCleared("second clear")
         assertNothingWritten(before, "second clear")
+    }
+
+    // MARK: Codex r2: what a clear leaves visible to a later export or push (I1, structurally)
+
+    private fun addonWith(manifestId: String, vararg catalogs: Pair<String, String>): ManagedAddon {
+        val url = "https://example.com/${manifestId.replace(':', '_')}/manifest.json"
+        val manifest = AddonManifest(
+            id = manifestId, name = "Addon", description = "", version = "1.0.0",
+            resources = listOf(AddonResource(name = "catalog", types = catalogs.map { it.first }.distinct())),
+            types = catalogs.map { it.first }.distinct(),
+            catalogs = catalogs.map { (type, id) -> AddonCatalog(type = type, id = id, name = id) },
+            transportUrl = url,
+        )
+        return ManagedAddon(manifestUrl = url, manifest = manifest, enabled = true)
+    }
+
+    private fun exportedCatalogRows(): Map<String, Triple<String, String, String>> =
+        HomeCatalogSettingsRepository.exportToSyncPayload().items.filterNot { it.isCollection }
+            .associate { it.key to Triple(it.addonId, it.type, it.catalogId) }
+
+    /** Ids with colons in the add-on id, the type and the catalog id, alone and together, plus a plain id. */
+    private val colonCases = listOf(
+        "plain" to ("movie" to "top"),
+        "foo:sub" to ("movie" to "top"),
+        "foo" to ("movie:hd" to "top"),
+        "foo" to ("movie" to "top:new"),
+        "foo:sub" to ("movie:hd" to "top:new"),
+    )
+
+    @Test
+    fun settledClearKeepsTheExportedIdsForEveryColonCase() {
+        for ((manifestId, catalog) in colonCases) {
+            HomeCatalogSettingsRepository.clearLocalState()
+            HomeCatalogSettingsStorage.savePayload("")
+            val addon = addonWith(manifestId, catalog)
+            HomeCatalogSettingsRepository.syncCatalogs(listOf(addon))
+            val before = HomeCatalogSettingsRepository.exportToSyncPayload()
+            assertEquals(Triple(manifestId, catalog.first, catalog.second),
+                exportedCatalogRows().values.single(), "precondition $manifestId/${catalog.first}/${catalog.second}")
+
+            HomeCatalogSettingsRepository.syncCatalogs(emptyList(), settled = true)
+
+            assertEquals(before, HomeCatalogSettingsRepository.exportToSyncPayload(),
+                "a clear must not change the sync payload: $manifestId / ${catalog.first} / ${catalog.second}")
+        }
+    }
+
+    @Test
+    fun settingsSyncAfterClearKeepsTheRemovedRowsExportedIds() {
+        val addon = addonWith("foo:sub", "movie:hd" to "top:new", "movie" to "top")
+        HomeCatalogSettingsRepository.syncCatalogs(listOf(addon))
+        CollectionRepository.setCollections(listOf(collection))
+        val removedKeys = buildHomeCatalogDefinitions(listOf(addon)).map { it.key }.toSet()
+        fun removedRows() = HomeCatalogSettingsRepository.exportToSyncPayload().items
+            .filter { it.key in removedKeys }.associateBy { it.key }
+        val before = removedRows()
+        assertEquals(removedKeys, before.keys, "precondition: both rows exported")
+
+        HomeCatalogSettingsRepository.syncCatalogs(emptyList(), settled = true)
+        HomeCatalogSettingsRepository.syncCatalogs(
+            listOf(addonWith("stream-only")), settled = false,
+        )
+
+        assertEquals(before, removedRows(), "Settings' sync after a clear must not change the removed add-on's exported rows")
+    }
+
+    @Test
+    fun currentDefinitionsWinOverClearedOnesForTheSameKey() {
+        // Two definitions with the same key and different fields: "x:movie" + "top" / "all", then
+        // "x" + "movie" / "top:all". Both build key "x:movie:top:all".
+        val first = addonWith("x:movie", "top" to "all")
+        val second = addonWith("x", "movie" to "top:all")
+        assertEquals(buildHomeCatalogDefinitions(listOf(first)).single().key,
+            buildHomeCatalogDefinitions(listOf(second)).single().key, "precondition: one key")
+        HomeCatalogSettingsRepository.syncCatalogs(listOf(first))
+        HomeCatalogSettingsRepository.syncCatalogs(emptyList(), settled = true)
+        assertEquals(Triple("x:movie", "top", "all"), exportedCatalogRows().values.single(), "first clear")
+
+        HomeCatalogSettingsRepository.syncCatalogs(listOf(second))
+        assertEquals(Triple("x", "movie", "top:all"), exportedCatalogRows().values.single(),
+            "the reinstall's current definition wins over the cleared one")
+
+        HomeCatalogSettingsRepository.syncCatalogs(emptyList(), settled = true)
+        assertEquals(Triple("x", "movie", "top:all"), exportedCatalogRows().values.single(),
+            "after the second clear the newer definition still wins")
+    }
+
+    @Test
+    fun profileChangeForgetsClearedDefinitions() {
+        val addon = addonWith("foo:sub", "movie" to "top")
+        val key = buildHomeCatalogDefinitions(listOf(addon)).single().key
+        val nextProfilePayload = """{"heroEnabled":true,"showCatalogType":true,"hideUnreleasedContent":false,
+            "hideCatalogUnderline":false,"hideDiscover":false,"items":[
+            {"key":"$key","customTitle":"","enabled":true,"heroSourceEnabled":true,"order":0}]}"""
+        for (reset in listOf("onProfileChanged", "clearLocalState")) {
+            HomeCatalogSettingsRepository.clearLocalState()
+            HomeCatalogSettingsStorage.savePayload("")
+            HomeCatalogSettingsRepository.syncCatalogs(listOf(addon))
+            HomeCatalogSettingsRepository.syncCatalogs(emptyList(), settled = true)
+            assertEquals(Triple("foo:sub", "movie", "top"), exportedCatalogRows().getValue(key), "$reset: precondition")
+
+            HomeCatalogSettingsStorage.savePayload(nextProfilePayload)
+            if (reset == "onProfileChanged") HomeCatalogSettingsRepository.onProfileChanged()
+            else HomeCatalogSettingsRepository.clearLocalState()
+
+            // With nothing known, the next profile's export falls back to the key split, as today.
+            assertEquals(Triple("foo", "sub", "movie:top"), exportedCatalogRows().getValue(key),
+                "$reset: the next profile must not see the previous profile's cleared definitions")
+        }
     }
 }
