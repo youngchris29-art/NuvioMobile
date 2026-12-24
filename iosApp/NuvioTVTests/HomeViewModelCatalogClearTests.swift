@@ -128,6 +128,16 @@ final class HomeViewModelCatalogClearTests: XCTestCase {
         XCTAssertEqual(sinks.drain().count, 2, "the latch is up again, so a second loss clears again")
     }
 
+    /// Codex r1 F3 follow-up: the latch is set in the same emission as the forced refresh, so
+    /// same-signature emissions before any publish (several manifests landing) refresh only once.
+    func testRepeatedCatalogEmissionsBeforePublishRefreshOnce() {
+        deliver([cat, s1])
+        deliver([cat, s1])
+        deliver([cat, s1])
+        let refreshes = sinks.drain().filter { if case .refresh = $0 { return true }; return false }
+        XCTAssertEqual(refreshes, [.refresh(urls: [url(cat), url(s1)].sorted(), force: true)])
+    }
+
     /// Case a: the last add-on removed.
     func testRemoveLastThenSettledClears() {
         showCatalogRows([cat])
