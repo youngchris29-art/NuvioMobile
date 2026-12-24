@@ -96,8 +96,8 @@ object HomeRepository {
      * written under it too so the value a publish reads is the one the load path last wrote.
      */
     private var catalogLoadInProgress: Boolean = false
-    private var currentDefinitions: List<HomeCatalogDefinition> = emptyList()
-    private var cachedSections: Map<String, HomeCatalogSection> = emptyMap()
+    internal var currentDefinitions: List<HomeCatalogDefinition> = emptyList()
+    internal var cachedSections: Map<String, HomeCatalogSection> = emptyMap()
     private var cachedCollectionHeroItems: List<MetaPreview> = emptyList()
     /** BUG-42: the catalog hero RANKING last computed (the carousel is its first
      *  HOME_HERO_ITEM_LIMIT entries — see [stableHeroSelection]). Kept across
@@ -110,7 +110,7 @@ object HomeRepository {
     /** Guards [lastCatalogHeroSelection]/[heroResetRequested] AND serializes every publish (see
      *  [publishCurrentState]): publishes run on the repo's Default scope while an explicit reset or
      *  [clear] arrives from the main thread (Codex gate 8). */
-    private val heroSelectionLock = SynchronizedObject()
+    internal val heroSelectionLock = SynchronizedObject()
     /** BUG-42 probe support (read by tvOS's `[HomeHero] publish` line): how many times the ranking
      *  was reset (clear/explicit reset) and its current size — tells "reshuffled from empty" apart
      *  from "items dropped out of the pool" in a log pull. */
@@ -206,14 +206,14 @@ object HomeRepository {
 
     /** Idle until the first catalog-bearing [refresh], Armed until the gate releases, then Released
      *  for the rest of the session (only [clear] returns it to Idle). Guarded by [heroSelectionLock]. */
-    private var heroGateState: HeroGateState = HeroGateState.Idle
+    internal var heroGateState: HeroGateState = HeroGateState.Idle
 
     /**
      * When the gate armed. A MONOTONIC mark rather than a wall-clock stamp: the gate's whole job is
      * to bound a launch window, and a clock correction landing mid-launch (NTP on a TV that just
      * woke up) would otherwise either expire the gate instantly or hang it past its timeout.
      */
-    private var heroGateArmedAt: TimeSource.Monotonic.ValueTimeMark? = null
+    internal var heroGateArmedAt: TimeSource.Monotonic.ValueTimeMark? = null
 
     /**
      * When the FIRST publish of this [HeroGateState.Idle] era was evaluated, i.e. the start of the
@@ -229,7 +229,7 @@ object HomeRepository {
     private var heroGateReleaseReason: String? = null
 
     /** Per definition key, whether this load's fetch of it Loaded or Failed. Both settle the key. */
-    private var catalogOutcomes: Map<String, CatalogOutcome> = emptyMap()
+    internal var catalogOutcomes: Map<String, CatalogOutcome> = emptyMap()
 
     /** The committed head's [MetaPreview.stableKey]. Pinned to index 0 by [pinCommittedHead]. */
     private var committedHeadKey: String? = null

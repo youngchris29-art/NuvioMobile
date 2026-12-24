@@ -150,6 +150,9 @@ object HomeCatalogSettingsRepository {
         }
     private var heroEnabled = true
 
+    /** S3 test seam (K1): told of every storage write [persist] makes. Null in the app. */
+    internal var saveObserver: ((String) -> Unit)? = null
+
     /**
      * BUG-86 hero-off rows (beta.18): sim/device-diagnostics knob that makes THIS PROCESS read as a
      * "Show Hero" OFF profile without touching a byte of persisted or synced state.
@@ -206,24 +209,24 @@ object HomeCatalogSettingsRepository {
         _uiState.value = HomeCatalogSettingsUiState()
     }
 
-    fun syncCatalogs(addons: List<ManagedAddon>) {
+    fun syncCatalogs(addons: List<ManagedAddon>, settled: Boolean = false) {
         ensureLoaded()
         val incomingDefinitions = buildHomeCatalogDefinitions(addons)
-        if (!shouldReplaceCatalogDefinitions(definitions.size, incomingDefinitions.size)) {
-            // Deliberate tradeoff (Codex 2026-08-29, declined twice): yes, this also rejects the
-            // one LEGITIMATE empty — the user removing/disabling their last addon mid-session,
-            // whose dead rows then linger in Home Rows. But `definitions` is session-scoped
-            // in-memory state: the very next launch starts empty and shows the true empty state,
-            // while ACCEPTING empties here reopens the blank-pane clobber this guard exists for
-            // (no caller can distinguish "last addon removed" from "manifests not fetched yet"
-            // without new cross-layer plumbing). Stale-for-a-session beats blank-forever; profile
-            // switches and wipes clear through onProfileChanged()/clearLocalState() as before.
+        if (!shouldReplaceCatalogDefinitions(definitions.size, incomingDefinitions.size, settled)) {
+            // Still refuses every empty set while definitions are held (Codex 2026-08-29): one at
+            // launch or while manifests load must not blank Home Rows. The one exception (S3,
+            // BUG-248) is an empty set the caller marks `settled`: every enabled add-on has its
+            // manifest, none loading, and none offers a catalog. Only the tvOS Home handler marks
+            // one; composeApp and Settings never do. Profile switches and wipes still clear through
+            // onProfileChanged()/clearLocalState().
             log.w { "syncCatalogs() — ignored an empty definition set; keeping ${definitions.size} known catalogs (transient addon emission must not blank Home Rows)" }
             return
         }
         definitions = incomingDefinitions
         collectionDefinitions = buildCollectionDefinitions(CollectionRepository.collections.value)
-        if (definitions.isEmpty() && collectionDefinitions.isEmpty()) {
+        // A settled empty set drops the catalog rows and writes nothing: no normalising, no save,
+        // so a reinstall or a re-enable finds every saved order, title and on/off (S3, row KD = B).
+        if (definitions.isEmpty() && (settled || collectionDefinitions.isEmpty())) {
             publish()
             return
         }
@@ -723,7 +726,7 @@ object HomeCatalogSettingsRepository {
                     hideDiscover = hideDiscover,
                     items = preferences.values.sortedBy { it.order },
                 ),
-            ),
+            ).also { saveObserver?.invoke(it) },
         )
     }
 
@@ -1055,8 +1058,9 @@ internal fun collectionsHeroContentSignature(collections: List<Collection>): Str
 /// EMPTY set (an addon emission whose manifests haven't loaded yet, a removal pass, a
 /// mid-bootstrap snapshot) must never wipe a non-empty set — profile switches and account wipes
 /// clear definitions through onProfileChanged()/clearLocalState(), never through syncCatalogs().
-internal fun shouldReplaceCatalogDefinitions(currentCount: Int, incomingCount: Int): Boolean =
-    incomingCount > 0 || currentCount == 0
+/// The exception is a [settled] empty set (S3): every enabled add-on answered and none has a catalog.
+internal fun shouldReplaceCatalogDefinitions(currentCount: Int, incomingCount: Int, settled: Boolean = false): Boolean =
+    incomingCount > 0 || currentCount == 0 || settled
 
 /**
  * Add-ons hub v2 (Stage A review): the order with [key] moved to just after the last of

@@ -366,7 +366,7 @@ final class SettingsViewModel: ObservableObject {
             // an empty result), which is why Home never blanked from this same emission stream.
             let ready = enabled.filter { $0.manifest != nil }
             guard !ready.isEmpty else { return }
-            HomeCatalogSettingsRepository.shared.syncCatalogs(addons: ready)
+            HomeCatalogSettingsRepository.shared.syncCatalogs(addons: ready, settled: false)
         }
         catalogWatcher = FlowWatcherKt.watch(HomeCatalogSettingsRepository.shared.uiState) { [weak self] emitted in
             guard let self, let state = emitted as? HomeCatalogSettingsUiState else { return }

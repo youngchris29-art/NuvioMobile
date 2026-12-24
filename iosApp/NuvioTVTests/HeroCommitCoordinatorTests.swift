@@ -249,6 +249,29 @@ final class HeroCommitCoordinatorTests: XCTestCase {
         }
     }
 
+    /// S3 (BUG-248, row KI = B): a confirmed clear leaves no definition, so the gate releases as
+    /// `noSources`; while the launch burst still holds the rows the publish is held (the old rows
+    /// stay painted), and it publishes once the rows release, with or without a fallback hero.
+    func testS3ClearReleasesNoSourcesAndPublishesOnceRowsRelease() {
+        for heroIsEmpty in [true, false] {
+            XCTAssertEqual(
+                HeroPublishRoute.decide(gateReleased: true, gateReason: "noSources", heroIsEmpty: heroIsEmpty,
+                                        rowsReleased: false),
+                .hold,
+                "rows held by the burst: hold (heroIsEmpty=\(heroIsEmpty))"
+            )
+        }
+        XCTAssertEqual(
+            HeroPublishRoute.decide(gateReleased: true, gateReason: "noSources", heroIsEmpty: true, rowsReleased: true),
+            .noHero
+        )
+        XCTAssertEqual(
+            HeroPublishRoute.decide(gateReleased: true, gateReason: "noSources", heroIsEmpty: false, rowsReleased: true),
+            .evaluateHead,
+            "a collection fallback hero still goes through the coordinator once the rows release"
+        )
+    }
+
     /// The default is the compatibility contract: every existing call site and every publish that
     /// commits a hero reads as "rows follow the hero", which is what the table meant before.
     func testRowsFlagDefaultsToReleased() {

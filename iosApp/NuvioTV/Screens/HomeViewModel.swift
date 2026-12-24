@@ -161,8 +161,39 @@ enum AddonBootstrapRoute: Equatable {
     }
 }
 
+/// S3 (BUG-248): an emission clears Home's and Home Rows' catalog rows only once every enabled
+/// add-on has a manifest and none is loading, none offers a Home catalog, and rows were shown.
+enum CatalogRowsClearRule {
+    struct Inputs: Equatable {
+        let isInitialized: Bool, enabledCount: Int, enabledWithManifest: Int
+        let manifestsPending: Bool, readyCatalogCount: Int
+        static func from(addons: [ManagedAddon], isInitialized: Bool) -> Inputs {
+            let enabled = AddonModelsKt.enabledAddons(addons)
+            return Inputs(isInitialized: isInitialized, enabledCount: enabled.count,
+                          enabledWithManifest: enabled.filter { $0.manifest != nil }.count,
+                          manifestsPending: AddonModelsKt.hasPendingEnabledManifests(addons),
+                          readyCatalogCount: HomeCatalogDefinitionsKt.buildHomeCatalogDefinitions(addons: addons).count)
+        }
+    }
+    static func settled(_ i: Inputs) -> Bool { i.isInitialized && !i.manifestsPending && i.enabledWithManifest == i.enabledCount }
+    static func clear(_ i: Inputs, catalogRowsShown: Bool) -> Bool { settled(i) && i.readyCatalogCount == 0 && catalogRowsShown }
+}
+
+/// S3 seam: the two stores `onAddonsChanged` feeds; tests record the calls.
+protocol HomeCatalogSinks {
+    func syncCatalogs(addons: [ManagedAddon], settled: Bool)
+    func refreshHome(addons: [ManagedAddon], force: Bool)
+}
+
+struct LiveHomeCatalogSinks: HomeCatalogSinks {
+    func syncCatalogs(addons: [ManagedAddon], settled: Bool) { HomeCatalogSettingsRepository.shared.syncCatalogs(addons: addons, settled: settled) }
+    func refreshHome(addons: [ManagedAddon], force: Bool) { HomeRepository.shared.refresh(addons: addons, force: force) }
+}
+
 @MainActor
 final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkRecord {
+    private let sinks: HomeCatalogSinks
+    init(sinks: HomeCatalogSinks = LiveHomeCatalogSinks()) { self.sinks = sinks }
     @Published private(set) var heroItems: [MetaPreview] = []
     @Published private(set) var sections: [HomeCatalogSection] = []
     @Published private(set) var rows: [HomeRow] = [] {
@@ -388,6 +419,8 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
     /// false) apart from an actual add/remove/enable/disable (different manifest set, force: true)
     /// — see `AddonChangeRoute.decide`.
     private var lastManifestSignature = ""
+    /// S3: catalog rows were shown in this session (`CatalogRowsClearRule.clear`).
+    private var catalogRowsShown = false
     /// Wave H (BUG-86): the Swift half of the hero commit protocol — see `HomeHeroCommit.swift`.
     /// Owns the committed head identity/hash and prewarms its artwork before `homeWatcher` assigns
     /// `heroItems`/`sections`. Reset in `stop()` (profile-scoped, like the model itself).
@@ -557,6 +590,7 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
         // for a newly selected empty profile.
         lastRefreshSignature = ""
         lastManifestSignature = ""
+        catalogRowsShown = false
         // BUG-223 review P2-1: profile-scoped too; a switch must not reuse the last profile's count.
         addonBootstrapSettled = false
         addonCatalogCount = 0
@@ -1761,6 +1795,8 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
         #if DEBUG
         applyAddonSeedIfRequested(state)
         #endif
+        let inputs = CatalogRowsClearRule.Inputs.from(addons: state.addons, isInitialized: state.isInitialized)
+        let clearNow = CatalogRowsClearRule.clear(inputs, catalogRowsShown: catalogRowsShown)
         // First run with an empty store → seed Cinemeta, then wait for the next emission. This also
         // catches the repository's pre-bootstrap INITIAL state, which every cold launch delivers
         // here before `AddonRepository.initialize()` runs (the watcher is attached first): it never
@@ -1790,6 +1826,7 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
             if bootstrap == .openRowsNoSources {
                 openRowsForNoSourcesBootstrap()
             }
+            if clearNow { clearCatalogRows() }
             return
         }
 
@@ -1839,6 +1876,7 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
             if bootstrap == .openRowsNoSources {
                 openRowsForNoSourcesBootstrap()
             }
+            if clearNow { clearCatalogRows() }
             return
         }
         addonManifestError = nil
@@ -1854,7 +1892,7 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
             .map { "\($0.manifestUrl)#\($0.displayTitle)" }
             .sorted()
             .joined(separator: "|")
-        let route = AddonChangeRoute.decide(
+        let route: AddonChangeRoute = clearNow ? .refresh : AddonChangeRoute.decide(
             previousManifestSignature: lastManifestSignature,
             manifestSignature: manifestSignature,
             previousTitleSignature: lastRefreshSignature,
@@ -1886,15 +1924,31 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
         // A manifest-set change needs the fetch (`force: true`); a rename-only change asks
         // `HomeRepository.refresh` for its non-forced, metadata-only republish path instead — see
         // `AddonChangeRoute`'s doc comment for why `force: true` cannot take that path.
-        HomeCatalogSettingsRepository.shared.syncCatalogs(addons: ready)
+        sinks.syncCatalogs(addons: ready, settled: clearNow)
         // Codex beta.18 r5 (P2): catalog loading takes over from any no-sources bootstrap wait —
         // Kotlin's gate (and the hero art prewarm) now own the rows release, so the wait's
         // pending completions must not open the Swift gate underneath them.
         noSourcesWaitGeneration += 1
         noSourcesSyncWatcher?.cancel()
         noSourcesSyncWatcher = nil
-        HomeRepository.shared.refresh(addons: ready, force: route == .refresh)
+        sinks.refreshHome(addons: ready, force: route == .refresh)
+        catalogRowsShown = clearNow ? false : (inputs.readyCatalogCount > 0 || catalogRowsShown)
     }
+
+    /// S3: no add-on with catalogs is left (cases a and b); signatures reset as `stop()` does.
+    private func clearCatalogRows() {
+        sinks.syncCatalogs(addons: [], settled: true)
+        sinks.refreshHome(addons: [], force: true)
+        (lastManifestSignature, lastRefreshSignature, catalogRowsShown) = ("", "", false)
+    }
+
+    #if DEBUG
+    /// S3 test seam: delivers an add-on emission; `seedDone` keeps the default seed from running.
+    func debugDeliverAddons(_ state: AddonsUiState, seedDone: Bool) {
+        if seedDone { didSeed = true }
+        onAddonsChanged(state)
+    }
+    #endif
 
     /// BUG-35 (beta.12): a catalog row scrolled into view — ask the shared repo to localize its
     /// leading items (bounded, session-deduped; see `HomeRepository.requestRowEnrichment`).
