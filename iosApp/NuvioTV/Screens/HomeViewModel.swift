@@ -177,6 +177,7 @@ enum CatalogRowsClearRule {
     }
     static func settled(_ i: Inputs) -> Bool { i.isInitialized && !i.manifestsPending && i.enabledWithManifest == i.enabledCount }
     static func clear(_ i: Inputs, catalogRowsShown: Bool) -> Bool { settled(i) && i.readyCatalogCount == 0 && catalogRowsShown }
+    static func rebuild(_ i: Inputs, catalogRowsShown: Bool) -> Bool { i.readyCatalogCount > 0 && !catalogRowsShown }
 }
 
 /// S3 seam: the two stores `onAddonsChanged` feeds; tests record the calls.
@@ -1892,7 +1893,7 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
             .map { "\($0.manifestUrl)#\($0.displayTitle)" }
             .sorted()
             .joined(separator: "|")
-        let route: AddonChangeRoute = clearNow ? .refresh : AddonChangeRoute.decide(
+        let route: AddonChangeRoute = clearNow || CatalogRowsClearRule.rebuild(inputs, catalogRowsShown: catalogRowsShown) ? .refresh : AddonChangeRoute.decide(
             previousManifestSignature: lastManifestSignature,
             manifestSignature: manifestSignature,
             previousTitleSignature: lastRefreshSignature,
@@ -1935,11 +1936,11 @@ final class HomeViewModel: ObservableObject, SessionOwned, ContinueWatchingMarkR
         catalogRowsShown = clearNow ? false : (inputs.readyCatalogCount > 0 || catalogRowsShown)
     }
 
-    /// S3: no add-on with catalogs is left (cases a and b); signatures reset as `stop()` does.
+    /// S3: no add-on with catalogs is left (cases a and b); `CatalogRowsClearRule.rebuild` brings them back.
     private func clearCatalogRows() {
         sinks.syncCatalogs(addons: [], settled: true)
         sinks.refreshHome(addons: [], force: true)
-        (lastManifestSignature, lastRefreshSignature, catalogRowsShown) = ("", "", false)
+        catalogRowsShown = false
     }
 
     #if DEBUG

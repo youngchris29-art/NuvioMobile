@@ -13,6 +13,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * S3 (BUG-248): the settled exception to the `syncCatalogs()` empty-set guard. The tvOS Home
@@ -207,6 +211,50 @@ class HomeCatalogSettingsSettledEmptyTest {
         HomeCatalogSettingsRepository.syncCatalogs(listOf(catalogAddon()))
 
         assertEquals(savedBefore, saved(), "every row's saved order, title and on/off must come back")
+    }
+
+    /**
+     * Codex r1 F2, declined under limit B5: after a clear, Settings' own (unsettled) sync of a
+     * stream-only ready set may normalise and save locally, as a stream-only launch does today. What
+     * Christian was told must still hold: the removed add-on's saved order, title and on/off stay in
+     * the stored payload, and a reinstall restores them.
+     */
+    @Test
+    fun settingsSyncAfterClearKeepsTheRemovedAddonsStoredSettings() {
+        seedCatalogsThenCollection()
+        HomeCatalogSettingsRepository.syncCatalogs(emptyList(), settled = true)
+        assertCleared("clear")
+
+        val streamOnly = ManagedAddon(
+            manifestUrl = "https://example.com/stream-only/manifest.json",
+            manifest = AddonManifest(
+                id = "stream-only", name = "Stream Only", description = "", version = "1.0.0",
+                resources = listOf(AddonResource(name = "stream", types = listOf("movie"))),
+                types = listOf("movie"), catalogs = emptyList(),
+                transportUrl = "https://example.com/stream-only/manifest.json",
+            ),
+            enabled = true,
+        )
+        HomeCatalogSettingsRepository.syncCatalogs(listOf(streamOnly), settled = false)
+        assertTrue(catalogRowKeys().isEmpty(), "the Settings sync must not bring the catalog rows back")
+
+        val stored = Json.parseToJsonElement(HomeCatalogSettingsStorage.loadPayload().orEmpty())
+            .jsonObject.getValue("items").jsonArray
+            .map { it.jsonObject }
+            .associateBy { it.getValue("key").jsonPrimitive.content }
+        fun field(k: String, f: String) = stored[key(k)]?.get(f)?.jsonPrimitive?.content
+        assertTrue(listOf("new", "top", "old").all { key(it) in stored }, "every saved row must stay stored")
+        assertEquals("Fresh Picks", field("new", "customTitle"), "the saved title must stay stored")
+        assertEquals("false", field("old", "enabled"), "the saved off state must stay stored")
+        assertEquals(listOf("new", "top", "old"),
+            listOf("new", "top", "old").sortedBy { field(it, "order")?.toIntOrNull() ?: Int.MAX_VALUE },
+            "the saved order must stay stored")
+
+        HomeCatalogSettingsRepository.syncCatalogs(listOf(catalogAddon(), streamOnly))
+        val restored = HomeCatalogSettingsRepository.uiState.value.items.filterNot { it.isCollection }
+            .associate { it.key to Triple(it.order, it.customTitle, it.enabled) }
+        assertEquals("Fresh Picks", restored.getValue(key("new")).second, "a reinstall restores the title")
+        assertFalse(restored.getValue(key("old")).third, "a reinstall restores the off state")
     }
 
     @Test

@@ -114,6 +114,20 @@ final class HomeViewModelCatalogClearTests: XCTestCase {
         XCTAssertEqual(sinks.drain(), [.sync(urls: [url(cat)], catalogs: 2, settled: false), .refresh(urls: [url(cat)], force: true)])
     }
 
+    /// Codex r1 F3, case c: the same add-on loses its catalogs (same URL and title) and gets them back.
+    func testSameAddonCatalogsGoneThenBackRebuilds() {
+        showCatalogRows([cat, s1])
+        let catEmpty = CatalogRowsClearRuleTests.addon("cat")
+        deliver([catEmpty, s1])
+        let urls = [url(cat), url(s1)].sorted()
+        XCTAssertEqual(sinks.drain(), [.sync(urls: urls, catalogs: 0, settled: true), .refresh(urls: urls, force: true)])
+        deliver([cat, s1])
+        XCTAssertEqual(sinks.drain(), [.sync(urls: urls, catalogs: 2, settled: false), .refresh(urls: urls, force: true)],
+                       "the catalogs coming back under the same URL must rebuild the rows")
+        deliver([catEmpty, s1])
+        XCTAssertEqual(sinks.drain().count, 2, "the latch is up again, so a second loss clears again")
+    }
+
     /// Case a: the last add-on removed.
     func testRemoveLastThenSettledClears() {
         showCatalogRows([cat])

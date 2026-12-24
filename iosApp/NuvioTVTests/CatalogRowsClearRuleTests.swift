@@ -124,6 +124,9 @@ final class CatalogRowsClearRuleTests: XCTestCase {
                     XCTAssertEqual(Rule.settled(i), settled)
                     XCTAssertEqual(Rule.clear(i, catalogRowsShown: shown), settled && catalogs == 0 && shown,
                                    "settled=\(settled) catalogs=\(catalogs) shown=\(shown)")
+                    // Codex r1 F3: rows not shown while a ready add-on offers catalogs always rebuild.
+                    XCTAssertEqual(Rule.rebuild(i, catalogRowsShown: shown), catalogs > 0 && !shown,
+                                   "rebuild settled=\(settled) catalogs=\(catalogs) shown=\(shown)")
                 }
             }
         }
