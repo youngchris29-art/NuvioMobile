@@ -132,6 +132,48 @@ enum O2Source {
         return result
     }
 
+    /// `text` as a Release build compiles it (O3b-m code r2): the lines under `#if DEBUG` (and under the `#else`
+    /// or `#elseif` of `#if !DEBUG`) are left out, and so is every directive line. Any other condition keeps
+    /// both of its sides. Nesting-aware; a comment after a directive is ignored.
+    static func releaseActive(_ text: String) -> String {
+        enum Kind { case debug, notDebug, other }
+        var frames: [(kind: Kind, otherSide: Bool)] = []
+        var kept: [Substring] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            var directive = line.trimmingCharacters(in: .whitespaces)
+            if let comment = directive.range(of: "//") { directive = String(directive[..<comment.lowerBound]) }
+            directive = directive.trimmingCharacters(in: .whitespaces)
+            if directive.hasPrefix("#if") {
+                let condition = directive.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                frames.append((condition == "DEBUG" ? .debug : condition == "!DEBUG" ? .notDebug : .other, false))
+                continue
+            }
+            if directive.hasPrefix("#else") || directive.hasPrefix("#elseif") {
+                if !frames.isEmpty { frames[frames.count - 1].otherSide = true }
+                continue
+            }
+            if directive.hasPrefix("#endif") {
+                if !frames.isEmpty { frames.removeLast() }
+                continue
+            }
+            let compiled = frames.allSatisfy { frame in
+                switch frame.kind {
+                case .debug: return frame.otherSide
+                case .notDebug: return !frame.otherSide
+                case .other: return true
+                }
+            }
+            if compiled { kept.append(line) }
+        }
+        return kept.joined(separator: "\n")
+    }
+
+    /// `text` with every run of whitespace (line breaks included) as one space, so a statement matches whole
+    /// whatever its line wrapping.
+    static func squashed(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     /// A function's body: from the line declaring `signature` to the first line that is exactly `indent}`.
     static func body(of signature: String, in text: String, indent: String = "    ") throws -> Substring {
         let start = try XCTUnwrap(text.range(of: signature), "no \(signature)")

@@ -137,34 +137,53 @@ final class PlayerSaveCallPathTests: XCTestCase {
         // Starts: the flow's two `start:` closures only (the file's load: every tracker; a reappearance: Trakt).
         let loadRun = try XCTUnwrap(O2Source.balanced(mpv, from: try XCTUnwrap(mpv.range(of: "run(trackingFlow.fileLoaded(")).lowerBound))
         let reappearRun = try XCTUnwrap(O2Source.balanced(mpv, from: try XCTUnwrap(mpv.range(of: "run(trackingFlow.reappear()")).lowerBound))
-        // O3b-m: the load's start goes through `MPVTrackingStartGate`. The sessions start in one place,
+        // O3b-m: the load's start goes through `MPVTrackingStartGate`; the sessions start in one place,
         // `fireTrackingStart` (through the chain), and the gate fires only from the load and its three waits.
+        // Every start anchor reads the source as a Release build compiles it (code r2 P2 2: a DEBUG block's
+        // `#endif` moved over the chain call passes a raw count) and matches each gated fire as one whole
+        // statement inside its named body (code r2 P2 1: a fire beside its gate call, not inside it).
+        let release = O2Source.releaseActive(mpv)
+        let flat = O2Source.squashed(release)
         XCTAssertEqual(O2Source.count("startTrackingSessions()", in: mpv), 2, "the declaration and the fire's start")
-        let fire = try O2Source.body(of: "private func fireTrackingStart() {", in: mpv)
-        XCTAssertEqual(O2Source.count("chain.whenIdle { [weak self] in self?.startTrackingSessions() }", in: String(fire)), 1,
-                       "the fire starts the sessions through the chain")
-        XCTAssertEqual(O2Source.count("trackingStartGate.admit()", in: mpv), 1, "one admit")
-        XCTAssertEqual(O2Source.count("if trackingStartGate.admit() { fireTrackingStart() }", in: String(loadRun)), 1,
-                       "the admit and its fire are the load's start")
-        let stage = try O2Source.body(of: "private func publishStartupStage(landingFollows: Bool = false) {", in: mpv)
-        XCTAssertEqual(O2Source.count("trackingStartGate.stageStarted(", in: String(stage)), 1)
-        XCTAssertEqual(O2Source.count("fireTrackingStart()", in: String(stage)), 1, "the stage's fire")
-        let landedFrom = try XCTUnwrap(mpv.range(of: "self.returnSeekFinished(generation: generation, result: .landed("))
-        let landedTo = try XCTUnwrap(mpv.range(of: "guard generation == self.seekGeneration else { return }",
-                                               range: landedFrom.upperBound..<mpv.endIndex))
-        let landing = String(mpv[landedFrom.lowerBound..<landedTo.lowerBound])
-        XCTAssertEqual(O2Source.count("fireTrackingStart()", in: landing), 1, "the landing block's fire")
+        XCTAssertEqual(O2Source.count("startTrackingSessions()", in: flat), 2, "both compiled in Release")
+        XCTAssertEqual(O2Source.squashed(String(try O2Source.body(of: "private func fireTrackingStart() {", in: release))),
+                       "private func fireTrackingStart() { chain.whenIdle { [weak self] in self?.startTrackingSessions() } }",
+                       "in Release the fire is the chain's start of the sessions and nothing else")
+        let releaseLoad = try XCTUnwrap(O2Source.balanced(release,
+                                                          from: try XCTUnwrap(release.range(of: "run(trackingFlow.fileLoaded(")).lowerBound))
+        XCTAssertEqual(O2Source.squashed(String(releaseLoad)),
+                       "run(trackingFlow.fileLoaded(durationSec: state.durationSec, isLive: holdsLiveResume), start: { if trackingStartGate.admit() { fireTrackingStart() } })",
+                       "the load's start is the admit and its fire, and nothing else")
+        XCTAssertEqual(O2Source.count("trackingStartGate.", in: flat), 4, "the admit and the three waits: no other gate call")
+        for call in ["trackingStartGate.admit()", "trackingStartGate.stageStarted(", "self.trackingStartGate.landingWritten()",
+                     "trackingStartGate.checkedLandingWritten()"] {
+            XCTAssertEqual(O2Source.count(call, in: flat), 1, "one \(call)")
+        }
+        let stage = O2Source.squashed(String(try O2Source.body(of: "private func publishStartupStage(landingFollows: Bool = false) {",
+                                                               in: release)))
+        XCTAssertEqual(O2Source.count("if trackingStartGate.stageStarted(landingFollows: landingFollows, checkedLandingPending: returnSeeks.hasLanding && reportedPosition.isHeld) { fireTrackingStart() }",
+                                      in: stage), 1, "the stage's fire is the gate's answer, with the stage's own waits")
+        XCTAssertEqual(O2Source.count("fireTrackingStart()", in: stage), 1, "the stage's one fire")
+        let landedFrom = try XCTUnwrap(release.range(of: "self.returnSeekFinished(generation: generation, result: .landed("))
+        let landedTo = try XCTUnwrap(release.range(of: "guard generation == self.seekGeneration else { return }",
+                                                   range: landedFrom.upperBound..<release.endIndex))
+        let landing = O2Source.squashed(String(release[landedFrom.lowerBound..<landedTo.lowerBound]))
+        XCTAssertEqual(O2Source.count("if self.trackingStartGate.landingWritten() { self.fireTrackingStart() }", in: landing), 1,
+                       "the landing block's fire is the gate's answer")
+        XCTAssertEqual(O2Source.count("fireTrackingStart()", in: landing), 1, "the landing block's one fire")
         let seekLanded = try XCTUnwrap(landing.range(of: "self.reportedPosition.seekLanded(atSec: landed)"))
         let landingFire = try XCTUnwrap(landing.range(of: "if self.trackingStartGate.landingWritten() { self.fireTrackingStart() }"))
         XCTAssertLessThan(seekLanded.lowerBound, landingFire.lowerBound, "the landing is written before the gate hears it")
-        let outcome = try O2Source.body(of: "fileprivate func applyReturnSeekOutcome(", in: mpv)
+        let outcome = O2Source.squashed(String(try O2Source.body(of: "fileprivate func applyReturnSeekOutcome(", in: release)))
+        XCTAssertEqual(O2Source.count("if trackingStartGate.checkedLandingWritten() { fireTrackingStart() }", in: outcome), 1,
+                       "the checked outcome's fire is the gate's answer")
+        XCTAssertEqual(O2Source.count("fireTrackingStart()", in: outcome), 1, "the checked outcome's one fire")
         let reached = try XCTUnwrap(outcome.range(of: "case .cancelled: reportedPosition.reached("))
         let checkedFire = try XCTUnwrap(outcome.range(of: "if trackingStartGate.checkedLandingWritten() { fireTrackingStart() }"))
         XCTAssertLessThan(reached.lowerBound, checkedFire.lowerBound, "the outcome is in the position before the gate hears it")
-        XCTAssertEqual(O2Source.count("fireTrackingStart()", in: String(outcome)), 1, "the checked outcome's fire")
-        XCTAssertEqual(O2Source.count("fireTrackingStart()", in: String(loadRun)), 1, "the load's fire")
         XCTAssertEqual(O2Source.count("fireTrackingStart()", in: mpv), 5,
                        "the declaration, the load, the stage, the landing block and the checked outcome: no other fire")
+        XCTAssertEqual(O2Source.count("fireTrackingStart()", in: flat), 5, "all five compiled in Release")
         let startSessions = try O2Source.body(of: "private func startTrackingSessions()", in: mpv)
         XCTAssertEqual(O2Source.count("startTraktScrobble()", in: mpv), 3, "the declaration, the sessions' start, the reappearance")
         XCTAssertEqual(O2Source.count("startTraktScrobble()", in: String(startSessions)), 1)
