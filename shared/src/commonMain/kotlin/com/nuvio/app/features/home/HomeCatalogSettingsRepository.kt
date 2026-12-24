@@ -124,8 +124,8 @@ object HomeCatalogSettingsRepository {
 
     private var hasLoaded = false
     private var definitions: List<HomeCatalogDefinition> = emptyList()
-    /** S3 (r2): definitions a settled clear removed; export still resolves their rows' ids exactly. */
-    private var clearedDefinitions: List<HomeCatalogDefinition> = emptyList()
+    /** S3 (r2, r3): the last non-empty definitions, which export reads alone; a settled clear keeps them. */
+    @kotlin.concurrent.Volatile internal var exportDefinitions: List<HomeCatalogDefinition> = emptyList()
     private var collectionDefinitions: List<CollectionCatalogDefinition> = emptyList()
 
     /**
@@ -192,7 +192,7 @@ object HomeCatalogSettingsRepository {
         hideCatalogUnderline = false
         hideDiscover = false
         definitions = emptyList()
-        clearedDefinitions = emptyList()
+        exportDefinitions = emptyList()
         collectionDefinitions = emptyList()
         collectionContentSignature = ""
         _uiState.value = HomeCatalogSettingsUiState()
@@ -201,7 +201,7 @@ object HomeCatalogSettingsRepository {
     fun clearLocalState() {
         hasLoaded = false
         definitions = emptyList()
-        clearedDefinitions = emptyList()
+        exportDefinitions = emptyList()
         collectionDefinitions = emptyList()
         collectionContentSignature = ""
         synchronized(preferencesMutationLock) { preferences = emptyMap() }
@@ -226,7 +226,7 @@ object HomeCatalogSettingsRepository {
             log.w { "syncCatalogs() — ignored an empty definition set; keeping ${definitions.size} known catalogs (transient addon emission must not blank Home Rows)" }
             return
         }
-        if (settled && incomingDefinitions.isEmpty()) clearedDefinitions = clearedDefinitions + definitions
+        if (incomingDefinitions.isNotEmpty()) exportDefinitions = incomingDefinitions
         definitions = incomingDefinitions
         collectionDefinitions = buildCollectionDefinitions(CollectionRepository.collections.value)
         // A settled empty set drops the catalog rows and writes nothing: no normalising, no save,
@@ -795,7 +795,7 @@ object HomeCatalogSettingsRepository {
 
     fun exportToSyncPayload(): SyncHomeCatalogPayload {
         ensureLoaded()
-        val catalogDefinitionsByKey = (clearedDefinitions + definitions).associateBy { it.key }
+        val catalogDefinitionsByKey = exportDefinitions.associateBy { it.key }
         val collectionDefinitionsByKey = collectionDefinitions.associateBy { it.key }
         val items = preferences.values.sortedBy { it.order }.map { pref ->
             val catalogDefinition = catalogDefinitionsByKey[pref.key]

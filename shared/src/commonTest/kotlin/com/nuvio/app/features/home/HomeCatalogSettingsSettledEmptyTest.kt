@@ -385,4 +385,59 @@ class HomeCatalogSettingsSettledEmptyTest {
                 "$reset: the next profile must not see the previous profile's cleared definitions")
         }
     }
+
+    // MARK: Codex r3: one export snapshot, bounded, and no change without a clear
+
+    @Test
+    fun clearReenableCyclesKeepOneSnapshotAndExactExport() {
+        val a = addonWith("foo:sub", "movie:hd" to "top:new", "movie" to "top")
+        val b = addonWith("bar", "series" to "pop:all")
+        val expected = (buildHomeCatalogDefinitions(listOf(a)) + buildHomeCatalogDefinitions(listOf(b)))
+            .associate { it.key to Triple(it.key.removeSuffix(":${it.type}:${it.catalogId}"), it.type, it.catalogId) }
+        repeat(20) { cycle ->
+            val current = if (cycle % 2 == 0) listOf(a) else listOf(a, b)
+            HomeCatalogSettingsRepository.syncCatalogs(current)
+            assertEquals(buildHomeCatalogDefinitions(current), HomeCatalogSettingsRepository.exportDefinitions,
+                "cycle $cycle: the snapshot equals the current definitions")
+            HomeCatalogSettingsRepository.syncCatalogs(emptyList(), settled = true)
+            assertEquals(buildHomeCatalogDefinitions(current), HomeCatalogSettingsRepository.exportDefinitions,
+                "cycle $cycle: a clear keeps the snapshot, replaced never appended")
+            for ((k, ids) in exportedCatalogRows()) {
+                if (k in buildHomeCatalogDefinitions(current).map { it.key }) {
+                    assertEquals(expected.getValue(k), ids, "cycle $cycle: $k exports exactly")
+                }
+            }
+        }
+    }
+
+    /**
+     * With no settled clear, export is exactly what the base computes from `definitions`: a row
+     * whose key the accepted definitions know takes their ids, any other row the key split.
+     */
+    @Test
+    fun withoutASettledClearExportMatchesTheBase() {
+        val pool = listOf(
+            addonWith("plain", "movie" to "top"),
+            addonWith("foo:sub", "movie:hd" to "top:new"),
+            addonWith("baz", "series" to "a:b"),
+            addonWith("stream-only"),
+        )
+        var accepted: List<HomeCatalogDefinition> = emptyList()
+        var seed = 7
+        fun next(n: Int): Int { seed = (seed * 1103515245 + 12345) and 0x7fffffff; return seed % n }
+        repeat(200) { step ->
+            val incoming = pool.filter { next(2) == 0 }
+            HomeCatalogSettingsRepository.syncCatalogs(incoming)
+            val defs = buildHomeCatalogDefinitions(incoming)
+            if (defs.isNotEmpty() || accepted.isEmpty()) accepted = defs   // the base guard
+            val byKey = accepted.associateBy { it.key }
+            for (item in HomeCatalogSettingsRepository.exportToSyncPayload().items.filterNot { it.isCollection }) {
+                val def = byKey[item.key]
+                val parts = item.key.split(':', limit = 3)
+                val want = if (def != null) Triple(item.key.removeSuffix(":${def.type}:${def.catalogId}"), def.type, def.catalogId)
+                    else Triple(parts.getOrElse(0) { "" }, parts.getOrElse(1) { "" }, parts.getOrElse(2) { "" })
+                assertEquals(want, Triple(item.addonId, item.type, item.catalogId), "step $step: ${item.key}")
+            }
+        }
+    }
 }
