@@ -402,6 +402,12 @@ final class MPVTVPlayerViewController: UIViewController {
     /// Code r4-2: bound to the creation owner, so a stop deferred behind an in-flight start (also one the
     /// tracker chain keeps alive after this controller went) is refused after an identity change.
     private lazy var trackerScrobble = TrackerScrobbleSession(context: context, owner: creationOwner)
+    /// O3b-m: both starts wait for `started` and for the position the start reads (`MPVTrackingStartGate`).
+    private var trackingStartGate = MPVTrackingStartGate()
+    #if DEBUG
+    /// `debug.mpvStaleClockUntilTrackerStart` ends here, when the gate fires (not when the start runs).
+    private var debugTrackingStartFired = false
+    #endif
     /// Code r6-3: the Trakt start / stop pair, ordered like the other trackers and bound to the owner.
     private lazy var traktOrder = TraktScrobbleOrder(owner: creationOwner)
     /// Main: the provider fetch and the chapter-derived intervals, re-merged into `skipPlanner`,
@@ -1692,7 +1698,7 @@ final class MPVTVPlayerViewController: UIViewController {
         // (Every controller of the screen, r4 re-read: a local retry may follow a replaced controller
         // whose stops are still settling; an idle chain runs it at once.)
         run(trackingFlow.fileLoaded(durationSec: state.durationSec, isLive: holdsLiveResume), start: {
-            chain.whenIdle { [weak self] in self?.startTrackingSessions() }
+            if trackingStartGate.admit() { fireTrackingStart() }
         })
         applyReturnTuningAfterLoad()
         armReturnSubtitleDeadline()
@@ -1954,7 +1960,15 @@ final class MPVTVPlayerViewController: UIViewController {
 
     /// `atSec`: the position the teardown latch chose (the held one when replaced, r3-3); every stop
     /// below uses it, never `state.positionSec` directly.
-    /// Trakt and the other trackers, after `onFileLoaded` (a return start: once the chain is idle).
+    /// The gate's one fire: a return-started controller still starts only once the chain is idle.
+    private func fireTrackingStart() {
+        #if DEBUG
+        debugTrackingStartFired = true
+        #endif
+        chain.whenIdle { [weak self] in self?.startTrackingSessions() }
+    }
+
+    /// Trakt and the other trackers, once the gate fires (a return start: once the chain is idle).
     private func startTrackingSessions() {
         guard mpv != nil, !traktSessionClosed else { return }
         startTraktScrobble()
@@ -1962,6 +1976,9 @@ final class MPVTVPlayerViewController: UIViewController {
         // owner is the current identity.
         if parkBox.allows(.trackerWrite, issuedGeneration: parkBox.generation),
            returnHandoff == nil || creationOwner == PlaybackIdentity.current() {
+            #if DEBUG
+            state.seekProbe.trackerStart = reportedOrClockSec
+            #endif
             trackerScrobble.start(positionSec: reportedOrClockSec, durationSec: state.durationSec)
         } else {
             print("[MPVReturn] tracker start refused parked=\(parkBox.parked ? 1 : 0)")
@@ -2843,9 +2860,17 @@ final class MPVTVPlayerViewController: UIViewController {
             print("[Live] mpv: live (reported=\(reportsLive) grew=\(durationGrowth.grew)): no resume or tracker progress")
             if savedResumeThisSession { undoSessionResumeSaves() }
         }
+        #if DEBUG
+        let debugStaleSec = state.positionSec
+        #endif
         if state.positionSec != position { state.positionSec = position }
         reportedPosition.clockSample(position)
         #if DEBUG
+        // O3b-m UI legs: the published clock stays put until the gate fires, so a start read before the
+        // landing reads the pre-seek clock whatever the poll's timing.
+        if UserDefaults.standard.bool(forKey: "debug.mpvStaleClockUntilTrackerStart"), !debugTrackingStartFired {
+            state.positionSec = debugStaleSec
+        }
         debugReturnTick(positionSec: position)
         #endif
         // Paused → playing without input (the pause-card-off rule left no hide timer armed):
@@ -4244,7 +4269,7 @@ final class MPVTVPlayerViewController: UIViewController {
                 // below clears it. Strong hop (the BUG-141 rule); a few per file, never per frame.
                 let completes = self.startedSeekGeneration
                 DispatchQueue.main.async {
-                    if self.startupStages.playbackRestart(completesSeek: completes) { self.publishStartupStage() }
+                    if self.startupStages.playbackRestart(completesSeek: completes) { self.publishStartupStage(landingFollows: completes != nil) }
                 }
             }
             if id == MPV_EVENT_PLAYBACK_RESTART, let generation = self.startedSeekGeneration {
@@ -4257,9 +4282,15 @@ final class MPVTVPlayerViewController: UIViewController {
                 NSLog("[SeekProbe] restart gen=%ld landed=%.3f", generation, landed)
                 #endif
                 DispatchQueue.main.async {
+                    #if DEBUG
+                    // O3b-m UI leg: every landing of a checked return reads 30 s past the real one.
+                    let landed = MPVReturnDebug.fault == "offTargetReturnLandings" && self.returnSeeks.hasLanding
+                        && self.returnStartPending && landed.isFinite ? landed + 30 : landed
+                    #endif
                     // spec-mpv-return §3.5: a return start's landing is checked first (own generation).
                     self.returnSeekFinished(generation: generation, result: .landed(atSec: landed.isFinite ? landed : nil))
                     if landed.isFinite { self.reportedPosition.seekLanded(atSec: landed) }
+                    if self.trackingStartGate.landingWritten() { self.fireTrackingStart() }
                     // The preview playhead hands back to the real position on a commit's first
                     // landing, whether or not the planner guard below passes.
                     self.transportInput.seekLandedForCommit(generation: generation)
@@ -4423,7 +4454,7 @@ final class MPVTVPlayerViewController: UIViewController {
     }
 
     /// B24 (main thread): mirror the reducer's stage into the screen state and log the change.
-    private func publishStartupStage() {
+    private func publishStartupStage(landingFollows: Bool = false) {
         let stage = startupStages.stage
         state.startupStage = stage
         if stage.isStarted {
@@ -4435,6 +4466,10 @@ final class MPVTVPlayerViewController: UIViewController {
             }
             applyPauseAfterFirstFrameIfPending()
             returnStartedNoted()
+            if trackingStartGate.stageStarted(landingFollows: landingFollows,
+                                              checkedLandingPending: returnSeeks.hasLanding && reportedPosition.isHeld) {
+                fireTrackingStart()
+            }
         }
         let t = ProcessInfo.processInfo.systemUptime - loadingStartUptime
         print("[Loading] engine=mpv stage=\(stage.logToken) t=+\(String(format: "%.2f", t))s")
@@ -5439,6 +5474,7 @@ extension MPVTVPlayerViewController {
             case .offTarget(let x): reportedPosition.reached(x.map { .at($0) } ?? .unknown)
             case .cancelled: reportedPosition.reached(returnSeeks.inFlight.map { .at($0.targetSec) } ?? .unknown)
             }
+            if trackingStartGate.checkedLandingWritten() { fireTrackingStart() }
             completeStartDeadline("landing")
             let t = ProcessInfo.processInfo.systemUptime
             switch completion {

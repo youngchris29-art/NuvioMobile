@@ -145,8 +145,12 @@ final class LivePlaybackRecorderBackend: PlaybackRecorderBackend {
                          percent: Double, completion: (@MainActor () -> Void)?) {
         guard let live = targets as? LiveTargets else { return }
         let wire: TrackingScrobbleAction = action == .start ? .start : .stop
+        #if DEBUG
+        let to = TrackerScrobblePolicy.recipients(live.recipients, action: action, percent: percent) { $0.providerId.storageId }
+        print("[TrackerScrobble] \(wire.wireValue) pct=\(String(format: "%.1f", percent)) to=\(to.map { $0.providerId.storageId }.joined(separator: ","))")
+        #endif
         TrackingScrobbleCoordinatorKt.dispatchTrackingScrobble(
-            scrobblers: live.recipients,
+            scrobblers: TrackerScrobblePolicy.recipients(live.recipients, action: action, percent: percent) { $0.providerId.storageId },
             owner: owner,
             action: wire,
             event: TrackingScrobbleEvent(media: live.media, progressPercent: percent)
@@ -525,6 +529,13 @@ enum TrackerScrobblePolicy {
     static func stopPercent(positionSec: Double, durationSec: Double, isLive: Bool) -> Double {
         if isLive || WatchingPoliciesKt.isShortPlaceholderDuration(durationMs: millis(durationSec)) { return 0 }
         return percent(positionSec: positionSec, durationSec: durationSec)
+    }
+
+    /// O3b-m (KK = A): a start at 80 % or more does not go to MDBList; the stop still goes to everyone.
+    static func recipients<T>(_ all: [T], action: TrackerScrobbleDispatch, percent: Double,
+                              storageId: (T) -> String) -> [T] {
+        guard action == .start, percent >= 80 else { return all }
+        return all.filter { storageId($0).caseInsensitiveCompare(TrackingProviderId.mdblist.storageId) != .orderedSame }
     }
 
     static func percent(positionSec: Double, durationSec: Double) -> Double {

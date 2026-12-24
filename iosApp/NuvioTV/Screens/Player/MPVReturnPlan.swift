@@ -296,6 +296,8 @@ nonisolated struct MPVReturnReportedPosition: Sendable, Equatable {
     enum Reached: Sendable, Equatable { case at(Double), unknown }
 
     private(set) var phase: Phase
+    /// O3b-m: the held start has no outcome yet.
+    var isHeld: Bool { if case .held = phase { return true }; return false }
 
     /// A clock sample within this neighbourhood of a landing has caught up.
     static let catchUpBeforeSec = 1.0

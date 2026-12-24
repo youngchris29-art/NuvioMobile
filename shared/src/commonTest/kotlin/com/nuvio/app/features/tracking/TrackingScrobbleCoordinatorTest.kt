@@ -16,6 +16,21 @@ class TrackingScrobbleCoordinatorTest {
     // O2 B1b: the fan-out takes the viewing's owner; its seek form went with `scrobbleSeek` (2.6.12 item 5).
     private val owner = PlaybackOwner(ProfileRef(AccountKey.Account("user-fake"), 2, Incarnation.Server("srv-fake-2")))
 
+    /** O3b-m: an empty recipient list (MDBList the only recipient, left out by the start band) completes with no failures. */
+    @Test
+    fun anEmptyRecipientListCompletesWithNoFailures() = runBlocking {
+        val failures = dispatchTrackingScrobble(
+            scrobblers = emptyList(),
+            owner = owner,
+            action = TrackingScrobbleAction.START,
+            event = TrackingScrobbleEvent(
+                media = TrackingMediaReference(kind = TrackingMediaKind.MOVIE, ids = TrackingExternalIds(imdb = "tt0111161")),
+                progressPercent = 90.0,
+            ),
+        )
+        assertEquals(emptyList(), failures)
+    }
+
     @Test
     fun `fanout isolates one provider failure`() = runBlocking {
         val successful = FakeScrobbler(TrackingProviderId.TRAKT)
