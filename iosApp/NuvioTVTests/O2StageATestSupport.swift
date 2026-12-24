@@ -132,11 +132,12 @@ enum O2Source {
         return result
     }
 
-    /// `text` as a Release build compiles it (O3b-m code r2): the lines under `#if DEBUG` (and under the `#else`
-    /// or `#elseif` of `#if !DEBUG`) are left out, and so is every directive line. Any other condition keeps
-    /// both of its sides. Nesting-aware; a comment after a directive is ignored.
+    /// `text` as a Release build for the Apple TV device compiles it (O3b-m code r2 and r3): the lines under
+    /// `#if DEBUG` and `#if targetEnvironment(simulator)` (and under the `#else` or `#elseif` of their negations)
+    /// are left out, and so is every directive line. Any other condition keeps both of its sides. Nesting-aware;
+    /// a comment after a directive is ignored.
     static func releaseActive(_ text: String) -> String {
-        enum Kind { case debug, notDebug, other }
+        enum Kind { case off, on, other }   // off: false on the device in Release; on: true there
         var frames: [(kind: Kind, otherSide: Bool)] = []
         var kept: [Substring] = []
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -145,7 +146,9 @@ enum O2Source {
             directive = directive.trimmingCharacters(in: .whitespaces)
             if directive.hasPrefix("#if") {
                 let condition = directive.dropFirst(3).trimmingCharacters(in: .whitespaces)
-                frames.append((condition == "DEBUG" ? .debug : condition == "!DEBUG" ? .notDebug : .other, false))
+                let kind: Kind = ["DEBUG", "targetEnvironment(simulator)"].contains(condition) ? .off
+                    : ["!DEBUG", "!targetEnvironment(simulator)"].contains(condition) ? .on : .other
+                frames.append((kind, false))
                 continue
             }
             if directive.hasPrefix("#else") || directive.hasPrefix("#elseif") {
@@ -158,8 +161,8 @@ enum O2Source {
             }
             let compiled = frames.allSatisfy { frame in
                 switch frame.kind {
-                case .debug: return frame.otherSide
-                case .notDebug: return !frame.otherSide
+                case .off: return frame.otherSide
+                case .on: return !frame.otherSide
                 case .other: return true
                 }
             }

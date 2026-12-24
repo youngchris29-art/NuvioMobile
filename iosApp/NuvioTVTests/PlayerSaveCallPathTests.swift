@@ -139,9 +139,9 @@ final class PlayerSaveCallPathTests: XCTestCase {
         let reappearRun = try XCTUnwrap(O2Source.balanced(mpv, from: try XCTUnwrap(mpv.range(of: "run(trackingFlow.reappear()")).lowerBound))
         // O3b-m: the load's start goes through `MPVTrackingStartGate`; the sessions start in one place,
         // `fireTrackingStart` (through the chain), and the gate fires only from the load and its three waits.
-        // Every start anchor reads the source as a Release build compiles it (code r2 P2 2: a DEBUG block's
-        // `#endif` moved over the chain call passes a raw count) and matches each gated fire as one whole
-        // statement inside its named body (code r2 P2 1: a fire beside its gate call, not inside it).
+        // Every start anchor reads the source as a device Release build compiles it (code r2 P2 2 and r3 P2 1:
+        // a DEBUG block's `#endif` moved over the chain call, or a simulator-only wrap, passes a raw count) and
+        // matches each gated fire as one whole statement inside its named body (code r2 P2 1, r3 P2 2).
         let release = O2Source.releaseActive(mpv)
         let flat = O2Source.squashed(release)
         XCTAssertEqual(O2Source.count("startTrackingSessions()", in: mpv), 2, "the declaration and the fire's start")
@@ -164,6 +164,12 @@ final class PlayerSaveCallPathTests: XCTestCase {
         XCTAssertEqual(O2Source.count("if trackingStartGate.stageStarted(landingFollows: landingFollows, checkedLandingPending: returnSeeks.hasLanding && reportedPosition.isHeld) { fireTrackingStart() }",
                                       in: stage), 1, "the stage's fire is the gate's answer, with the stage's own waits")
         XCTAssertEqual(O2Source.count("fireTrackingStart()", in: stage), 1, "the stage's one fire")
+        // Code r3 P2 2: the gate hears the stage only once playback has started, so the gated statement sits
+        // inside the `isStarted` branch (the branch closes at the function's own indentation plus four).
+        let started = O2Source.squashed(String(try O2Source.body(of: "if stage.isStarted {", in: String(try O2Source.body(
+            of: "private func publishStartupStage(landingFollows: Bool = false) {", in: release)), indent: "        ")))
+        XCTAssertEqual(O2Source.count("if trackingStartGate.stageStarted(landingFollows: landingFollows, checkedLandingPending: returnSeeks.hasLanding && reportedPosition.isHeld) { fireTrackingStart() }",
+                                      in: started), 1, "the stage's gated fire is inside the started branch")
         let landedFrom = try XCTUnwrap(release.range(of: "self.returnSeekFinished(generation: generation, result: .landed("))
         let landedTo = try XCTUnwrap(release.range(of: "guard generation == self.seekGeneration else { return }",
                                                    range: landedFrom.upperBound..<release.endIndex))

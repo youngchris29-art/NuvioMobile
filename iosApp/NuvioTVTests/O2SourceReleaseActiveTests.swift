@@ -2,7 +2,7 @@ import XCTest
 @testable import NuvioTV
 
 /// `O2Source.releaseActive` and `O2Source.squashed`, the readers the O3b-m start anchors use
-/// (PlayerSaveCallPathTests): the source as a Release build compiles it, and a statement matched whatever
+/// (PlayerSaveCallPathTests): the source as a Release build for the device compiles it, and a statement matched whatever
 /// its wrapping.
 final class O2SourceReleaseActiveTests: XCTestCase {
     func testADebugBlockIsLeftOut() {
@@ -22,7 +22,18 @@ final class O2SourceReleaseActiveTests: XCTestCase {
     }
 
     func testAnotherConditionKeepsBothSides() {
-        XCTAssertEqual(O2Source.releaseActive("#if targetEnvironment(simulator)\ns\n#else\nd\n#endif\nc"), "s\nd\nc")
+        XCTAssertEqual(O2Source.releaseActive("#if os(tvOS)\nt\n#else\no\n#endif\nc"), "t\no\nc")
+    }
+
+    /// Code r3: the anchors read the device's Release text, so a simulator-only line is left out.
+    func testASimulatorOnlyLineIsLeftOut() {
+        XCTAssertEqual(O2Source.releaseActive("#if targetEnvironment(simulator)\ns\n#else\nd\n#endif\nc"), "d\nc")
+        let wrapped = "func f() {\n    #if targetEnvironment(simulator)\n    call()\n    #endif\n}"
+        XCTAssertEqual(O2Source.squashed(O2Source.releaseActive(wrapped)), "func f() { }")
+    }
+
+    func testADeviceOnlyLineIsKept() {
+        XCTAssertEqual(O2Source.releaseActive("#if !targetEnvironment(simulator)\nd\n#else\ns\n#endif\nc"), "d\nc")
     }
 
     func testNestingIsFollowed() {
