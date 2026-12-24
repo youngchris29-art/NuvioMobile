@@ -124,8 +124,9 @@ object HomeCatalogSettingsRepository {
 
     private var hasLoaded = false
     private var definitions: List<HomeCatalogDefinition> = emptyList()
-    /** S3 (r2, r3): the last non-empty definitions, which export reads alone; a settled clear keeps them. */
-    @kotlin.concurrent.Volatile internal var exportDefinitions: List<HomeCatalogDefinition> = emptyList()
+    /** S3 (BUG-248, KD = B): a settled empty set hides the catalog rows and keeps [definitions]. */
+    @kotlin.concurrent.Volatile private var catalogRowsHidden = false
+    private val hiddenCatalogKeys: Set<String> get() = if (catalogRowsHidden) definitions.mapTo(mutableSetOf()) { it.key } else emptySet()
     private var collectionDefinitions: List<CollectionCatalogDefinition> = emptyList()
 
     /**
@@ -192,7 +193,6 @@ object HomeCatalogSettingsRepository {
         hideCatalogUnderline = false
         hideDiscover = false
         definitions = emptyList()
-        exportDefinitions = emptyList()
         collectionDefinitions = emptyList()
         collectionContentSignature = ""
         _uiState.value = HomeCatalogSettingsUiState()
@@ -201,7 +201,6 @@ object HomeCatalogSettingsRepository {
     fun clearLocalState() {
         hasLoaded = false
         definitions = emptyList()
-        exportDefinitions = emptyList()
         collectionDefinitions = emptyList()
         collectionContentSignature = ""
         synchronized(preferencesMutationLock) { preferences = emptyMap() }
@@ -216,22 +215,30 @@ object HomeCatalogSettingsRepository {
     fun syncCatalogs(addons: List<ManagedAddon>, settled: Boolean = false) {
         ensureLoaded()
         val incomingDefinitions = buildHomeCatalogDefinitions(addons)
-        if (!shouldReplaceCatalogDefinitions(definitions.size, incomingDefinitions.size, settled)) {
-            // Still refuses every empty set while definitions are held (Codex 2026-08-29): one at
-            // launch or while manifests load must not blank Home Rows. The one exception (S3,
-            // BUG-248) is an empty set the caller marks `settled`: every enabled add-on has its
-            // manifest, none loading, and none offers a catalog. Only the tvOS Home handler marks
-            // one; composeApp and Settings never do. Profile switches and wipes still clear through
-            // onProfileChanged()/clearLocalState().
+        if (settled && incomingDefinitions.isEmpty()) {
+            // S3 (BUG-248): every enabled add-on answered and none offers a catalog. Hide the rows,
+            // keep [definitions] and write nothing, so a reinstall finds every saved setting.
+            catalogRowsHidden = true
+            publish()
+            return
+        }
+        if (!shouldReplaceCatalogDefinitions(definitions.size, incomingDefinitions.size)) {
+            // Deliberate tradeoff (Codex 2026-08-29, declined twice): yes, this also rejects the
+            // one LEGITIMATE empty — the user removing/disabling their last addon mid-session,
+            // whose dead rows then linger in Home Rows. But `definitions` is session-scoped
+            // in-memory state: the very next launch starts empty and shows the true empty state,
+            // while ACCEPTING empties here reopens the blank-pane clobber this guard exists for
+            // (no caller can distinguish "last addon removed" from "manifests not fetched yet"
+            // without new cross-layer plumbing). Stale-for-a-session beats blank-forever; profile
+            // switches and wipes clear through onProfileChanged()/clearLocalState() as before.
+            // S3 (BUG-248): tvOS Home now tells that case apart and marks it `settled` (above).
             log.w { "syncCatalogs() — ignored an empty definition set; keeping ${definitions.size} known catalogs (transient addon emission must not blank Home Rows)" }
             return
         }
-        if (incomingDefinitions.isNotEmpty()) exportDefinitions = incomingDefinitions
+        catalogRowsHidden = false
         definitions = incomingDefinitions
         collectionDefinitions = buildCollectionDefinitions(CollectionRepository.collections.value)
-        // A settled empty set drops the catalog rows and writes nothing: no normalising, no save,
-        // so a reinstall or a re-enable finds every saved order, title and on/off (S3, row KD = B).
-        if (definitions.isEmpty() && (settled || collectionDefinitions.isEmpty())) {
+        if (definitions.isEmpty() && collectionDefinitions.isEmpty()) {
             publish()
             return
         }
@@ -453,13 +460,12 @@ object HomeCatalogSettingsRepository {
 
     fun moveByIndex(fromIndex: Int, toIndex: Int) {
         ensureLoaded()
-        val allKeys = allOrderedKeys()
-        if (allKeys.isEmpty()) return
-        if (fromIndex !in allKeys.indices || toIndex !in allKeys.indices) return
-        if (fromIndex == toIndex) return
-        val orderedKeys = allKeys.toMutableList()
-        orderedKeys.add(toIndex, orderedKeys.removeAt(fromIndex))
         synchronized(preferencesMutationLock) {
+            // UI indices count the rows the list shows (S3: hidden catalog rows are not among them).
+            val orderedKeys = reorderedAroundHidden(allOrderedKeys(), hiddenCatalogKeys) { shown ->
+                if (fromIndex !in shown.indices || toIndex !in shown.indices || fromIndex == toIndex) null
+                else shown.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
+            } ?: return
             val updatedPreferences = preferences.toMutableMap()
             orderedKeys.forEachIndexed { index, itemKey ->
                 val current = updatedPreferences[itemKey] ?: return@forEachIndexed
@@ -485,7 +491,7 @@ object HomeCatalogSettingsRepository {
         val changed = synchronized(preferencesMutationLock) {
             val current = allOrderedKeys()
             val pinned = collectionDefinitions.filter { it.isPinnedToTop }.map { it.key }.toSet()
-            val restored = restoredCatalogOrder(current, key, predecessors, pinned)
+            val restored = reorderedAroundHidden(current, hiddenCatalogKeys) { restoredCatalogOrder(it, key, predecessors, pinned) }
             if (restored == null || restored == current) {
                 false
             } else {
@@ -668,9 +674,9 @@ object HomeCatalogSettingsRepository {
         preferences = normalized.toMap()
     }
 
-    private fun publish() {
+    private fun publish() = synchronized(preferencesMutationLock) {
         val collectionMap = collectionDefinitions.associateBy { it.key }
-        val catalogItems = definitions
+        val catalogItems = definitions.takeUnless { catalogRowsHidden }.orEmpty()
             .map { definition ->
                 val preference = preferences[definition.key]
                 HomeCatalogSettingsItem(
@@ -771,7 +777,7 @@ object HomeCatalogSettingsRepository {
         val changed = synchronized(preferencesMutationLock) {
             val current = allOrderedKeys()
             val pinned = collectionDefinitions.filter { it.isPinnedToTop }.map { it.key }.toSet()
-            val stepped = steppedCatalogOrder(current, key, direction, pinned)
+            val stepped = reorderedAroundHidden(current, hiddenCatalogKeys) { steppedCatalogOrder(it, key, direction, pinned) }
             if (stepped == null) {
                 false
             } else {
@@ -795,7 +801,7 @@ object HomeCatalogSettingsRepository {
 
     fun exportToSyncPayload(): SyncHomeCatalogPayload {
         ensureLoaded()
-        val catalogDefinitionsByKey = exportDefinitions.associateBy { it.key }
+        val catalogDefinitionsByKey = definitions.associateBy { it.key }
         val collectionDefinitionsByKey = collectionDefinitions.associateBy { it.key }
         val items = preferences.values.sortedBy { it.order }.map { pref ->
             val catalogDefinition = catalogDefinitionsByKey[pref.key]
@@ -1063,9 +1069,8 @@ internal fun collectionsHeroContentSignature(collections: List<Collection>): Str
 /// EMPTY set (an addon emission whose manifests haven't loaded yet, a removal pass, a
 /// mid-bootstrap snapshot) must never wipe a non-empty set — profile switches and account wipes
 /// clear definitions through onProfileChanged()/clearLocalState(), never through syncCatalogs().
-/// The exception is a [settled] empty set (S3): every enabled add-on answered and none has a catalog.
-internal fun shouldReplaceCatalogDefinitions(currentCount: Int, incomingCount: Int, settled: Boolean = false): Boolean =
-    incomingCount > 0 || currentCount == 0 || settled
+internal fun shouldReplaceCatalogDefinitions(currentCount: Int, incomingCount: Int): Boolean =
+    incomingCount > 0 || currentCount == 0
 
 /**
  * Add-ons hub v2 (Stage A review): the order with [key] moved to just after the last of
@@ -1084,6 +1089,22 @@ internal fun restoredCatalogOrder(
     val belowPins = rest.indexOfLast { it in pinned } + 1
     val target = maxOf(anchor + 1, belowPins).coerceAtMost(rest.size)
     return rest.toMutableList().apply { add(target, key) }
+}
+
+/**
+ * S3 (BUG-248): [reorder] applied to the keys of [full] not in [hidden], then put back so every
+ * hidden key keeps its index; with nothing hidden, exactly `reorder(full)`. Null when [reorder]
+ * returns null or anything but a permutation of the shown keys.
+ */
+internal fun reorderedAroundHidden(
+    full: List<String>,
+    hidden: Set<String>,
+    reorder: (List<String>) -> List<String>?,
+): List<String>? {
+    val shown = full.filterNot { it in hidden }
+    val reordered = reorder(shown)?.takeIf { it.sorted() == shown.sorted() } ?: return null
+    val next = reordered.iterator()
+    return full.map { if (it in hidden) it else next.next() }
 }
 
 /**

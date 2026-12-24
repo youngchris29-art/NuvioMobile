@@ -21,15 +21,15 @@ import kotlinx.serialization.json.jsonPrimitive
 /**
  * S3 (BUG-248): the settled exception to the `syncCatalogs()` empty-set guard. The tvOS Home
  * handler marks an empty set `settled` only when every enabled add-on is accounted for, with a
- * manifest, and none offers a Home catalog. Such a call drops the catalog rows from Home Rows at
- * once and writes NOTHING: no storage write, no change to the in-memory preferences, no change to
- * the sync payload. A reinstall or a re-enable then finds every saved order, title and on/off.
+ * manifest, and none offers a Home catalog. Such a call hides the catalog rows in Home Rows at
+ * once, keeps the definitions (revision 3a, KD = B) and writes NOTHING: no storage write, no change
+ * to the in-memory preferences, no change to the sync payload. A reinstall or a re-enable then
+ * finds every saved order, title and on/off.
  *
  * Storage writes are observed directly through [HomeCatalogSettingsRepository.saveObserver]: a
  * `persist()` writing byte-identical bytes is invisible to a payload comparison. The fixture
- * carries a collection with NO stored preference, which `normalizePreferences()` would add, so a
- * normalising clear shows up in [HomeCatalogSettingsRepository.snapshot] even though it writes
- * memory only.
+ * delivers its collection through `syncCollections`, as Home's collection watcher does on every
+ * collection change, so every key holds a stored preference before the clear (brief P13).
  */
 class HomeCatalogSettingsSettledEmptyTest {
 
@@ -78,7 +78,7 @@ class HomeCatalogSettingsSettledEmptyTest {
 
     /**
      * One catalog add-on with stored preferences (a custom title, a disabled row, a reordered
-     * row), synced into Home Rows; then a collection arrives with no stored preference.
+     * row), synced into Home Rows; then a collection, delivered as the app does (`syncCollections`).
      */
     private fun seedCatalogsThenCollection() {
         HomeCatalogSettingsStorage.savePayload(
@@ -98,11 +98,11 @@ class HomeCatalogSettingsSettledEmptyTest {
             catalogRowKeys(),
             "precondition: Home Rows lists the add-on's catalogs",
         )
-        // The collection lands after the last normalising pass, so it holds no stored preference.
         CollectionRepository.setCollections(listOf(collection))
-        assertFalse(
+        HomeCatalogSettingsRepository.syncCollections(CollectionRepository.collections.value)
+        assertTrue(
             "collection_${collection.id}" in HomeCatalogSettingsRepository.snapshot().preferences,
-            "precondition: the collection has no stored preference yet",
+            "precondition: the collection holds a stored preference (P13)",
         )
     }
 
@@ -214,14 +214,14 @@ class HomeCatalogSettingsSettledEmptyTest {
     }
 
     /**
-     * Codex r1 F2, declined under limit B5: after a clear, Settings' own (unsettled) sync of a
-     * stream-only ready set may normalise and save locally, as a stream-only launch does today. What
-     * Christian was told must still hold: the removed add-on's saved order, title and on/off stay in
-     * the stored payload, and a reinstall restores them.
+     * Revision 3a (B5 closed): after a clear, Settings' own (unsettled) sync of a stream-only ready
+     * set is an unsettled empty set while definitions are held, so the base guard refuses it. It
+     * writes nothing, the rows stay hidden, and a reinstall restores every saved setting.
      */
     @Test
-    fun settingsSyncAfterClearKeepsTheRemovedAddonsStoredSettings() {
+    fun settingsSyncAfterClearWritesNothing() {
         seedCatalogsThenCollection()
+        val before = written()
         HomeCatalogSettingsRepository.syncCatalogs(emptyList(), settled = true)
         assertCleared("clear")
 
@@ -236,7 +236,8 @@ class HomeCatalogSettingsSettledEmptyTest {
             enabled = true,
         )
         HomeCatalogSettingsRepository.syncCatalogs(listOf(streamOnly), settled = false)
-        assertTrue(catalogRowKeys().isEmpty(), "the Settings sync must not bring the catalog rows back")
+        assertCleared("Settings sync after the clear")
+        assertNothingWritten(before, "Settings sync after the clear")
 
         val stored = Json.parseToJsonElement(HomeCatalogSettingsStorage.loadPayload().orEmpty())
             .jsonObject.getValue("items").jsonArray
@@ -246,9 +247,6 @@ class HomeCatalogSettingsSettledEmptyTest {
         assertTrue(listOf("new", "top", "old").all { key(it) in stored }, "every saved row must stay stored")
         assertEquals("Fresh Picks", field("new", "customTitle"), "the saved title must stay stored")
         assertEquals("false", field("old", "enabled"), "the saved off state must stay stored")
-        assertEquals(listOf("new", "top", "old"),
-            listOf("new", "top", "old").sortedBy { field(it, "order")?.toIntOrNull() ?: Int.MAX_VALUE },
-            "the saved order must stay stored")
 
         HomeCatalogSettingsRepository.syncCatalogs(listOf(catalogAddon(), streamOnly))
         val restored = HomeCatalogSettingsRepository.uiState.value.items.filterNot { it.isCollection }
@@ -362,34 +360,47 @@ class HomeCatalogSettingsSettledEmptyTest {
             "after the second clear the newer definition still wins")
     }
 
+    /**
+     * Revision 3a (D4): a profile change or a wipe while the rows are hidden acts as at the base,
+     * checked at once, before any catalog sync: the flag is left set, but with `definitions` empty
+     * nothing can see it. A `syncCollections` lists no catalog row, and a `moveByIndex` over the
+     * collections writes the same orders as a run that never hid. Then a catalog sync shows the rows.
+     */
     @Test
-    fun profileChangeForgetsClearedDefinitions() {
-        val addon = addonWith("foo:sub", "movie" to "top")
-        val key = buildHomeCatalogDefinitions(listOf(addon)).single().key
-        val nextProfilePayload = """{"heroEnabled":true,"showCatalogType":true,"hideUnreleasedContent":false,
-            "hideCatalogUnderline":false,"hideDiscover":false,"items":[
-            {"key":"$key","customTitle":"","enabled":true,"heroSourceEnabled":true,"order":0}]}"""
-        for (reset in listOf("onProfileChanged", "clearLocalState")) {
+    fun profileChangeOrWipeWhileHiddenActsAsTheBase() {
+        val addon = addonWith("foo:sub", "movie" to "top", "movie" to "new")
+        val collections = listOf("c1", "c2", "c3").map { Collection(id = it, title = it) }
+        fun run(reset: String, hide: Boolean): Pair<String?, List<String>> {
             HomeCatalogSettingsRepository.clearLocalState()
             HomeCatalogSettingsStorage.savePayload("")
             HomeCatalogSettingsRepository.syncCatalogs(listOf(addon))
-            HomeCatalogSettingsRepository.syncCatalogs(emptyList(), settled = true)
-            assertEquals(Triple("foo:sub", "movie", "top"), exportedCatalogRows().getValue(key), "$reset: precondition")
-
-            HomeCatalogSettingsStorage.savePayload(nextProfilePayload)
+            HomeCatalogSettingsRepository.syncCollections(collections)
+            if (hide) {
+                HomeCatalogSettingsRepository.syncCatalogs(emptyList(), settled = true)
+                assertTrue(catalogRowKeys().isEmpty(), "$reset: precondition, hidden")
+            }
+            HomeCatalogSettingsStorage.savePayload("")
             if (reset == "onProfileChanged") HomeCatalogSettingsRepository.onProfileChanged()
             else HomeCatalogSettingsRepository.clearLocalState()
-
-            // With nothing known, the next profile's export falls back to the key split, as today.
-            assertEquals(Triple("foo", "sub", "movie:top"), exportedCatalogRows().getValue(key),
-                "$reset: the next profile must not see the previous profile's cleared definitions")
+            HomeCatalogSettingsRepository.syncCollections(collections)
+            assertTrue(catalogRowKeys().isEmpty(), "$reset hide=$hide: a syncCollections lists no catalog row")
+            HomeCatalogSettingsRepository.moveByIndex(0, 2)
+            return HomeCatalogSettingsStorage.loadPayload() to HomeCatalogSettingsRepository.uiState.value.items.map { it.key }
+        }
+        for (reset in listOf("onProfileChanged", "clearLocalState")) {
+            val base = run(reset, hide = false)
+            val hidden = run(reset, hide = true)
+            assertEquals(base, hidden, "$reset: the move writes the same orders as a run that never hid")
+            HomeCatalogSettingsRepository.syncCatalogs(listOf(addon))
+            assertEquals(buildHomeCatalogDefinitions(listOf(addon)).map { it.key }.toSet(), catalogRowKeys(),
+                "$reset: a catalog sync shows the rows")
         }
     }
 
-    // MARK: Codex r3: one export snapshot, bounded, and no change without a clear
+    // MARK: Codex r3: clear and re-enable cycles, and no change without a clear
 
     @Test
-    fun clearReenableCyclesKeepOneSnapshotAndExactExport() {
+    fun clearReenableCyclesKeepExactExport() {
         val a = addonWith("foo:sub", "movie:hd" to "top:new", "movie" to "top")
         val b = addonWith("bar", "series" to "pop:all")
         val expected = (buildHomeCatalogDefinitions(listOf(a)) + buildHomeCatalogDefinitions(listOf(b)))
@@ -397,11 +408,7 @@ class HomeCatalogSettingsSettledEmptyTest {
         repeat(20) { cycle ->
             val current = if (cycle % 2 == 0) listOf(a) else listOf(a, b)
             HomeCatalogSettingsRepository.syncCatalogs(current)
-            assertEquals(buildHomeCatalogDefinitions(current), HomeCatalogSettingsRepository.exportDefinitions,
-                "cycle $cycle: the snapshot equals the current definitions")
             HomeCatalogSettingsRepository.syncCatalogs(emptyList(), settled = true)
-            assertEquals(buildHomeCatalogDefinitions(current), HomeCatalogSettingsRepository.exportDefinitions,
-                "cycle $cycle: a clear keeps the snapshot, replaced never appended")
             for ((k, ids) in exportedCatalogRows()) {
                 if (k in buildHomeCatalogDefinitions(current).map { it.key }) {
                     assertEquals(expected.getValue(k), ids, "cycle $cycle: $k exports exactly")

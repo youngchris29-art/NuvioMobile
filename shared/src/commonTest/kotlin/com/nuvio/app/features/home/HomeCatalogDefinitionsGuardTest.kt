@@ -33,47 +33,4 @@ class HomeCatalogDefinitionsGuardTest {
     fun `allows replacing a non-empty set with an equal-sized set`() {
         assertTrue(shouldReplaceCatalogDefinitions(currentCount = 3, incomingCount = 3))
     }
-
-    // S3 (BUG-248): the whole domain with the `settled` exception, incoming > 0 or = 0 x current
-    // > 0 or = 0 x settled. The one refusal is an unsettled empty set while definitions are held.
-
-    @Test
-    fun `domain - incoming empty x current empty x unsettled - allowed`() {
-        assertTrue(shouldReplaceCatalogDefinitions(currentCount = 0, incomingCount = 0, settled = false))
-    }
-
-    @Test
-    fun `domain - incoming empty x current empty x settled - allowed`() {
-        assertTrue(shouldReplaceCatalogDefinitions(currentCount = 0, incomingCount = 0, settled = true))
-    }
-
-    @Test
-    fun `domain - incoming empty x current held x unsettled - refused`() {
-        assertFalse(shouldReplaceCatalogDefinitions(currentCount = 3, incomingCount = 0, settled = false))
-    }
-
-    @Test
-    fun `domain - incoming empty x current held x settled - allowed`() {
-        assertTrue(shouldReplaceCatalogDefinitions(currentCount = 3, incomingCount = 0, settled = true))
-    }
-
-    @Test
-    fun `domain - incoming present x current empty x unsettled - allowed`() {
-        assertTrue(shouldReplaceCatalogDefinitions(currentCount = 0, incomingCount = 2, settled = false))
-    }
-
-    @Test
-    fun `domain - incoming present x current empty x settled - allowed`() {
-        assertTrue(shouldReplaceCatalogDefinitions(currentCount = 0, incomingCount = 2, settled = true))
-    }
-
-    @Test
-    fun `domain - incoming present x current held x unsettled - allowed`() {
-        assertTrue(shouldReplaceCatalogDefinitions(currentCount = 3, incomingCount = 2, settled = false))
-    }
-
-    @Test
-    fun `domain - incoming present x current held x settled - allowed`() {
-        assertTrue(shouldReplaceCatalogDefinitions(currentCount = 3, incomingCount = 2, settled = true))
-    }
 }
