@@ -39,9 +39,10 @@ import kotlinx.coroutines.withTimeout
  */
 class HomeCatalogSettingsHiddenRowsTest {
 
-    private val addonId = "foo:sub"
-    private val a1 = "$addonId:movie:a1"
-    private val a2 = "$addonId:movie:a2"
+    /** A colon id by default; the pull case also runs a plain one (see there). */
+    private var addonId = "foo:sub"
+    private val a1 get() = "$addonId:movie:a1"
+    private val a2 get() = "$addonId:movie:a2"
     private val c1 = "collection_c1"
     private val c2 = "collection_c2"
     private val c3 = "collection_c3"
@@ -55,7 +56,7 @@ class HomeCatalogSettingsHiddenRowsTest {
     @Volatile private var releaseHold = false
     @Volatile private var clearDone = false
 
-    private val fixturePayload = """
+    private val fixturePayload get() = """
         {"heroEnabled":true,"showCatalogType":true,"hideUnreleasedContent":false,
          "hideCatalogUnderline":false,"hideDiscover":false,"items":[
           {"key":"$c1","customTitle":"Firsts","enabled":true,"heroSourceEnabled":false,"order":0,"addonId":""},
@@ -196,12 +197,25 @@ class HomeCatalogSettingsHiddenRowsTest {
         }
     }
 
+    /**
+     * Runs for a plain add-on id and a colon one. A key with more than two colons is kept by the
+     * pull whether or not `definitions` know it, so only the plain id shows that a clear must keep
+     * `definitions` for the pull to keep the hidden rows' settings.
+     */
     @Test
     fun pullOmittingHiddenRowsKeepsTheirSettings() {
+        for (id in listOf("plain", "foo:sub")) {
+            addonId = id
+            pullOmittingHiddenRowsKeepsTheirSettingsFor(id)
+        }
+        addonId = "foo:sub"
+    }
+
+    private fun pullOmittingHiddenRowsKeepsTheirSettingsFor(id: String) {
         seed(hide = true)
         fun assertCatalogSettingsExported(step: String) {
-            assertEquals(Triple("Alpha", true, 1), exported(a1).let { Triple(it.customTitle, it.enabled, it.order) }, "$step: A1")
-            assertEquals(Triple("Beta", false, 3), exported(a2).let { Triple(it.customTitle, it.enabled, it.order) }, "$step: A2")
+            assertEquals(Triple("Alpha", true, 1), exported(a1).let { Triple(it.customTitle, it.enabled, it.order) }, "$id, $step: A1")
+            assertEquals(Triple("Beta", false, 3), exported(a2).let { Triple(it.customTitle, it.enabled, it.order) }, "$id, $step: A2")
         }
         assertCatalogSettingsExported("hidden")
 
