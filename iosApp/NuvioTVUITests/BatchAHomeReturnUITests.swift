@@ -52,6 +52,39 @@ final class BatchAHomeReturnUITests: XCTestCase {
         return condition()
     }
 
+    /// True once `condition` has read true without a break for `seconds`, within `timeout`.
+    private func held(timeout: TimeInterval, for seconds: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        var since: Date?
+        while Date() < deadline {
+            if condition() {
+                let start = since ?? Date()
+                since = start
+                if Date().timeIntervalSince(start) >= seconds { return true }
+            } else {
+                since = nil
+            }
+            pause(0.1)
+        }
+        return false
+    }
+
+    /// True once the `folder_rows_state` line satisfies `accept` and has not changed for 0.6 s (one
+    /// read per tick, so the tokens `accept` compares come from the same line).
+    private func settledFolderRows(_ app: XCUIApplication, timeout: TimeInterval,
+                                   _ accept: (String) -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        var last = ""
+        var since = Date()
+        while Date() < deadline {
+            let line = label(app, "folder_rows_state")
+            if line != last { last = line; since = Date() }
+            if accept(line), Date().timeIntervalSince(since) >= 0.6 { return true }
+            pause(0.1)
+        }
+        return false
+    }
+
     /// Fresh launch, then the profile gate ("Chris" is the first profile), then `settle`.
     @discardableResult
     private func launch(_ arguments: [String], settle: TimeInterval = 14) -> XCUIApplication {
@@ -71,6 +104,15 @@ final class BatchAHomeReturnUITests: XCTestCase {
     private func label(_ app: XCUIApplication, _ identifier: String) -> String {
         let element = app.descendants(matching: .any)[identifier].firstMatch
         return element.exists ? element.label : ""
+    }
+
+    /// True when the folder readout's focused card (`foc=<rowKey>/<itemId>`, row keys ending in the
+    /// 1-based `_<n>`) sits on the row the page shows (`tab=<n>`).
+    private static func focusIsOnPageRow(_ line: String) -> Bool {
+        guard let tab = token(line, "tab"), tab != "-",
+              let foc = token(line, "foc"), foc != "-",
+              let rowKey = foc.split(separator: "/").first else { return false }
+        return rowKey.hasSuffix("_\(tab)")
     }
 
     private static func token(_ line: String, _ key: String) -> String? {
@@ -436,11 +478,26 @@ final class BatchAHomeReturnUITests: XCTestCase {
         }) else {
             throw HarnessAbort("the folder Rows page never settled on row 0: \(label(app, "folder_rows_state"))")
         }
-        pause(1.0)
+        // Waits on the page's own readout, never fixed pauses (S7): the B1a final gate lost the Down
+        // below on FA87 (`row=0`, the Right then moved along row 0), pressed 1 s after row 0 first read.
+        // The Down goes once focus is on a row 0 card (the focused card's row is the page's row); no
+        // still window here, which timed out once with the condition met.
+        guard poll(10, step: 0.1, {
+            let line = label(app, "folder_rows_state")
+            return Self.token(line, "row") == "0" && Self.focusIsOnPageRow(line)
+        }) else {
+            throw HarnessAbort("focus never reached a row 0 card: \(label(app, "folder_rows_state"))")
+        }
         remote.press(.down)
-        pause(2.5)
+        guard settledFolderRows(app, timeout: 8, { Self.token($0, "row") == "1" && Self.token($0, "tab") != "-" }) else {
+            XCTFail("Down must page to row 1: \(label(app, "folder_rows_state"))")
+            return
+        }
+        let focBeforeRight = Self.token(label(app, "folder_rows_state"), "foc")
         remote.press(.right)
-        pause(2.0)
+        _ = settledFolderRows(app, timeout: 6) {
+            Self.token($0, "row") == "1" && Self.token($0, "foc") != focBeforeRight && Self.token($0, "foc") != "-"
+        }
         let before = label(app, "folder_rows_state")
         let row = Self.token(before, "row")
         let foc = Self.token(before, "foc")
@@ -452,11 +509,14 @@ final class BatchAHomeReturnUITests: XCTestCase {
             XCTFail("Select on a folder card did not open its Detail page")
             return
         }
-        pause(2.0)
+        // The push has finished once the Detail page has read as up for 1.5 s in a row.
+        _ = held(timeout: 8, for: 1.5) { self.detailPageUp(app) }
         shot("folder_detail")
         remote.press(.menu)
         let rows = sample(app, "folder_rows_state", "row", seconds: 4.0)
-        pause(1.0)
+        // The restore's end state: the row and card it left, held still (or the asserts below report
+        // where it stopped).
+        _ = settledFolderRows(app, timeout: 3) { Self.token($0, "row") == row && Self.token($0, "foc") == foc }
         let after = label(app, "folder_rows_state")
         note("folder_after", "\(after) rows=\(rows)")
         shot("folder_after_pop")

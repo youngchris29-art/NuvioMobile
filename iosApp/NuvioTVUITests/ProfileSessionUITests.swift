@@ -131,7 +131,10 @@ final class ProfileSessionUITests: XCTestCase {
 
     private func profileItemLabel(_ app: XCUIApplication) -> String? {
         let item = app.descendants(matching: .any)["rail_item_Profile"].firstMatch
-        return item.exists ? item.label : nil
+        // One snapshot, as `railState` above: `exists` then `label` is two queries, and the rail item
+        // can unmount between them (the shell leaving for the picker), which failed two gates with
+        // "Failed to get matching snapshot". A missing item throws here and reads as nil.
+        return (try? item.snapshot())?.label
     }
 
     private func probeCards(_ app: XCUIApplication) -> Int {
