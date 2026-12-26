@@ -202,6 +202,9 @@ final class PlaybackHandoffLedgerKindTests: XCTestCase {
         let aether = try O2Source.text("Screens/Aether/AetherTVPlayerViewController.swift")
         let sites: [(signature: String, needles: [String])] = [
             ("private func firstFrameChanged(_ shown: Bool)", ["startTrackingIfNeeded()"]),
+            // The start waits for a duration (`AetherTrackingStartGate`): the duration and the load's return ask too.
+            ("private func durationChanged(_ sec: Double)", ["startTrackingIfNeeded()"]),
+            ("private func loadReturned(_ probe: AetherProbeSummary?)", ["startTrackingIfNeeded()"]),
             ("private func housekeepingTick()", ["recordProgress(kind: .periodic)"]),
             ("private func handleEnded()", ["finishTracking(positionSec: position)"]),
             ("override func viewDidDisappear(_ animated: Bool)", ["teardown(reason: \"leaving\")", "recordProgress(kind: .cover)"]),
@@ -228,7 +231,8 @@ final class PlaybackHandoffLedgerKindTests: XCTestCase {
         XCTAssertEqual(O2Source.count("handoffLedger.handOff(", in: aether), 1, "handOff's only")
         XCTAssertEqual(O2Source.count("handoffLedger.beginReplay()", in: aether), 1, "replay's only")
         XCTAssertEqual(O2Source.count("apply(effects)", in: aether), 1, "the hand-off applies its effects")
-        XCTAssertEqual(O2Source.count("startTrackingIfNeeded()", in: aether), 2, "the declaration and the first frame")
+        XCTAssertEqual(O2Source.count("startTrackingIfNeeded()", in: aether), 4,
+                       "the declaration, the first frame, the duration and the load's return")
         XCTAssertEqual(O2Source.count("handOff(reason: reason, atSec: atSec)", in: aether), 1)
     }
 }
