@@ -116,4 +116,25 @@ class MdbListAuthFlagPassTest {
         MdbListTracker.onAuthStateEmitted(signedIn)
         assertFalse(MdbListTracker.isAuthenticated.value, "a stale signed-in pass put the older flag back")
     }
+
+    /**
+     * Review r1 (P3): the case above cannot tell the fix from the base, because a slot-1 state no longer
+     * matches the active slot 3 either way. Here the stale signed-in state belongs to the same active slot,
+     * signed out in memory under a refusing phase (no collector re-selects or re-reads meanwhile).
+     */
+    @Test
+    fun staleSignedInPassKeepsASameSlotSignOut() {
+        MdbListTracker.ensureLoaded(1)
+        settle(expected = true)
+        val signedIn = MdbListTracker.store.state.value
+        assertTrue(signedIn.isAuthenticated)
+
+        applying()
+        MdbListTracker.clearLocalState()
+        assertEquals(1, MdbListTracker.store.scope().profileId)
+        settle(expected = false)
+
+        MdbListTracker.onAuthStateEmitted(signedIn)
+        assertFalse(MdbListTracker.isAuthenticated.value, "a stale same-slot signed-in pass put the older flag back")
+    }
 }
