@@ -219,7 +219,8 @@ final class AetherTVPlayerViewController: UIViewController {
     private var healthyReported = false
     private(set) var handedOff = false
     private var rebuiltOnce = false
-    private var trackingStarted = false
+    /// The Trakt and tracker starts wait for a duration (`AetherTrackingStartGate`).
+    private var trackingStartGate = AetherTrackingStartGate()
     /// Once-only flush / tracker stops and the handoff (`PlaybackHandoffLedger`).
     private var handoffLedger = PlaybackHandoffLedger()
     private var trackingFinished: Bool { handoffLedger.trackingFinished }
@@ -639,6 +640,8 @@ final class AetherTVPlayerViewController: UIViewController {
         print("[AetherPlayer] load returned \(probe.map { "\($0.width)x\($0.height) \($0.videoCodec ?? "-") \($0.sourceFormat.rawValue) dur=\(Int($0.durationSec))" } ?? "no probe")")
         // Auto flows: a stub clip is a failed source, not an episode (no resume, no trackers).
         if firstReturn, rejectPlaceholderClip(durationSec: duration) { return }
+        trackingStartGate.loadReturned(durationSec: duration)
+        startTrackingIfNeeded()
         if !(state.startupStage == .started) { publishStartupStage(.buffering(percent: nil)) }
         stillsLoadReady = true
         transportInput.previewSourceMayHaveChanged()
@@ -731,6 +734,8 @@ final class AetherTVPlayerViewController: UIViewController {
         // with the delivered value (this sink runs in willSet: the clock still reads the old one).
         startResume.durationChanged(sec)
         if startResume.isOwed { applyOwedStartResume() }
+        trackingStartGate.durationKnown(sec)
+        startTrackingIfNeeded()
         if sec != chaptersTrimDuration {
             chaptersTrimDuration = sec
             if let next = PlayerChapters.republished(raw: rawChapters, published: state.transport.chapters, durationSec: sec) {
@@ -777,6 +782,7 @@ final class AetherTVPlayerViewController: UIViewController {
             skipPlanner.seekCompleted(atSec: positionMirror, now: ProcessInfo.processInfo.systemUptime)
         }
         if desiredSpeed != 1, !pausedMirror { session?.setRate(Float(desiredSpeed)) }
+        trackingStartGate.firstFrameShown(durationSec: transportDurationSec)
         startTrackingIfNeeded()
     }
 
@@ -1199,7 +1205,7 @@ final class AetherTVPlayerViewController: UIViewController {
         // new watch (fresh recorder, sessions reopened at its first frame by `startTrackingIfNeeded`).
         if handoffLedger.beginReplay() {
             recorder = makeRecorder(context, playbackOwner)
-            trackingStarted = false
+            trackingStartGate = AetherTrackingStartGate()
             // Review r6: a new viewing, so its early end or pre-frame failure is judged on its own.
             viewing.replayStarting()
         }
@@ -1224,11 +1230,11 @@ final class AetherTVPlayerViewController: UIViewController {
                         speed: state.playbackSpeed, kind: kind, isLive: false)
     }
 
+    /// The gate's duration, not `transportDurationSec`: inside `durationChanged` the clock reads the old one.
     private func startTrackingIfNeeded() {
-        guard !trackingStarted, !trackingFinished else { return }
-        trackingStarted = true
-        recorder.startTrakt(positionSec: positionMirror, durationSec: transportDurationSec)
-        recorder.startTrackers(positionSec: positionMirror, durationSec: transportDurationSec)
+        guard !trackingFinished, let durationSec = trackingStartGate.take() else { return }
+        recorder.startTrakt(positionSec: positionMirror, durationSec: durationSec)
+        recorder.startTrackers(positionSec: positionMirror, durationSec: durationSec)
     }
 
     /// Once per player: one resume flush, then the Trakt and tracker stops (W1-B 4.3 order).
