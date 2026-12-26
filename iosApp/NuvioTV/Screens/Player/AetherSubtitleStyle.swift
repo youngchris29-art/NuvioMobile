@@ -39,6 +39,9 @@ import UIKit
 ///   the reverse, as ExoPlayer draws them); drop shadow draws one black shadow below;
 /// - background: a box behind each line, a wrapped row included (`SystemLook.visualLines`); window: a
 ///   rounded box behind the whole cue, each only when its alpha is not 0.
+/// - bitmap cues (PGS, DVB, DVD): scaled from their authored size by the text size, and on a picture
+///   shorter than the disc's 16:9 canvas by the picture's share of it, so they come out as big as this
+///   style's text (`AetherSubtitleLayout.bitmapScale`). On the app's style they keep their authored size.
 nonisolated struct AetherSubtitleStyle: Equatable, Sendable {
     /// The settings the overlay needs: the native input plus what only a self-drawn overlay can apply.
     struct Input: Equatable, Sendable {
@@ -100,6 +103,9 @@ nonisolated struct AetherSubtitleStyle: Equatable, Sendable {
     var bottomPadding: CGFloat
     /// Set when the Apple TV caption style is in charge (`Input.system`).
     var system: SystemLook? = nil
+    /// The Apple TV text size (1 = 100 %) while its caption style is in charge; bitmap cues scale with it
+    /// (`AetherSubtitleLayout.bitmapRects`). nil on the app's style: they keep their authored size.
+    var textSize: CGFloat? = nil
 
     var showsBackground: Bool { Self.alpha(backgroundARGB) != 0 }
 
@@ -147,7 +153,8 @@ nonisolated struct AetherSubtitleStyle: Equatable, Sendable {
                 face: system.face,
                 windowARGB: system.windowARGB,
                 windowCornerRadius: CGFloat(min(system.windowCornerRadius, font / 2)),
-                shadows: edgeShadows(edge: system.edge, fontPoints: font)))
+                shadows: edgeShadows(edge: system.edge, fontPoints: font)),
+            textSize: CGFloat(SystemCaptionStyle.relativeSize(system.relativeSize)))
     }
 
     /// Font size on the Apple TV style: 5 % of the picture height times the text size.
@@ -296,24 +303,81 @@ nonisolated enum AetherSubtitleLayout {
         return CGRect(x: container.midX - w / 2, y: container.midY - h / 2, width: w, height: h)
     }
 
-    /// The on-screen rect of a bitmap cue. The cue's `normalizedRect` is [0, 1] against `canvasSize`, the
-    /// PGS/DVB composition canvas, mapped width-aligned and centre-anchored onto `videoRect` (W2-A
-    /// hand-over); a zero or degenerate canvas means canvas == video. When the picture overflows the
-    /// container (fill, zoom), the cue is shifted back inside `container` if it fits, never scaled.
+    /// The on-screen rect of a bitmap cue at its authored size. The cue's `normalizedRect` is [0, 1]
+    /// against `canvasSize`, the PGS/DVB composition canvas, mapped onto `canvasRect`. When the picture
+    /// overflows the container (fill, zoom), the cue is shifted back inside `container` if it fits, never
+    /// scaled. The overlay draws `bitmapRects`, which also applies the Apple TV text size.
     static func bitmapRect(normalizedRect n: CGRect, canvasSize: CGSize, videoRect v: CGRect,
                            container: CGRect) -> CGRect {
-        let canvasRect: CGRect
-        if canvasSize.width > 0, canvasSize.height > 0, canvasSize.width.isFinite, canvasSize.height.isFinite {
-            let scale = v.width / canvasSize.width
-            let h = canvasSize.height * scale
-            canvasRect = CGRect(x: v.minX, y: v.midY - h / 2, width: v.width, height: h)
-        } else {
-            canvasRect = v
+        keepInside(authoredRect(normalizedRect: n, canvasSize: canvasSize, videoRect: v), container: container)
+    }
+
+    /// The on-screen rects of the bitmap cues on screen together. `textSize` nil (the app's style): each
+    /// at its authored size, as `bitmapRect`. Otherwise (the Apple TV style) each is scaled from its
+    /// authored size by `bitmapScale`. Cues in the lower half of the picture shrink or grow towards the
+    /// bottom of the lowest of them and cues in the upper half towards the top of the highest, each half
+    /// about its own horizontal centre, so a subtitle stays on the line the disc put it on and its lines
+    /// keep their spacing. A half stops growing where it would no longer fit the container. Each rect is
+    /// then kept inside the container as `bitmapRect` does.
+    static func bitmapRects(_ cues: [(normalizedRect: CGRect, canvasSize: CGSize)], textSize: CGFloat?,
+                            videoRect v: CGRect, container: CGRect) -> [CGRect] {
+        guard let textSize else {
+            return cues.map { bitmapRect(normalizedRect: $0.normalizedRect, canvasSize: $0.canvasSize,
+                                         videoRect: v, container: container) }
         }
-        var r = CGRect(x: canvasRect.minX + n.minX * canvasRect.width,
-                       y: canvasRect.minY + n.minY * canvasRect.height,
-                       width: n.width * canvasRect.width,
-                       height: n.height * canvasRect.height)
+        let authored = cues.map { authoredRect(normalizedRect: $0.normalizedRect, canvasSize: $0.canvasSize, videoRect: v) }
+        let scales = cues.map { bitmapScale(textSize: textSize, canvasSize: $0.canvasSize, videoRect: v, container: container) }
+        var rects = authored
+        let lower = authored.indices.filter { authored[$0].midY >= v.midY }
+        let upper = authored.indices.filter { authored[$0].midY < v.midY }
+        for (group, towardsBottom) in [(lower, true), (upper, false)] where !group.isEmpty {
+            let bounds = group.dropFirst().reduce(authored[group[0]]) { $0.union(authored[$1]) }
+            let fits = min(bounds.width > 0 ? container.width / bounds.width : 1,
+                           bounds.height > 0 ? container.height / bounds.height : 1)
+            let anchor = CGPoint(x: bounds.midX, y: towardsBottom ? bounds.maxY : bounds.minY)
+            for i in group {
+                let k = scales[i] > 1 ? max(1, min(scales[i], fits)) : scales[i]
+                let r = authored[i]
+                rects[i] = CGRect(x: anchor.x + (r.minX - anchor.x) * k, y: anchor.y + (r.minY - anchor.y) * k,
+                                  width: r.width * k, height: r.height * k)
+            }
+        }
+        return rects.map { keepInside($0, container: container) }
+    }
+
+    /// How much a bitmap cue is scaled from its authored size so it is as big as the same line of text:
+    /// the text size times the picture's share of the canvas height. A disc authors its subtitles on a
+    /// full 16:9 canvas whatever the film's shape, while a text cue is 5 % of the picture, so on a 2.39:1
+    /// film letterboxed to 800 of 1080 lines a PGS line is drawn at 800/1080 of its authored size, the
+    /// size its text would have. A picture cropped by Fill or Zoom counts as the container; a canvas no
+    /// taller than the picture keeps its size. `textSize` 0 or invalid = 1.
+    static func bitmapScale(textSize: CGFloat, canvasSize: CGSize, videoRect v: CGRect, container: CGRect) -> CGFloat {
+        let canvas = canvasRect(canvasSize: canvasSize, videoRect: v)
+        let picture = min(v.height, container.height)
+        let share = canvas.height > 0 && picture > 0 && picture.isFinite ? min(1, picture / canvas.height) : 1
+        let size = textSize.isFinite && textSize > 0 ? textSize : 1
+        return size * share
+    }
+
+    /// The composition canvas on screen: `canvasSize` mapped width-aligned and centre-anchored onto
+    /// `videoRect` (W2-A hand-over); a zero or degenerate canvas means canvas == video.
+    static func canvasRect(canvasSize: CGSize, videoRect v: CGRect) -> CGRect {
+        guard canvasSize.width > 0, canvasSize.height > 0, canvasSize.width.isFinite, canvasSize.height.isFinite
+        else { return v }
+        let h = canvasSize.height * v.width / canvasSize.width
+        return CGRect(x: v.minX, y: v.midY - h / 2, width: v.width, height: h)
+    }
+
+    private static func authoredRect(normalizedRect n: CGRect, canvasSize: CGSize, videoRect v: CGRect) -> CGRect {
+        let canvas = canvasRect(canvasSize: canvasSize, videoRect: v)
+        return CGRect(x: canvas.minX + n.minX * canvas.width,
+                      y: canvas.minY + n.minY * canvas.height,
+                      width: n.width * canvas.width,
+                      height: n.height * canvas.height)
+    }
+
+    private static func keepInside(_ rect: CGRect, container: CGRect) -> CGRect {
+        var r = rect
         if r.width <= container.width {
             if r.minX < container.minX { r.origin.x = container.minX }
             if r.maxX > container.maxX { r.origin.x = container.maxX - r.width }

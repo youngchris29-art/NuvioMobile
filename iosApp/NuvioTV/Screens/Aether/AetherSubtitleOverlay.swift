@@ -55,7 +55,8 @@ import SwiftUI
 //
 // Drawing: text cues at the bottom (ASS `\an7…9` at the top), one block per cue, the earliest-starting
 // at the bottom, residual `{\…}` tags stripped (`SubtitleCueText`); bitmap cues (`.image`) at their
-// normalized rect inside the displayed video frame (`AetherSubtitleLayout`). Text stays inside the safe
+// normalized rect inside the displayed video frame; on the Apple TV caption style scaled by its text size
+// towards the line the disc put them on (`AetherSubtitleLayout.bitmapRects`). Text stays inside the safe
 // area; bitmaps follow the picture. No animations: a line appears and disappears on the tick that
 // changes it, and host animations are disabled inside the overlay. It never takes focus or touches.
 //
@@ -302,6 +303,9 @@ struct AetherSubtitleOverlay: View {
                                                     pictureHeight: video.height, safeAreaBottom: insets.bottom)
             let items = AetherSubtitleOverlayItems(cues: model.activeCues)
             let textWidth = container.width - insets.leading - insets.trailing
+            let bitmapRects = AetherSubtitleLayout.bitmapRects(
+                items.bitmaps.map { (normalizedRect: $0.normalizedRect, canvasSize: $0.canvasSize) },
+                textSize: style.textSize, videoRect: video, container: container)
             // Spec S5 3.1 (S5-I): the sample line, in the chosen style at the subtitle position, only
             // while nothing is on screen, so it never covers a real line or a picture cue.
             let sampleDrawn = AetherSampleLineRule.drawn(requested: model.sampleLineRequested,
@@ -310,10 +314,7 @@ struct AetherSubtitleOverlay: View {
                 ? [AetherSubtitleOverlayItems.Line(id: Self.sampleLineID, text: Self.sampleLineText)]
                 : Array(items.bottom.reversed())
             ZStack(alignment: .topLeading) {
-                ForEach(items.bitmaps) { bitmap in
-                    let rect = AetherSubtitleLayout.bitmapRect(normalizedRect: bitmap.normalizedRect,
-                                                               canvasSize: bitmap.canvasSize,
-                                                               videoRect: video, container: container)
+                ForEach(Array(zip(items.bitmaps, bitmapRects)), id: \.0.id) { bitmap, rect in
                     Image(decorative: bitmap.image, scale: 1)
                         .resizable()
                         .interpolation(.high)
