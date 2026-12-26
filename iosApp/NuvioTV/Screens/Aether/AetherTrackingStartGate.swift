@@ -7,6 +7,8 @@ nonisolated struct AetherTrackingStartGate: Sendable, Equatable {
     private var fired = false
 
     mutating func firstFrameShown(durationSec: Double) { frameShown = true; note(durationSec) }
+    /// A rebuild or restore lowered the frame: a pending start waits for the new picture (its playhead).
+    mutating func frameLost() { frameShown = false }
     mutating func durationKnown(_ sec: Double) { note(sec) }
     mutating func loadReturned(durationSec: Double) { returned = true; note(durationSec) }
 

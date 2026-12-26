@@ -773,7 +773,7 @@ final class AetherTVPlayerViewController: UIViewController {
         updateBuffering()
         // W5 r4: the published value, not `session.firstFrameShown` (this sink runs in its willSet).
         returnRunner?.frameChanged(shown)
-        guard shown else { return }
+        guard shown else { return trackingStartGate.frameLost() }
         stopStartWatchdogTimer()
         startWatchdog.noteFileLoaded()
         if state.startupStage != .started { publishStartupStage(.started) }

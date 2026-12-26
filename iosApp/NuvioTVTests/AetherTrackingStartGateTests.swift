@@ -43,6 +43,31 @@ final class AetherTrackingStartGateTests: XCTestCase {
         XCTAssertEqual(gate.take(), 2400, "the best duration known, not the frame's 0")
     }
 
+    /// Review r1: a rebuild after the first frame and before the duration lowers the frame. A duration that
+    /// arrives while the rebuild has no picture (its clock may read 0) waits for the rebuilt first frame.
+    func testFrameLostBeforeTheDurationWaitsForTheNewFrame() {
+        var gate = AetherTrackingStartGate()
+        gate.firstFrameShown(durationSec: 0)
+        gate.frameLost()
+        gate.durationKnown(2856)
+        XCTAssertNil(gate.take(), "no start without a picture")
+        gate.loadReturned(durationSec: 2856)
+        XCTAssertNil(gate.take(), "the rebuild's return alone does not start it")
+        gate.firstFrameShown(durationSec: 2856)
+        XCTAssertEqual(gate.take(), 2856)
+    }
+
+    /// A frame lost after the start changes nothing: the start went out once.
+    func testFrameLostAfterTheStartSendsNoSecond() {
+        var gate = AetherTrackingStartGate()
+        gate.durationKnown(1800)
+        gate.firstFrameShown(durationSec: 1800)
+        XCTAssertEqual(gate.take(), 1800)
+        gate.frameLost()
+        gate.firstFrameShown(durationSec: 1800)
+        XCTAssertNil(gate.take())
+    }
+
     /// A quit before the frame or the duration: nothing is ever taken, so no start (and no stop) goes out.
     func testQuitBeforeEitherTakesNothing() {
         var gate = AetherTrackingStartGate()
