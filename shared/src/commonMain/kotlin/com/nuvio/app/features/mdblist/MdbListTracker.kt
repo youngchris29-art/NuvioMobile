@@ -168,10 +168,15 @@ object MdbListTracker : TrackingAuthProvider {
 
     init {
         coroutineScope.launch {
-            store.state.collectLatest { state ->
-                authenticated.value = isActiveAndAuthenticated(state)
-            }
+            // BUG-306: a pass writes from the store's state now, never from the value it was handed, so a pass
+            // that runs after a synchronous write (ensureLoaded, a profile select) cannot put an older flag back.
+            store.state.collectLatest { onAuthStateEmitted(it) }
         }
+    }
+
+    /** BUG-306 test seam: one collector pass; [emitted] only wakes it. */
+    internal fun onAuthStateEmitted(@Suppress("UNUSED_PARAMETER") emitted: MdbListAuthState) {
+        authenticated.value = isActiveAndAuthenticated(store.state.value)
     }
 
     fun register() {
