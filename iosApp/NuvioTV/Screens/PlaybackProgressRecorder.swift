@@ -633,8 +633,10 @@ final class TrackerScrobbleSession {
         guard let opened = backend.openTrackerTargets(context: context) else { _ = sequencer.startCompleted(); return }
         targets = opened
         owner = viewingOwner
-        dispatch(.start, percent: TrackerScrobblePolicy.percent(positionSec: positionSec, durationSec: durationSec)) { [weak self] in
-            self?.startFinished()
+        // Strong on purpose (TraktScrobbleOrder's rule): the session outlives its recorder or controller until
+        // the start completes, so a stop deferred behind it is still sent (owner re-checked in startFinished).
+        dispatch(.start, percent: TrackerScrobblePolicy.percent(positionSec: positionSec, durationSec: durationSec)) { [self] in
+            self.startFinished()
         }
     }
 

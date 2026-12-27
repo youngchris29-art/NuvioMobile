@@ -19,6 +19,8 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
         var starts = 0
         var stops = 0
         var trackerDispatches: [TrackerScrobbleDispatch] = []
+        var trackerPercents: [Double] = []
+        var trackerSlots: [Int32] = []
         var hasTrackers = true
         private var buildCompletion: (@MainActor (TraktItemBox?) -> Void)?
         private var trackerCompletion: (@MainActor () -> Void)?
@@ -37,6 +39,8 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
         func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, owner: PlaybackOwner,
                              percent: Double, completion: (@MainActor () -> Void)?) {
             trackerDispatches.append(action)
+            trackerPercents.append(percent)
+            trackerSlots.append(owner.ref.slot)
             if let completion { trackerCompletion = completion }
         }
 
@@ -197,5 +201,48 @@ final class PlaybackProgressRecorderGuardTests: XCTestCase {
         backend.finishTrackerStart()
         session.stop(positionSec: 620, durationSec: 3600, isLive: false)
         XCTAssertEqual(backend.trackerDispatches, [.start, .stop])
+    }
+
+    // MARK: D3: a stop deferred behind the start outlives the recorder
+
+    /// Starts the trackers, defers a stop behind the in-flight start, then releases the recorder.
+    private func releasedRecorderWithDeferredStop(startSec: Double = 600, stopSec: Double = 620) {
+        var r: PlaybackProgressRecorder? = recorder(owner: owner)
+        weak var released = r
+        r?.startTrackers(positionSec: startSec, durationSec: 3600)
+        r?.stopTrackers(positionSec: stopSec, durationSec: 3600, isLive: false)
+        r = nil
+        XCTAssertNil(released, "the recorder is gone before the start completes")
+        XCTAssertEqual(backend.trackerDispatches, [.start])
+    }
+
+    func testADeferredStopIsSentWithTheViewingsOwnerAfterTheRecorderIsReleased() {
+        releasedRecorderWithDeferredStop()
+        backend.finishTrackerStart()
+        XCTAssertEqual(backend.trackerDispatches, [.start, .stop], "exactly one stop, from the start's completion")
+        XCTAssertEqual(backend.trackerPercents.last ?? -1, 620.0 / 3600 * 100, accuracy: 0.001)
+        XCTAssertEqual(backend.trackerSlots, [O2Fixture.owner().ref.slot, O2Fixture.owner().ref.slot])
+    }
+
+    func testAProfileSwitchBeforeTheStartCompletesSendsNoStopAfterRelease() {
+        releasedRecorderWithDeferredStop()
+        changeProfile()
+        backend.finishTrackerStart()
+        XCTAssertEqual(backend.trackerDispatches, [.start])
+    }
+
+    func testASignOutBeforeTheStartCompletesSendsNoStopAfterRelease() {
+        releasedRecorderWithDeferredStop()
+        current = PlaybackIdentity(accountKey: "signed-out", profileId: 1)
+        backend.finishTrackerStart()
+        XCTAssertEqual(backend.trackerDispatches, [.start])
+    }
+
+    func testAStopPastEightyBehindAStartBelowItIsSentAfterRelease() {
+        releasedRecorderWithDeferredStop(startSec: 1800, stopSec: 3000)
+        backend.finishTrackerStart()
+        XCTAssertEqual(backend.trackerDispatches, [.start, .stop])
+        XCTAssertEqual(backend.trackerPercents.first ?? -1, 50, accuracy: 0.001)
+        XCTAssertEqual(backend.trackerPercents.last ?? -1, 3000.0 / 3600 * 100, accuracy: 0.001)
     }
 }

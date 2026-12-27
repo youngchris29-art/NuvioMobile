@@ -515,6 +515,30 @@ final class TrackerChainAbandonTests: XCTestCase {
         XCTAssertEqual(log, ["old start 10", "new start"], "no stop after the next session's start")
     }
 
+    /// D3: the controller's references are gone, the hold times out, then the start completes late:
+    /// the session the start kept alive sends no stop and is freed.
+    func testATimedOutHoldDropsAReleasedSessionsStopAndFreesIt() {
+        var log: [String] = []
+        let backend = TrackerReturnChainTests.SlowBackend("old")
+        backend.shared = { log.append($0) }
+        let chain = TrackerReturnChain()
+        weak var released: TrackerScrobbleSession?
+        do {
+            let old = TrackerScrobbleSession(context: context(), backend: backend)
+            released = old
+            old.start(positionSec: 100, durationSec: 1000)
+            old.stop(positionSec: 300, durationSec: 1000, isLive: false,
+                     settled: chain.hold(old, timeoutSec: 0.05, onAbandon: { old.abandonDeferredStop() }))
+        }
+        let idle = expectation(description: "released by the timeout")
+        chain.whenIdle { log.append("new start"); idle.fulfill() }
+        wait(for: [idle], timeout: 2)
+        XCTAssertNotNil(released, "the in-flight start keeps the session after the hold let go")
+        backend.completeNext()                              // the old start completes late
+        XCTAssertEqual(log, ["old start 10", "new start"], "no stop after the next session's start")
+        XCTAssertNil(released, "freed once its start completed")
+    }
+
     func testATimedOutHoldDropsTheTraktDeferredStop() {
         var log: [String] = []
         var pending: [@MainActor () -> Void] = []

@@ -17,6 +17,10 @@ final class O2B1bTrackerSessionTests: XCTestCase {
 
         var opens = 0
         var dispatches: [(action: TrackerScrobbleDispatch, slot: Int32)] = []
+        /// D3: hold the completions instead of calling them at once.
+        var holds = false
+        private var held: [@MainActor () -> Void] = []
+        func completeNext() { guard !held.isEmpty else { return }; held.removeFirst()() }
 
         func noteSessionProgress(owner: PlaybackOwner, item: TraktItemBox, percent: Float) {}
         func writeProgress(context: PlaybackContext, snapshot: PlayerPlaybackSnapshot, kind: PlaybackSaveKind) {}
@@ -30,7 +34,7 @@ final class O2B1bTrackerSessionTests: XCTestCase {
         func dispatchTracker(_ action: TrackerScrobbleDispatch, targets: TrackerScrobbleTargets, owner: PlaybackOwner,
                              percent: Double, completion: (@MainActor () -> Void)?) {
             dispatches.append((action, owner.ref.slot))
-            completion?()
+            if holds, let completion { held.append(completion) } else { completion?() }
         }
     }
 
@@ -41,6 +45,29 @@ final class O2B1bTrackerSessionTests: XCTestCase {
         session.stop(positionSec: 620, durationSec: 3600, isLive: false)
         XCTAssertEqual(backend.dispatches.map(\.action), [.start, .stop])
         XCTAssertEqual(backend.dispatches.map(\.slot), [3, 3], "the viewing's owner, not the active profile")
+    }
+
+    /// D3: built the way the mpv controller builds it (a creation owner), the session keeps itself alive
+    /// until its start completes, sends the deferred stop with the viewing's owner, then is freed.
+    func testAReleasedSessionSendsItsDeferredStopAndIsFreedAfterTheStart() {
+        let backend = Backend()
+        backend.holds = true
+        let creationOwner = PlaybackIdentity(accountKey: "user-1", profileId: 3)
+        weak var released: TrackerScrobbleSession?
+        do {
+            let session = TrackerScrobbleSession(context: O2Fixture.context(owner: O2Fixture.owner(slot: 3)),
+                                                 owner: creationOwner, identity: { creationOwner }, backend: backend)
+            released = session
+            session.start(positionSec: 600, durationSec: 3600)
+            session.stop(positionSec: 620, durationSec: 3600, isLive: false)
+        }
+        XCTAssertNotNil(released, "the in-flight start keeps the session")
+        XCTAssertEqual(backend.dispatches.map(\.action), [.start])
+        backend.completeNext()
+        XCTAssertEqual(backend.dispatches.map(\.action), [.start, .stop])
+        XCTAssertEqual(backend.dispatches.map(\.slot), [3, 3])
+        backend.completeNext()
+        XCTAssertNil(released, "freed once the start and the stop completed")
     }
 
     func testAnUnownedViewingOpensNoTargetsAndDispatchesNothing() {
