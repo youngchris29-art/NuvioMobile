@@ -3,7 +3,6 @@ package com.nuvio.app.features.player.skip
 import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.simkl.buildSimklApiUrl
 import com.nuvio.app.features.simkl.SimklConfig
-import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -57,11 +56,14 @@ internal object SimklIdResolver {
     /// `results[0]` could be the wrong one. The hint narrows the candidates by Simkl `type` first
     /// (see [selectCandidatesForTypeHint]); the fork's season scan then runs over that narrowed list.
     /// Kept as a fourth parameter so the fork's `season` call sites stay as they are.
+    ///
+    /// [onFailure] tells a request that failed apart from a title Simkl does not know.
     suspend fun resolveIds(
         source: String,
         id: String,
         season: Int? = null,
         contentTypeHint: String? = null,
+        onFailure: () -> Unit = {},
     ): ResolvedIds? {
         // Review r1: key on the Simkl types the hint resolves to, so "series"/"tv"/"show" share one
         // entry and an unknown hint shares the no-hint entry (same candidates either way).
@@ -70,7 +72,7 @@ internal object SimklIdResolver {
         idsCache[cacheKey]?.let { return it }
         if (SimklConfig.CLIENT_ID.isBlank()) return null
 
-        return try {
+        return skipRequest(null, onFailure) {
             val searchText = httpGetText(buildSimklApiUrl("/search/id", mapOf(source to id)))
             val results = json.parseToJsonElement(searchText).jsonArray
             if (results.isEmpty()) return null
@@ -80,23 +82,17 @@ internal object SimklIdResolver {
             // resolve per candidate, keep the first that succeeds as the fallback, and keep scanning.
             var first: ResolvedIds? = null
             var chosen: ResolvedIds? = null
+            var detailsFailed = false
             for (candidate in candidates) {
-                val resolved = try {
-                    resolveDetails(candidate)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                } ?: continue
+                val resolved = skipRequest(null, { detailsFailed = true }) { resolveDetails(candidate) } ?: continue
                 if (first == null) first = resolved
                 if (!scanForSeason) break
                 if (resolved.tvdbSeason == season) { chosen = resolved; break }
             }
-            (chosen ?: first)?.also { idsCache[cacheKey] = it }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
+            // An unreadable candidate may have been the right one, even beside a season match (a season
+            // can be split over two entries): return the result, but scan again on the next lookup.
+            if (detailsFailed) onFailure()
+            (chosen ?: first)?.also { if (!detailsFailed) idsCache[cacheKey] = it }
         }
     }
 
@@ -159,11 +155,15 @@ internal object SimklIdResolver {
         ).also { detailsCache[simklId] = it }
     }
 
-    suspend fun getEpisodeMapping(simklId: Long, type: String = "anime"): List<EpisodeMapping> {
+    suspend fun getEpisodeMapping(
+        simklId: Long,
+        type: String = "anime",
+        onFailure: () -> Unit = {},
+    ): List<EpisodeMapping> {
         episodeCache[simklId]?.let { return it }
         if (SimklConfig.CLIENT_ID.isBlank()) return emptyList()
 
-        return try {
+        return skipRequest(emptyList(), onFailure) {
             val text = httpGetText(buildSimklApiUrl("/$type/episodes/$simklId"))
             val episodes = json.parseToJsonElement(text).jsonArray
             val mapping = mutableListOf<EpisodeMapping>()
@@ -178,16 +178,17 @@ internal object SimklIdResolver {
                 }
             }
             mapping.also { episodeCache[simklId] = it }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            emptyList()
         }
     }
 
-    suspend fun resolveEpisodeTvdb(source: String, id: String, episode: Int): Pair<Int, Int>? {
-        val ids = resolveIds(source, id) ?: return null
-        val entry = getEpisodeMapping(ids.simklId, ids.type).firstOrNull { it.animeEpisode == episode }
+    suspend fun resolveEpisodeTvdb(
+        source: String,
+        id: String,
+        episode: Int,
+        onFailure: () -> Unit = {},
+    ): Pair<Int, Int>? {
+        val ids = resolveIds(source, id, onFailure = onFailure) ?: return null
+        val entry = getEpisodeMapping(ids.simklId, ids.type, onFailure).firstOrNull { it.animeEpisode == episode }
         return entry?.let { it.tvdbSeason to it.tvdbEpisode }
     }
 
@@ -210,25 +211,20 @@ internal object SimklIdResolver {
         imdbId: String,
         season: Int?,
         episode: Int,
+        onFailure: () -> Unit = {},
     ): ResolvedIds? {
-        val base = resolveIds("imdb", imdbId, season) ?: return null
+        val base = resolveIds("imdb", imdbId, season, onFailure = onFailure) ?: return null
         if (season == null || base.type != "anime") return base
         if (base.tvdbSeason == season &&
-            !shouldLookForSibling(base.type, base.tvdbSeason, season, getEpisodeMapping(base.simklId, base.type), episode)
+            !shouldLookForSibling(base.type, base.tvdbSeason, season, getEpisodeMapping(base.simklId, base.type, onFailure), episode)
         ) return base
 
         // Same-season base (possibly the wrong split-cour half): switch only on a positive mapping hit.
         // Season-mismatch base is known wrong: the first sibling for the season is the best guess.
         val keepSimklId = base.simklId.takeIf { base.tvdbSeason == season }
-        val siblingSimklId = resolveSeasonSimklId(base.simklId, base.type, season, episode, keepSimklId)
+        val siblingSimklId = resolveSeasonSimklId(base.simklId, base.type, season, episode, keepSimklId, onFailure)
         if (siblingSimklId == null || siblingSimklId == base.simklId) return base
-        return try {
-            resolveDetails(siblingSimklId, base.type)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            base
-        }
+        return skipRequest(base, onFailure) { resolveDetails(siblingSimklId, base.type) }
     }
 
     private suspend fun resolveSeasonSimklId(
@@ -237,22 +233,23 @@ internal object SimklIdResolver {
         tvdbSeason: Int,
         episode: Int,
         keepSimklId: Long?,
+        onFailure: () -> Unit,
     ): Long? {
-        animeSeasonCache[parentSimklId]?.let { return pickSibling(it, type, tvdbSeason, episode, keepSimklId) }
+        animeSeasonCache[parentSimklId]?.let { return pickSibling(it, type, tvdbSeason, episode, keepSimklId, onFailure) }
         if (SimklConfig.CLIENT_ID.isBlank()) return null
 
-        return try {
+        return skipRequest(null, onFailure) {
             val text = httpGetText(
                 buildSimklApiUrl("/$type/$parentSimklId", mapOf("extended" to "full_anime_seasons"))
             )
-            val details = json.parseToJsonElement(text) as? JsonObject ?: return null
+            val details = json.parseToJsonElement(text) as? JsonObject
+            if (details == null) {
+                onFailure()
+                return null
+            }
             val seasons = parseAnimeSeasonEntries(details)
             animeSeasonCache[parentSimklId] = seasons
-            pickSibling(seasons, type, tvdbSeason, episode, keepSimklId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
+            pickSibling(seasons, type, tvdbSeason, episode, keepSimklId, onFailure)
         }
     }
 
@@ -264,10 +261,11 @@ internal object SimklIdResolver {
         tvdbSeason: Int,
         episode: Int,
         keepSimklId: Long?,
+        onFailure: () -> Unit,
     ): Long? {
         val candidates = seasons.filter { it.tvdbSeason == tvdbSeason }
         if (keepSimklId == null && candidates.size <= 1) return candidates.firstOrNull()?.simklId
-        val withMappings = candidates.map { it to getEpisodeMapping(it.simklId, type) }
+        val withMappings = candidates.map { it to getEpisodeMapping(it.simklId, type, onFailure) }
         return selectSiblingByEpisode(withMappings, tvdbSeason, episode, keepSimklId)
     }
 
