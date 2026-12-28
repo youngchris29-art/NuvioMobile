@@ -20,6 +20,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+/** What a load does with the published rows and the stored payload. */
+internal enum class MdbListCacheAction { LOAD, HIDE_KEEP, REMOVE }
+
+/** A failed credential read hides the rows but keeps the payload: the account may still be there. */
+internal fun mdbListCacheAction(isAuthenticated: Boolean, credentialsUnreadable: Boolean): MdbListCacheAction = when {
+    isAuthenticated -> MdbListCacheAction.LOAD
+    credentialsUnreadable -> MdbListCacheAction.HIDE_KEEP
+    else -> MdbListCacheAction.REMOVE
+}
+
 class MdbListSyncRepository(
     private val storage: MdbListSyncStorage,
     private val auth: MdbListAuthStore,
@@ -41,7 +51,8 @@ class MdbListSyncRepository(
     init {
         coroutineScope.launch {
             combine(activeProfileId, auth.state) { profileId, authorization ->
-                Triple(profileId, authorization.scope, authorization.user?.id)
+                // The unreadable flag is in the key: "unreadable, then really absent" keeps the scope.
+                Triple(profileId, authorization.scope, authorization.user?.id to authorization.credentialsUnreadable)
             }.distinctUntilChanged().collectLatest {
                 try {
                     reconcileCurrent()
@@ -136,10 +147,17 @@ class MdbListSyncRepository(
         val scope = auth.scope()
         checkScope(scope, requireAuthorization = false)
         val authorization = auth.state.value
-        if (!authorization.isAuthenticated) {
-            clearPublished()
-            storage.remove(scope.profileId) { checkScope(scope, requireAuthorization = false) }
-            return null
+        when (mdbListCacheAction(authorization.isAuthenticated, authorization.credentialsUnreadable)) {
+            MdbListCacheAction.LOAD -> Unit
+            MdbListCacheAction.HIDE_KEEP -> {
+                clearPublished()
+                return null
+            }
+            MdbListCacheAction.REMOVE -> {
+                clearPublished()
+                storage.remove(scope.profileId) { checkScope(scope, requireAuthorization = false) }
+                return null
+            }
         }
         val accountId = authorization.user?.id ?: return null
         val current = mutableState.value

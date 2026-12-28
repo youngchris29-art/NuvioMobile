@@ -13,6 +13,9 @@ interface MdbListAuthPersistence {
     fun read(profileId: Int): String?
     fun write(profileId: Int, value: String?)
     fun clear()
+
+    /** Whether the last [read] of [profileId] failed, as opposed to finding nothing. */
+    fun lastReadFailed(profileId: Int): Boolean = false
 }
 
 class MdbListAuthStore(
@@ -22,6 +25,8 @@ class MdbListAuthStore(
     private val lock = SynchronizedObject()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var currentScope = MdbListAuthScope(initialProfileId, 0)
+    // Declared above [stored]: its initialiser calls [load], which sets this.
+    private var unreadable = false
     private var stored = load(initialProfileId)
     private val mutableState = MutableStateFlow(stateFor())
 
@@ -55,11 +60,16 @@ class MdbListAuthStore(
      * Fork: re-reads the current profile's persisted credentials (used by `MdbListTracker` after a
      * failed Keychain read, which otherwise stays "disconnected" for the whole session because
      * [selectProfile] ignores the already-selected profile). Publishes and bumps the generation
-     * only when the reloaded value differs.
+     * only when the reloaded value differs; a change of the unreadable flag alone publishes, so
+     * the sync cache follows it, but keeps the scope.
      */
     fun reloadCurrentProfile(): Boolean = synchronized(lock) {
+        val wasUnreadable = unreadable
         val value = load(currentScope.profileId)
-        if (value == stored) return@synchronized false
+        if (value == stored) {
+            if (unreadable != wasUnreadable) publish()
+            return@synchronized false
+        }
         currentScope = currentScope.copy(generation = currentScope.generation + 1)
         stored = value
         publish()
@@ -106,6 +116,7 @@ class MdbListAuthStore(
         if (currentScope.profileId == profileId) {
             currentScope = currentScope.copy(generation = currentScope.generation + 1)
             stored = MdbListStoredAuth()
+            unreadable = false
             publish()
         }
     }
@@ -114,6 +125,7 @@ class MdbListAuthStore(
         persistence.clear()
         currentScope = currentScope.copy(generation = currentScope.generation + 1)
         stored = MdbListStoredAuth()
+        unreadable = false
         publish()
     }
 
@@ -127,16 +139,21 @@ class MdbListAuthStore(
         val value = transform(stored)
         persistence.write(scope.profileId, json.encodeToString(value))
         stored = value
+        unreadable = false
         if (advanceGeneration) currentScope = currentScope.copy(generation = currentScope.generation + 1)
         publish(error)
         true
     }
 
-    private fun load(profileId: Int): MdbListStoredAuth = persistence.read(profileId)?.let { value ->
-        runCatching { json.decodeFromString<MdbListStoredAuth>(value) }.getOrNull()
-    }?.takeIf { value ->
-        value.tokens == null || (value.tokens.accessToken.isNotBlank() && value.tokens.refreshToken.isNotBlank())
-    } ?: MdbListStoredAuth()
+    private fun load(profileId: Int): MdbListStoredAuth {
+        val payload = persistence.read(profileId)
+        unreadable = persistence.lastReadFailed(profileId)
+        return payload?.let { value ->
+            runCatching { json.decodeFromString<MdbListStoredAuth>(value) }.getOrNull()
+        }?.takeIf { value ->
+            value.tokens == null || (value.tokens.accessToken.isNotBlank() && value.tokens.refreshToken.isNotBlank())
+        } ?: MdbListStoredAuth()
+    }
 
     private fun publish(error: MdbListAuthError? = null) {
         mutableState.value = stateFor(error)
@@ -147,6 +164,7 @@ class MdbListAuthStore(
         isAuthenticated = stored.tokens != null,
         user = stored.user,
         session = stored.session,
-        error = error
+        error = error,
+        credentialsUnreadable = unreadable
     )
 }

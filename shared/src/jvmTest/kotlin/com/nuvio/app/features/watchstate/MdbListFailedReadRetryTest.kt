@@ -12,6 +12,7 @@ import com.nuvio.app.features.mdblist.MdbListTracker
 import com.nuvio.app.features.mdblist.PlatformMdbListAuthPersistence
 import com.nuvio.app.features.mdblist.PlatformMdbListSyncStorage
 import com.nuvio.app.testing.PersistedSignInKeys
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.test.AfterTest
@@ -143,6 +144,24 @@ class MdbListFailedReadRetryTest {
                 // Leave the next iteration a held, readable slot 1.
                 MdbListTracker.store.reloadCurrentProfile()
             }
+        }
+    }
+
+    /** The real tracker wrapper reports the failure, so the sync repository keeps the stored payload. */
+    @Test
+    fun aFailedReadKeepsTheStoredSyncPayload() = runBlocking {
+        // Waits out any load still running from setup, so none can act on an earlier sign-in after the seed.
+        MdbListTracker.sync.ensureLoaded()
+        PlatformMdbListSyncStorage.save(1, "cached-payload") {}
+        val open = IdentityRuntime.snapshot()
+        try {
+            applying()
+            failTheActiveSlotsRead()
+            // The collector's own load, run here as well: same function, same mutex, so it is done on return.
+            MdbListTracker.sync.ensureLoaded()
+            assertEquals("cached-payload", PlatformMdbListSyncStorage.load(1))
+        } finally {
+            IdentityRuntime.setForTest(open)
         }
     }
 

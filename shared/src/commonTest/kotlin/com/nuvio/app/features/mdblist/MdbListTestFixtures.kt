@@ -5,8 +5,10 @@ import io.ktor.utils.io.errors.IOException
 internal class MdbListTestPersistence : MdbListAuthPersistence {
     val profiles = mutableMapOf<Int, String>()
     var failWrites = false
+    var failReads = false
 
-    override fun read(profileId: Int): String? = profiles[profileId]
+    override fun read(profileId: Int): String? = if (failReads) null else profiles[profileId]
+    override fun lastReadFailed(profileId: Int): Boolean = failReads
     override fun write(profileId: Int, value: String?) {
         if (failWrites) throw IOException("Storage unavailable")
         if (value == null) profiles.remove(profileId) else profiles[profileId] = value

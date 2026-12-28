@@ -118,6 +118,7 @@ object MdbListTracker : TrackingAuthProvider {
 
         override fun write(profileId: Int, value: String?) = PlatformMdbListAuthPersistence.write(profileId, value)
         override fun clear() = Unit
+        override fun lastReadFailed(profileId: Int): Boolean = failedProfileId == profileId
     }
 
     internal val store = MdbListAuthStore(TrackerAuthPersistence, activeProfile.value)

@@ -28,9 +28,10 @@ internal actual object PlatformMdbListAuthPersistence : MdbListAuthPersistence {
             val status = SecItemCopyMatching(query, result.ptr)
             if (status == errSecItemNotFound) return@memScoped null
             check(status == errSecSuccess) { "Unable to read protected credentials (OSStatus $status)" }
-            val data: CFDataRef = result.value?.reinterpret() ?: return@memScoped null
+            // Success without data is an unusable answer, not "no credentials": throw, so the cache is kept.
+            val data: CFDataRef = result.value?.reinterpret() ?: error("Protected credentials returned no data")
             try {
-                val bytes = CFDataGetBytePtr(data) ?: return@memScoped null
+                val bytes = CFDataGetBytePtr(data) ?: error("Protected credentials returned no data")
                 ByteArray(CFDataGetLength(data).toInt()) { bytes[it].toByte() }.decodeToString()
             } finally {
                 CFRelease(data)

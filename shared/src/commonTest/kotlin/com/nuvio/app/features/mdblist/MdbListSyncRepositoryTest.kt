@@ -191,4 +191,61 @@ class MdbListSyncRepositoryTest {
         assertEquals(listOf("activities", "playback"), harness.remote.calls)
         assertTrue(harness.repository.currentSnapshot()?.invalidatedBuckets?.isEmpty() == true)
     }
+
+    @Test
+    fun `a failed credential read keeps the stored payload`() = runTest {
+        val harness = MdbListSyncTestHarness(backgroundScope)
+        harness.seed()
+        harness.repository.ensureLoaded()
+        val stored = harness.storage.profiles[1]
+        harness.http.persistence.failReads = true
+        harness.http.store.reloadCurrentProfile()
+        runCurrent()
+        assertEquals(stored, harness.storage.profiles[1])
+        assertNull(harness.repository.currentSnapshot())
+    }
+
+    @Test
+    fun `recovered credentials republish the cached rows without network`() = runTest {
+        val harness = MdbListSyncTestHarness(backgroundScope)
+        harness.seed()
+        harness.repository.ensureLoaded()
+        harness.http.persistence.failReads = true
+        harness.http.store.reloadCurrentProfile()
+        runCurrent()
+        harness.http.persistence.failReads = false
+        harness.http.store.reloadCurrentProfile()
+        runCurrent()
+        assertEquals(listOf(mdbListTestMovie()), harness.repository.currentSnapshot()?.watched)
+        assertTrue(harness.remote.calls.isEmpty())
+        assertTrue(harness.http.engine.requests.isEmpty())
+    }
+
+    @Test
+    fun `a missing credential removes the payload`() = runTest {
+        val harness = MdbListSyncTestHarness(backgroundScope)
+        harness.seed()
+        harness.repository.ensureLoaded()
+        harness.http.persistence.profiles.remove(1)
+        harness.http.store.reloadCurrentProfile()
+        runCurrent()
+        assertNull(harness.storage.profiles[1])
+        assertNull(harness.repository.currentSnapshot())
+    }
+
+    @Test
+    fun `unreadable then absent removes the payload`() = runTest {
+        val harness = MdbListSyncTestHarness(backgroundScope)
+        harness.seed()
+        harness.repository.ensureLoaded()
+        harness.http.persistence.failReads = true
+        harness.http.store.reloadCurrentProfile()
+        runCurrent()
+        assertTrue(harness.storage.profiles[1] != null)
+        harness.http.persistence.failReads = false
+        harness.http.persistence.profiles.remove(1)
+        harness.http.store.reloadCurrentProfile()
+        runCurrent()
+        assertNull(harness.storage.profiles[1])
+    }
 }

@@ -31,7 +31,9 @@ data class MdbListAuthState(
     val isAuthenticated: Boolean = false,
     val user: MdbListUser? = null,
     val session: MdbListDeviceSession? = null,
-    val error: MdbListAuthError? = null
+    val error: MdbListAuthError? = null,
+    /** The credential read failed: shown as signed out, but the account may still be there. */
+    val credentialsUnreadable: Boolean = false
 )
 
 @Serializable
