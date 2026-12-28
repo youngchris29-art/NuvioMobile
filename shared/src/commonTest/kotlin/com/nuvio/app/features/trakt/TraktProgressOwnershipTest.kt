@@ -73,6 +73,8 @@ class TraktProgressOwnershipTest {
             TraktCredentialFixture.answer(headers())
         }
         repo.authenticatedProvider = { true }
+        // The watched-shows snapshot has its own engine: without this it sends a real request.
+        TraktWatchedShowSnapshotRepository.engineForTest = TraktWatchedHttpEngine { url, _, _ -> response(url, 200, "[]") }
         repo.getHook = { url, _ ->
             getUrls += url
             get(url)

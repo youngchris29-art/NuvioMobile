@@ -26,6 +26,8 @@ import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.watchstate.WatchView
 import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.trakt.TraktProgressRepository
+import com.nuvio.app.features.trakt.TraktWatchedHttpEngine
+import com.nuvio.app.features.trakt.TraktWatchedShowSnapshotRepository
 import com.nuvio.app.features.watching.sync.ProgressDeltaEvent
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
 import com.nuvio.app.features.watching.sync.ProgressSyncRecord
@@ -850,8 +852,18 @@ class WatchProgressBarrierSweepTest {
     private val traktPlayback =
         """[{"progress":40.0,"paused_at":"2026-12-01T00:00:00.000Z","movie":{"title":"Trakt Movie","ids":{"imdb":"tt1234567"}}}]"""
 
-    /** The real Trakt provider over its own seams: the playback payload for movies, `[]` for everything else. */
-    private fun installTraktFakes(entered: Channel<Unit>? = null, gate: CompletableDeferred<Unit>? = null) {
+    private val watchedSnapshotLock = SynchronizedObject()
+    private val watchedSnapshotUrls = mutableListOf<String>()
+
+    /**
+     * The real Trakt provider over its own seams: the playback payload for movies, `[]` for every other GET and for the
+     * watched-shows snapshot; raw requests (the episode history) answer [historyStatus].
+     */
+    private fun installTraktFakes(
+        entered: Channel<Unit>? = null,
+        gate: CompletableDeferred<Unit>? = null,
+        historyStatus: Int = 404,
+    ) {
         WatchProgressRepository.providerAuthenticatedForTest = { true }
         TraktProgressRepository.headersProvider = { TraktCredentialFixture.answer(mapOf("Authorization" to "Bearer test")) }
         TraktProgressRepository.authenticatedProvider = { true }
@@ -865,7 +877,12 @@ class WatchProgressBarrierSweepTest {
             }
         }
         TraktProgressRepository.rawHook = { _, url, _, _ ->
-            RawHttpResponse(status = 404, statusText = "", url = url, body = "", headers = emptyMap())
+            val body = if (historyStatus == 200) "[]" else ""
+            RawHttpResponse(status = historyStatus, statusText = "", url = url, body = body, headers = emptyMap())
+        }
+        TraktWatchedShowSnapshotRepository.engineForTest = TraktWatchedHttpEngine { url, _, _ ->
+            synchronized(watchedSnapshotLock) { watchedSnapshotUrls += url }
+            RawHttpResponse(status = 200, statusText = "", url = url, body = "[]", headers = emptyMap())
         }
         TraktProgressRepository.addonMetaFetcher = { _, _ -> null }
         WatchProgressRepository.metaFetcher = { _, _ -> null }
@@ -878,11 +895,25 @@ class WatchProgressBarrierSweepTest {
         force = true,
     )
 
-    /**
-     * O1b L2 (4.23, 2b-1), with real rows: a history request fails, the rows still land through the publish, nothing is
-     * marked. The healthy case with the real Trakt provider has no test: its watched snapshot uses the platform HTTP engine,
-     * which has no test seam (the healthy marking path is ProgressPullExitIntegrationTest (1) and (8), MDBList).
-     */
+    /** O1b L2 (4.23, 2b-1), with real rows: every request answers, so the rows land and the pull is marked. */
+    @Test
+    fun `a healthy tracker refresh publishes its rows and is marked`() = runTest {
+        installTraktFakes(historyStatus = 200)
+
+        val refreshed = refreshTrakt()
+
+        val view = awaitView { v -> v.progress.entries.any { it.videoId == "tt1234567" } }
+        assertEquals(ref, view.ref)
+        assertEquals(WatchProgressSource.TRAKT, view.progress.source, "published under another source")
+        assertTrue(refreshed)
+        assertFalse(WatchStateOwner.isPullOwed(), "the healthy fetch is marked")
+        assertEquals(
+            listOf("https://api.trakt.tv/sync/watched/shows?page=1&limit=250&extended=progress"),
+            synchronized(watchedSnapshotLock) { watchedSnapshotUrls.toList() },
+        )
+    }
+
+    /** The same with a failing history request: the rows still land through the publish, nothing is marked. */
     @Test
     fun `a tracker refresh whose history fetch fails publishes its rows but is not marked`() = runTest {
         installTraktFakes()

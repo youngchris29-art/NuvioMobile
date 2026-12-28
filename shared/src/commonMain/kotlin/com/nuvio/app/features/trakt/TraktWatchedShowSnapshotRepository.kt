@@ -82,8 +82,15 @@ private val platformTraktWatchedHttpEngine = TraktWatchedHttpEngine { url, heade
 }
 
 internal object TraktWatchedShowSnapshotRepository {
+    /** Test seam: the engine in place of the platform one. */
+    internal var engineForTest: TraktWatchedHttpEngine? = null
+
     private val store = TraktWatchedShowSnapshotStore(
-        pageClient = TraktWatchedPageClient(platformTraktWatchedHttpEngine),
+        pageClient = TraktWatchedPageClient(
+            TraktWatchedHttpEngine { url, headers, maxResponseBodyBytes ->
+                (engineForTest ?: platformTraktWatchedHttpEngine).get(url, headers, maxResponseBodyBytes)
+            },
+        ),
     )
 
     suspend fun get(headers: Map<String, String>): List<TraktWatchedShowSnapshotItem> = store.get(headers)

@@ -174,6 +174,9 @@ object TraktProgressRepository {
         resetCurrentCredentialProvider()
         authenticatedProvider = { TraktAuthRepository.isAuthenticated.value }
         addonMetaFetcher = { type, id -> MetaDetailsRepository.fetch(type = type, id = id) }
+        TraktWatchedShowSnapshotRepository.engineForTest = null
+        // Snapshots are cached per Authorization header: one test's answer must not serve the next.
+        TraktWatchedShowSnapshotRepository.clear()
     }
 
     /** Tests: seeds the cached remote entries through the guarded path. */
