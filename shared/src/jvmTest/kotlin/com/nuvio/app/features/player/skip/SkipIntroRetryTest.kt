@@ -3,6 +3,10 @@ package com.nuvio.app.features.player.skip
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.simkl.SimklConfig
 import com.nuvio.app.features.watchstate.FakeTraktHttps
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -18,6 +22,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -165,8 +170,35 @@ class SkipIntroRetryTest {
         assertEquals(listOf(60.0), lookUpMovie())
     }
 
-    private fun lookUpMovie(): List<Double> = runBlocking {
-        SkipIntroRepository.getMovieSkipIntervals("mal:9", null, requireSkipIntroEnabled = false).map { it.startTime }
+    @Test
+    fun aMovieLookupCancelledAtTmdbIsCancelledAndCachesNothing() {
+        if (IntroDbConfig.URL.isBlank()) return
+        val held = server.hold("/3/movie/601/external_ids", 200, """{"imdb_id":"tt601"}""")
+        server.reply(SEGMENTS, 200, """{"outro":{"start_sec":60,"end_sec":80}}""")
+        var returned = false
+        val lookup = CoroutineScope(Dispatchers.Default).launch {
+            SkipIntroRepository.getMovieSkipIntervals("tmdb:601", null, requireSkipIntroEnabled = false)
+            returned = true
+        }
+        assertTrue(held.awaitArrived())
+        lookup.cancel()
+        held.release()
+        runBlocking { lookup.cancelAndJoin() }
+        assertFalse(returned, "a cancelled lookup must not end as a movie without skip times")
+
+        assertEquals(listOf(60.0), lookUpMovie("tmdb:601"))
+    }
+
+    @Test
+    fun aMovieTmdbHasNoIdForHasNoSkipTimes() {
+        if (IntroDbConfig.URL.isBlank()) return
+        server.reply("/3/movie/602/external_ids", 200, "{}")
+        server.reply(SEGMENTS, 200, """{"outro":{"start_sec":60,"end_sec":80}}""")
+        assertTrue(lookUpMovie("tmdb:602").isEmpty())
+    }
+
+    private fun lookUpMovie(contentId: String = "mal:9"): List<Double> = runBlocking {
+        SkipIntroRepository.getMovieSkipIntervals(contentId, null, requireSkipIntroEnabled = false).map { it.startTime }
     }
 
     private fun resolveSeasonTwo(imdbId: String, onFailure: () -> Unit): Long? = runBlocking {
