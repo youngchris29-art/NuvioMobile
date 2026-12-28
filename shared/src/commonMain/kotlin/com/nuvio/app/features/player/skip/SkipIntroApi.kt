@@ -119,7 +119,11 @@ internal object SkipIntroApi {
 
     // --- Anime-Skip GraphQL ---
 
-    suspend fun queryAnimeSkip(clientId: String, graphqlQuery: String): AnimeSkipGraphqlResponse? {
+    /**
+     * GraphQL reports a failed field beside the data it did resolve, with HTTP 200: that data is
+     * returned, and [onFailure] tells that it is not the whole answer.
+     */
+    suspend fun queryAnimeSkip(clientId: String, graphqlQuery: String, onFailure: () -> Unit): AnimeSkipData? {
         val body = json.encodeToString(
             kotlinx.serialization.json.JsonObject.serializer(),
             kotlinx.serialization.json.buildJsonObject {
@@ -130,9 +134,11 @@ internal object SkipIntroApi {
             "X-Client-ID" to clientId,
             "Content-Type" to "application/json",
         )
-        return skipRequest(null) {
+        return skipRequest(null, onFailure) {
             val text = httpPostJsonWithHeaders(ANIMESKIP_BASE + "graphql", body, headers)
-            json.decodeFromString<AnimeSkipGraphqlResponse>(text)
+            val response = json.decodeFromString<AnimeSkipGraphqlResponse>(text)
+            if (!response.errors.isNullOrEmpty()) onFailure()
+            response.data
         }
     }
 }

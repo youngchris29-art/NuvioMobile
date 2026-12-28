@@ -2,6 +2,7 @@ package com.nuvio.app.features.player.skip
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 data class SkipInterval(
     val startTime: Double,
@@ -110,6 +111,7 @@ data class AniSkipInterval(
 @Serializable
 data class AnimeSkipGraphqlResponse(
     @SerialName("data") val data: AnimeSkipData? = null,
+    @SerialName("errors") val errors: List<JsonElement>? = null,
 )
 
 @Serializable

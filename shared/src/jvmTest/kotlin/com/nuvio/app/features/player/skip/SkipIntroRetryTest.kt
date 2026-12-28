@@ -125,6 +125,36 @@ class SkipIntroRetryTest {
     }
 
     @Test
+    fun anAnimeSkipAnswerWithErrorsIsUsedButAskedForAgain() {
+        if (SimklConfig.CLIENT_ID.isBlank()) return
+        PlayerSettingsRepository.setAnimeSkipClientId("test-client")
+        PlayerSettingsRepository.setAnimeSkipEnabled(true)
+        server.reply(SEARCH, 200, """[{"type":"anime","ids":{"simkl":8}}]""")
+        server.reply("/anime/8", 200, """{"ids":{"anilist":"22"}}""")
+        server.reply(ANISKIP, 404, "{}")
+        val errors = """, "errors":[{"message":"resolver failed"}]"""
+        val times = """[{"at":0,"type":{"name":"Intro"}},{"at":90,"type":{"name":"Canon"}}]"""
+        fun answer(shows: String, timestamps: String, errors: String = "") = server.reply(
+            GRAPHQL,
+            200,
+            """{"data":{"findShowsByExternalId":$shows,"findEpisodesByShowId":[{"number":"1","timestamps":$timestamps}]}$errors}""",
+        )
+
+        answer(shows = "[]", timestamps = times, errors = errors)
+        assertTrue(lookUp().isEmpty())
+        // The show is not remembered as unknown, and a field that failed is not "no times".
+        answer(shows = """[{"id":"s1"}]""", timestamps = "null", errors = errors)
+        assertTrue(lookUp().isEmpty())
+        answer(shows = """[{"id":"s1"}]""", timestamps = times, errors = errors)
+        assertEquals(listOf("op"), lookUp().map { it.type })
+        answer(shows = """[{"id":"s1"}]""", timestamps = "[]")
+        assertTrue(lookUp().isEmpty())
+        // That answer was complete, so it stands.
+        answer(shows = """[{"id":"s1"}]""", timestamps = times)
+        assertTrue(lookUp().isEmpty())
+    }
+
+    @Test
     fun aSeasonScanWithAFailedDetailsRequestIsNotCached() {
         if (SimklConfig.CLIENT_ID.isBlank()) return
         server.reply(SEARCH, 200, """[{"type":"anime","ids":{"simkl":1}},{"type":"anime","ids":{"simkl":2}}]""")

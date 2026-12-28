@@ -339,7 +339,7 @@ object SkipIntroRepository {
 
             for (showId in showIds) {
                 val query = "{ findEpisodesByShowId(showId: \"$showId\") { season number baseDuration timestamps { at type { name } } } }"
-                val episodes = SkipIntroApi.queryAnimeSkip(clientId, query)?.data?.findEpisodesByShowId
+                val episodes = SkipIntroApi.queryAnimeSkip(clientId, query, onFailure)?.findEpisodesByShowId
                 if (episodes == null) {
                     onFailure()
                     continue
@@ -368,11 +368,16 @@ object SkipIntroRepository {
             return if (cached == NO_ID) emptyList() else listOf(cached)
         }
         val query = "{ findShowsByExternalId(service: ANILIST, serviceId: \"$anilistId\") { id } }"
-        val showIds = SkipIntroApi.queryAnimeSkip(clientId, query)?.data?.findShowsByExternalId?.map { it.id }
+        var complete = true
+        val showIds = SkipIntroApi.queryAnimeSkip(clientId, query) {
+            complete = false
+            onFailure()
+        }?.findShowsByExternalId?.map { it.id }
         if (showIds == null) {
             onFailure()
             return emptyList()
         }
+        if (!complete) return showIds
 
         if (showIds.size == 1) animeSkipShowIdCache[anilistId] = showIds[0]
         else if (showIds.isEmpty()) animeSkipShowIdCache[anilistId] = NO_ID
