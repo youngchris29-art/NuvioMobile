@@ -174,20 +174,25 @@ struct TrailerThumbCard: View {
     /// only repeats the title (`TrailerCaption`), and the line with it when nothing is left.
     private var metaCaption: String? {
         TrailerCaption.metaLine(title: trailer.displayName ?? trailer.name, type: trailer.type,
-                                publishedAt: trailer.publishedAt)
+                                publishedAt: trailer.publishedAt,
+                                trailerWord: DetailTrailerPartition.sharedTrailerWord)
     }
 }
 
 /// The second caption line under a trailer card. Untitled add-on trailers are named after their
 /// type, so the card read "Trailer / Trailer": the type is dropped when it repeats the title
-/// (case-insensitive, trimmed); a year, when there is one, stays.
+/// (case-insensitive, trimmed); a year, when there is one, stays. The source's raw "Trailer" type
+/// is shown as `trailerWord`, translated here only: `DetailTrailerPartition` reads the raw type.
 nonisolated enum TrailerCaption {
-    static func metaLine(title: String, type: String, publishedAt: String?) -> String? {
-        let type = type.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func metaLine(title: String, type: String, publishedAt: String?, trailerWord: String) -> String? {
+        let rawType = type.trimmingCharacters(in: .whitespacesAndNewlines)
+        let type = rawType.caseInsensitiveCompare("Trailer") == .orderedSame ? trailerWord : rawType
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let year = publishedAt.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4)) }
             .flatMap { $0.isEmpty ? nil : $0 }
-        let repeatsTitle = type.isEmpty || type.caseInsensitiveCompare(title) == .orderedSame
+        let repeatsTitle = type.isEmpty || [rawType, type].contains {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(title) == .orderedSame
+        }
         switch (repeatsTitle, year) {
         case (true, nil): return nil
         case (true, let year?): return year
