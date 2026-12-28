@@ -65,10 +65,13 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Placeholder, not a key. Two TmdbPersonSearchServiceTest cases stub HTTP and only need the
-  # bundled TMDB key to be non-blank (locally it comes from local.properties); no request
-  # reaches TMDB. Every other build-config value stays blank here.
+  # Placeholders, not keys. The tests that need these values answer every request from a fake on
+  # this machine and only need them to be non-blank (locally they come from local.properties).
+  # `.invalid` never resolves, so a stray IntroDB request goes nowhere. Every other build-config
+  # value stays blank here.
   TMDB_API_KEY: ci-not-a-real-key
+  SIMKL_CLIENT_ID: ci-not-a-real-client-id
+  INTRODB_API_URL: https://introdb.invalid
 
 jobs:
   # :shared:jvmTest resolves only the jvm configurations: no Kotlin/Native toolchain, no
@@ -156,7 +159,7 @@ jobs:
           rows, failed_cases, skipped_cases, missing = [], [], [], []
           for spec in os.environ["GATE_TASKS"].split():
               task, directory = spec.split("=", 1)
-              files = sorted(glob.glob(os.path.join(directory, "*.xml")))
+              files = sorted(glob.glob(os.path.join(directory, "**", "*.xml"), recursive=True))
               run = failures = errors = skipped = 0
               seconds = 0.0
               for path in files:

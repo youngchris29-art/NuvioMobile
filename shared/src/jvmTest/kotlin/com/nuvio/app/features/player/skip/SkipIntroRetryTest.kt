@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.junit.Assume.assumeTrue
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -105,8 +106,7 @@ class SkipIntroRetryTest {
 
     @Test
     fun anUnansweredAnimeSkipShowLookupIsNotRememberedAsNone() {
-        // Without a Simkl client id there is no AniList id, so Anime-Skip is never asked.
-        if (SimklConfig.CLIENT_ID.isBlank()) return
+        needSimkl()
         PlayerSettingsRepository.setAnimeSkipClientId("test-client")
         PlayerSettingsRepository.setAnimeSkipEnabled(true)
         server.reply(SEARCH, 200, """[{"type":"anime","ids":{"simkl":5}}]""")
@@ -126,7 +126,7 @@ class SkipIntroRetryTest {
 
     @Test
     fun anAnimeSkipAnswerWithErrorsIsUsedButAskedForAgain() {
-        if (SimklConfig.CLIENT_ID.isBlank()) return
+        needSimkl()
         PlayerSettingsRepository.setAnimeSkipClientId("test-client")
         PlayerSettingsRepository.setAnimeSkipEnabled(true)
         server.reply(SEARCH, 200, """[{"type":"anime","ids":{"simkl":8}}]""")
@@ -156,7 +156,7 @@ class SkipIntroRetryTest {
 
     @Test
     fun aSeasonScanWithAFailedDetailsRequestIsNotCached() {
-        if (SimklConfig.CLIENT_ID.isBlank()) return
+        needSimkl()
         server.reply(SEARCH, 200, """[{"type":"anime","ids":{"simkl":1}},{"type":"anime","ids":{"simkl":2}}]""")
         server.reply("/anime/1", 200, """{"season":1}""")
         server.reply("/anime/2", 503, "busy")
@@ -171,7 +171,7 @@ class SkipIntroRetryTest {
 
     @Test
     fun aSeasonMatchBesideAFailedDetailsRequestIsNotCached() {
-        if (SimklConfig.CLIENT_ID.isBlank()) return
+        needSimkl()
         server.reply(SEARCH, 200, """[{"type":"anime","ids":{"simkl":3}},{"type":"anime","ids":{"simkl":4}}]""")
         server.reply("/anime/3", 503, "busy")
         server.reply("/anime/4", 200, """{"season":2}""")
@@ -188,7 +188,8 @@ class SkipIntroRetryTest {
 
     @Test
     fun aMovieResolvedThroughAFallbackEntryIsResolvedAgain() {
-        if (SimklConfig.CLIENT_ID.isBlank() || IntroDbConfig.URL.isBlank()) return
+        needSimkl()
+        needIntroDb()
         server.reply(SEARCH, 200, """[{"type":"anime","ids":{"simkl":6}},{"type":"anime","ids":{"simkl":7}}]""")
         server.reply("/anime/6", 503, "busy")
         server.reply("/anime/7", 200, """{"ids":{"imdb":"tt7"}}""")
@@ -202,7 +203,7 @@ class SkipIntroRetryTest {
 
     @Test
     fun aMovieLookupCancelledAtTmdbIsCancelledAndCachesNothing() {
-        if (IntroDbConfig.URL.isBlank()) return
+        needIntroDb()
         val held = server.hold("/3/movie/601/external_ids", 200, """{"imdb_id":"tt601"}""")
         server.reply(SEGMENTS, 200, """{"outro":{"start_sec":60,"end_sec":80}}""")
         var returned = false
@@ -221,11 +222,16 @@ class SkipIntroRetryTest {
 
     @Test
     fun aMovieTmdbHasNoIdForHasNoSkipTimes() {
-        if (IntroDbConfig.URL.isBlank()) return
+        needIntroDb()
         server.reply("/3/movie/602/external_ids", 200, "{}")
         server.reply(SEGMENTS, 200, """{"outro":{"start_sec":60,"end_sec":80}}""")
         assertTrue(lookUpMovie("tmdb:602").isEmpty())
     }
+
+    /** Without a Simkl client id there is no AniList id and no season lookup: nothing to test. */
+    private fun needSimkl() = assumeTrue("SIMKL_CLIENT_ID is blank", SimklConfig.CLIENT_ID.isNotBlank())
+
+    private fun needIntroDb() = assumeTrue("INTRODB_API_URL is blank", IntroDbConfig.URL.isNotBlank())
 
     private fun lookUpMovie(contentId: String = "mal:9"): List<Double> = runBlocking {
         SkipIntroRepository.getMovieSkipIntervals(contentId, null, requireSkipIntroEnabled = false).map { it.startTime }
