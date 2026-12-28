@@ -52,12 +52,37 @@ data class FolderTab(
     val isLoadingMore: Boolean = false,
     val nextSkip: Int? = null,
     val consecutiveDuplicatePages: Int = 0,
+    val consecutivePageFailures: Int = 0,
     val error: String? = null,
     val isAllTab: Boolean = false,
 ) {
     val canLoadMore: Boolean
-        get() = supportsPagination && nextSkip != null
+        get() = supportsPagination && nextSkip != null &&
+            consecutivePageFailures < MAX_CONSECUTIVE_PAGE_FAILURES
+
+    /**
+     * A later page failed while nothing is on screen (page one was filtered out), so no cell can ask
+     * again. Nothing else leaves an idle, empty tab with a cursor: a page that adds no item asks for
+     * the next one itself or ends the list, and a cancelled load stays marked as loading.
+     */
+    internal val isStrandedByPageFailure: Boolean
+        get() = items.isEmpty() && nextSkip != null && !isLoading && !isLoadingMore
 }
+
+/** Page failures in a row after which a tab stops asking for more. The cursor is kept. */
+internal const val MAX_CONSECUTIVE_PAGE_FAILURES = 3
+
+/** A failed load. Only load-more failures count: a failed reset has no cursor to ask again with. */
+internal fun FolderTab.withPageFailure(reset: Boolean, message: String?): FolderTab = copy(
+    isLoading = false,
+    isLoadingMore = false,
+    nextSkip = if (reset) null else nextSkip,
+    consecutivePageFailures = if (reset) consecutivePageFailures else consecutivePageFailures + 1,
+    error = message,
+)
+
+/** A page arrived, a reset load starts, or the folder was entered again: fresh attempts. */
+internal fun FolderTab.withPageFailuresCleared(): FolderTab = copy(consecutivePageFailures = 0)
 
 data class FolderDetailUiState(
     val folder: CollectionFolder? = null,
@@ -90,6 +115,45 @@ data class FolderDetailUiState(
                 currentTab.isLoadingMore
             }
         }
+}
+
+/** The "All" tab, derived from the source tabs. Pure: it runs inside a retrying update. */
+internal fun FolderDetailUiState.withRebuiltAllTab(): FolderDetailUiState {
+    if (!showAllTab) return this
+    val sourceTabs = tabs.filter { !it.isAllTab }
+
+    // Round-robin merge
+    val merged = mutableListOf<MetaPreview>()
+    val seenKeys = mutableSetOf<String>()
+    val iterators = sourceTabs.map { it.items.iterator() }
+    var hasMore = true
+    while (hasMore) {
+        hasMore = false
+        for (iterator in iterators) {
+            if (iterator.hasNext()) {
+                val item = iterator.next()
+                if (seenKeys.add(item.stableKey())) {
+                    merged.add(item)
+                }
+                hasMore = true
+            }
+        }
+    }
+
+    val updatedTabs = tabs.toMutableList()
+    val allTabIndex = updatedTabs.indexOfFirst { it.isAllTab }
+    if (allTabIndex >= 0) {
+        val hasInitialLoads = sourceTabs.any { it.isLoading }
+        val hasLoadMore = sourceTabs.any { it.isLoadingMore }
+        val errorMessage = sourceTabs.firstOrNull { it.error != null }?.error
+        updatedTabs[allTabIndex] = updatedTabs[allTabIndex].copy(
+            items = merged,
+            isLoading = hasInitialLoads,
+            isLoadingMore = hasLoadMore,
+            error = errorMessage.takeIf { merged.isEmpty() },
+        )
+    }
+    return copy(tabs = updatedTabs)
 }
 
 object FolderDetailRepository {
@@ -171,6 +235,8 @@ object FolderDetailRepository {
             activeInputsSnapshot != null &&
             liveRetainedInputs(collectionId, folderId) == activeInputsSnapshot
         ) {
+            // A tab stopped by repeated page failures gets fresh attempts on re-entry.
+            _uiState.update { state -> state.copy(tabs = state.tabs.map { it.withPageFailuresCleared() }) }
             // UX-14: a pop-back re-initialize after [detach]. Any tab whose load was in flight
             // when the screen was covered still SAYS it's loading, but its job was cancelled —
             // without this it would spin forever with no retry path.
@@ -356,7 +422,8 @@ object FolderDetailRepository {
 
     /// UX-14 companion to [detach]: restart any tab load that state says is running but whose
     /// job no longer is (cancelled by [detach] while the screen was covered). `reset` only when
-    /// the tab never delivered items — a loading-MORE interruption keeps its pages.
+    /// the tab never delivered items — a loading-MORE interruption keeps its pages. A tab stranded
+    /// by a page failure starts over as well (its last job may still be winding down).
     private fun resumeInterruptedTabLoads() {
         // Liveness reads under the lock; the restarts happen outside it (loadTabPage takes the
         // same lock internally, and keeping the loop short avoids holding it across launches).
@@ -365,7 +432,7 @@ object FolderDetailRepository {
                 if (tab.isAllTab) return@mapIndexedNotNull null // "All" aggregates per-source tabs
                 val stateSaysLoading = tab.isLoading || tab.isLoadingMore
                 val jobIsLive = loadJobs[index]?.isActive == true
-                if (stateSaysLoading && !jobIsLive) index to tab.items.isEmpty() else null
+                if ((stateSaysLoading && !jobIsLive) || tab.isStrandedByPageFailure) index to tab.items.isEmpty() else null
             }
         }
         stalled.forEach { (index, resetNeeded) -> loadTabPage(index, reset = resetNeeded) }
@@ -421,7 +488,7 @@ object FolderDetailRepository {
                     nextSkip = null,
                     consecutiveDuplicatePages = 0,
                     error = null,
-                )
+                ).withPageFailuresCleared()
             } else {
                 tab.copy(
                     isLoadingMore = true,
@@ -501,7 +568,7 @@ object FolderDetailRepository {
                         nextSkip = paginationState.nextSkip,
                         consecutiveDuplicatePages = paginationState.consecutiveDuplicatePages,
                         error = null,
-                    )
+                    ).withPageFailuresCleared()
                 }
                 rebuildAllTab()
                 // #20 (review r2/r3): a page with no new visible item (filtered out, repeated, or a
@@ -525,14 +592,7 @@ object FolderDetailRepository {
                 kotlinx.atomicfu.locks.synchronized(loadJobsLock) {
                     if (loadJobs[index] !== registeredJob) return@onFailure
                     log.e(error) { "Failed to load source ${currentTab.catalogId}" }
-                    updateTab(index) { tab ->
-                        tab.copy(
-                            isLoading = false,
-                            isLoadingMore = false,
-                            nextSkip = if (reset) null else tab.nextSkip,
-                            error = error.message,
-                        )
-                    }
+                    updateTab(index) { tab -> tab.withPageFailure(reset, error.message) }
                     rebuildAllTab()
                 }
             }
@@ -544,44 +604,8 @@ object FolderDetailRepository {
         job.start()
     }
 
-    private fun rebuildAllTab() {
-        val current = _uiState.value
-        if (!current.showAllTab) return
-        val sourceTabs = current.tabs.filter { !it.isAllTab }
-
-        // Round-robin merge
-        val merged = mutableListOf<MetaPreview>()
-        val seenKeys = mutableSetOf<String>()
-        val iterators = sourceTabs.map { it.items.iterator() }
-        var hasMore = true
-        while (hasMore) {
-            hasMore = false
-            for (iterator in iterators) {
-                if (iterator.hasNext()) {
-                    val item = iterator.next()
-                    if (seenKeys.add(item.stableKey())) {
-                        merged.add(item)
-                    }
-                    hasMore = true
-                }
-            }
-        }
-
-        val updatedTabs = current.tabs.toMutableList()
-        val allTabIndex = updatedTabs.indexOfFirst { it.isAllTab }
-        if (allTabIndex >= 0) {
-            val hasInitialLoads = sourceTabs.any { it.isLoading }
-            val hasLoadMore = sourceTabs.any { it.isLoadingMore }
-            val errorMessage = sourceTabs.firstOrNull { it.error != null }?.error
-            updatedTabs[allTabIndex] = updatedTabs[allTabIndex].copy(
-                items = merged,
-                isLoading = hasInitialLoads,
-                isLoadingMore = hasLoadMore,
-                error = errorMessage.takeIf { merged.isEmpty() },
-            )
-        }
-        _uiState.value = current.copy(tabs = updatedTabs)
-    }
+    // Several sources can finish at once, so this must not write back tabs it read earlier.
+    private fun rebuildAllTab() = _uiState.update { it.withRebuiltAllTab() }
 
     fun getCatalogSectionsForRows(): List<HomeCatalogSection> {
         val current = _uiState.value

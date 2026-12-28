@@ -198,7 +198,8 @@ final class FolderRowsPlanTests: XCTestCase {
                   manifestUrl: manifestUrl, type: type, catalogId: catalogId, genre: genre,
                   supportsPagination: supportsPagination, items: items, isLoading: false,
                   isLoadingMore: false, nextSkip: nextSkip.map { KotlinInt(int: $0) },
-                  consecutiveDuplicatePages: 0, error: error, isAllTab: false)
+                  consecutiveDuplicatePages: 0, consecutivePageFailures: 0, error: error,
+                  isAllTab: false)
     }
 
     func testCollectionSourceTargetForTmdbAndTrakt() throws {
