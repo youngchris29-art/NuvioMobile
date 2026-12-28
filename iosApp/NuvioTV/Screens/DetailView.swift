@@ -4137,6 +4137,7 @@ private struct DetailTrailersRow: View {
     @Environment(\.focusAppearance) private var focusAppearance
 
     var body: some View {
+        let anyDescription = trailers.prefix(10).contains { $0.descriptionText != nil }
         VStack(alignment: .leading, spacing: Theme.Spacing.md) {
             Text(title)
                 .font(Theme.Font.sectionTitle)
@@ -4148,7 +4149,8 @@ private struct DetailTrailersRow: View {
                             onPlay(trailer)
                         } label: {
                             TrailerThumbCard(trailer: trailer, isResolving: resolvingTrailerId == trailer.id,
-                                             cardSize: cardMetrics.size)
+                                             cardSize: cardMetrics.size,
+                                             reservesDescriptionLine: anyDescription)
                         }
                         // BUG-177 (Steven rc7): TrailerThumbCard owns its ring-mode lift now
                         // (`DetailTileFocusLift`), so the default `.card` style takes the native

@@ -404,4 +404,28 @@ class MetaDetailsParserTest {
         // The display default still fills the type, as before.
         assertTrue(result.trailers.all { it.type.isNotBlank() })
     }
+
+    @Test
+    fun parseKeepsATrimmedTrailerDescriptionThatAddsSomething() {
+        val result = MetaDetailsParser.parse(
+            """
+            {
+              "meta": {
+                "id": "tt1",
+                "type": "movie",
+                "name": "Movie",
+                "trailers": [
+                  { "source": "a", "name": "One", "description": "  First look  " },
+                  { "source": "b", "name": "Two", "description": "   " },
+                  { "source": "c", "name": "Three", "description": " Three " },
+                  { "source": "d", "name": "Four", "displayName": " Season 1 ", "description": "Season 1" },
+                  { "source": "e", "name": "Five" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf("First look", null, null, null, null), result.trailers.map { it.descriptionText })
+    }
 }

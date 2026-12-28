@@ -72,6 +72,9 @@ struct TrailerThumbCard: View {
     /// The still's size: `DetailWideCard.metrics` (Apple-style passes 410 wide; the default is
     /// today's 420x236, so Cinematic and Classic are unchanged).
     var cardSize: CGSize = DetailWideCard.metrics(appleStyle: false).size
+    /// True when another trailer on the shelf has a description: this card then keeps the line's
+    /// height, so the lazy row does not grow while it scrolls.
+    var reservesDescriptionLine = false
 
     @Environment(\.isFocused) private var isFocused
     // BUG-32 (beta.13 review, frame-verified at t=80): shared corner token, not the hardcoded
@@ -135,7 +138,7 @@ struct TrailerThumbCard: View {
                                  size: CGSize(width: cardSize.width, height: cardSize.height),
                                  tintSource: trailer.thumbnailURLString)
 
-            // UX-15 class: both caption lines drop together under the system lift so the lifted
+            // UX-15 class: the caption lines drop together under the system lift so the lifted
             // artwork never grows over them (same arithmetic as PosterCard's BUG-54 treatment).
             Group {
                 Text(trailer.displayName ?? trailer.name)
@@ -152,6 +155,17 @@ struct TrailerThumbCard: View {
                         .foregroundStyle(Theme.Palette.textSecondary)
                         .lineLimit(1)
                         .padding(.horizontal, Theme.Spacing.xs)
+                }
+
+                if trailer.descriptionText != nil || reservesDescriptionLine {
+                    Text(trailer.descriptionText ?? " ")
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(Theme.Palette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.horizontal, Theme.Spacing.xs)
+                        .frame(width: cardSize.width, alignment: .leading)
+                        .accessibilityHidden(trailer.descriptionText == nil)
                 }
             }
             .modifier(CardCaptionFocusDrop(

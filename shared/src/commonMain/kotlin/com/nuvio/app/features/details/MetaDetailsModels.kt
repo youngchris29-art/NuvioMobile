@@ -83,6 +83,9 @@ data class MetaTrailer(
     /** False when the source sent no `type` and [type] holds the localized "Trailer" default
      *  (`StringKey.generic_trailer`). The tvOS Trailers/Bonus split then classifies by name. */
     val typeProvided: Boolean = true,
+    /** The add-on's `trailers[].description`, trimmed; null when blank or a repeat of the name.
+     *  Not `description`, which collides with NSObject's on the Swift side. */
+    val descriptionText: String? = null,
 )
 
 data class MetaPerson(
