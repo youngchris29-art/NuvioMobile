@@ -86,16 +86,17 @@ class ChapterSkipIntervalsTest {
 
     // Fork deviation 1: upstream's two tests below expect no post-credits interval, but the
     // shipped code emits one (it feeds the fork's post-credits hold and the Skip to Post-Credits
-    // target), and the first fixture's 300 s Credits chapter is over the 240 s cap. Rewritten to
-    // the shipped behaviour.
+    // target). Rewritten to the shipped behaviour.
     @Test
-    fun postCreditsSceneChapterIsEmittedAndOverlongCreditsAreDropped() {
+    fun postCreditsSceneChapterIsEmittedBesideLongCredits() {
         val chapters = chapters(0L to "Movie", 5_400_000L to "Credits", 5_700_000L to "Post-Credits Scene")
         val intervals = ChapterSkipIntervals.fromChapters(chapters, 6_000_000L)
         val scene = intervals.single { it.type == "post-credits" }
         assertEquals(5_700.0, scene.startTime)
         assertEquals(6_000.0, scene.endTime) // 300 s, exempt from the cap
-        assertTrue(intervals.none { it.type == "outro" }) // Credits 5400..5700 = 300 s > 240 s
+        val outro = intervals.single { it.type == "outro" } // Credits 5400..5700 = 300 s <= 900 s
+        assertEquals(5_400.0, outro.startTime)
+        assertEquals(5_700.0, outro.endTime)
     }
 
     @Test
@@ -111,7 +112,7 @@ class ChapterSkipIntervalsTest {
         assertEquals(2, intervals.size) // "More Credits" is not a whole-title match
     }
 
-    // Upstream 66bdba357: credits within the 240 s cap are kept as the outro, ending where the
+    // Upstream 66bdba357: credits within the length cap are kept as the outro, ending where the
     // post-credits scene starts; the scene is only ever a post-credits target.
     @Test
     fun postCreditsSceneChapterIsKeptAsSkipTargetNotSkipSegment() {
@@ -161,6 +162,57 @@ class ChapterSkipIntervalsTest {
         assertEquals(durationMs / 1000.0, ending!!.endTime)
     }
 
+    // --- Upstream 2d2099de4a ---
+
+    @Test
+    fun numberedOpeningAndEndingWithSongTitleMatch() {
+        val chapters = chapters(
+            0L to "Opening 4 - \"Bon Voyage!\" por Bon-Bon Blanco",
+            111_000L to "Parte A",
+            619_000L to "Parte B",
+            1_315_000L to "Ending 13 - \"Dream ship\" por Aiko Ikuta",
+            1_386_000L to "Adelanto"
+        )
+        val intervals = ChapterSkipIntervals.fromChapters(chapters, durationMs)
+        assertEquals(0.0, intervals.single { it.type == "intro" }.startTime)
+        assertEquals(1_315.0, intervals.single { it.type == "outro" }.startTime)
+    }
+
+    @Test
+    fun opWithColonSongTitleMatches() {
+        val chapters = chapters(0L to "Prologue", 90_000L to "OP: Cruel Angel's Thesis", 180_000L to "Episode")
+        val intervals = ChapterSkipIntervals.fromChapters(chapters, durationMs)
+        assertTrue(intervals.any { it.type == "intro" })
+    }
+
+    @Test
+    fun openingFollowedByWordsWithoutSeparatorDoesNotMatch() {
+        val chapters = chapters(0L to "Opening Night", 90_000L to "Ending Of The War", 180_000L to "Episode")
+        val intervals = ChapterSkipIntervals.fromChapters(chapters, durationMs)
+        assertTrue(intervals.isEmpty())
+    }
+
+    @Test
+    fun movieEndCreditsLongerThanFourMinutesMatch() {
+        val chapters = chapters(0L to "Opening Titles", 5_873_000L to "End Credits")
+        val intervals = ChapterSkipIntervals.fromChapters(chapters, 6_191_000L)
+        assertEquals(5_873.0, intervals.single { it.type == "outro" }.startTime)
+    }
+
+    @Test
+    fun endCreditsLongerThanFifteenMinutesAreFilteredOut() {
+        val chapters = chapters(0L to "Movie", 5_000_000L to "End Credits")
+        val intervals = ChapterSkipIntervals.fromChapters(chapters, 6_000_000L)
+        assertTrue(intervals.none { it.type == "outro" })
+    }
+
+    @Test
+    fun edLongerThanFourMinutesIsStillFilteredOut() {
+        val chapters = chapters(0L to "Episode", 1_100_000L to "ED")
+        val intervals = ChapterSkipIntervals.fromChapters(chapters, durationMs)
+        assertTrue(intervals.none { it.type == "outro" })
+    }
+
     // --- Fork: the device fixtures' layouts (test plan D7 and D11) ---
 
     @Test
@@ -177,12 +229,15 @@ class ChapterSkipIntervalsTest {
     }
 
     @Test
-    fun chaptersNegativesFixtureKeepsOnlyTheOpening() {
+    fun chaptersNegativesFixtureKeepsTheOpeningAndTheCredits() {
         val chapters = chapters(
             0L to "Intro", 30_000L to "Opening", 120_000L to "The Opening",
             600_000L to "Episode", 1_080_000L to "Credits", 1_380_000L to "Preview",
         )
         val intervals = ChapterSkipIntervals.fromChapters(chapters, 23 * 60_000L)
-        assertEquals(listOf(Triple("intro", 30.0, 120.0)), intervals.map { Triple(it.type, it.startTime, it.endTime) })
+        assertEquals(
+            listOf(Triple("intro", 30.0, 120.0), Triple("outro", 1_080.0, 1_380.0)),
+            intervals.map { Triple(it.type, it.startTime, it.endTime) },
+        )
     }
 }
