@@ -4,8 +4,6 @@ import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.tmdb.TmdbService
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 object SkipIntroRepository {
 
@@ -30,12 +28,7 @@ object SkipIntroRepository {
         ) return emptyList()
         val imdbId = resolveMovieSkipImdbId(
             contentId, videoId,
-            resolveTmdb = { id ->
-                val resolved = TmdbService.tmdbToImdb(id, "movie")
-                // TmdbService answers null for any failed request, our own cancellation included.
-                if (resolved == null) currentCoroutineContext().ensureActive()
-                resolved
-            },
+            resolveTmdb = { id -> TmdbService.tmdbToImdb(id, "movie") },
             resolveAnime = { source, id -> SimklIdResolver.resolveIds(source, id)?.imdb },
         ) ?: return emptyList()
         // Keyed on the resolved id: times found through a fallback entry are never reused for another title.

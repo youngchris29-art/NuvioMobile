@@ -10,6 +10,7 @@ import com.nuvio.app.features.tmdb.TmdbSettingsRepository
 import com.nuvio.app.features.tmdb.buildTmdbUrl
 import com.nuvio.app.features.tmdb.normalizeTmdbLanguage
 import com.nuvio.app.features.tmdb.tmdbImageUrl
+import com.nuvio.app.features.tmdb.tmdbRequestOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -353,11 +354,11 @@ object TmdbCollectionSourceResolver {
         query: Map<String, String> = emptyMap(),
     ): T? {
         val url = buildTmdbUrl(endpoint = endpoint, apiKey = apiKey, query = query)
-        return runCatching {
+        return tmdbRequestOrNull(
+            onFailure = { error -> log.w(error) { "TMDB source request failed for $endpoint" } },
+        ) {
             json.decodeFromString<T>(httpGetText(url))
-        }.onFailure { error ->
-            log.w(error) { "TMDB source request failed for $endpoint" }
-        }.getOrNull()
+        }
     }
 
     private fun List<MetaPreview>.sortedFor(sortBy: String?): List<MetaPreview> =

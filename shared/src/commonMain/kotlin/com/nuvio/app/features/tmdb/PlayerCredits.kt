@@ -539,9 +539,9 @@ object PlayerCreditsService {
         query: Map<String, String>,
     ): T? {
         val url = buildTmdbUrl(endpoint = endpoint, apiKey = apiKey, query = query)
-        return runCatching { json.decodeFromString<T>(httpGetText(url)) }
-            .onFailure { log.w { tmdbRequestFailureLogLine(endpoint, it) } }
-            .getOrNull()
+        return tmdbRequestOrNull(onFailure = { log.w { tmdbRequestFailureLogLine(endpoint, it) } }) {
+            json.decodeFromString<T>(httpGetText(url))
+        }
     }
 }
 

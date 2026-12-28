@@ -5,6 +5,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.addons.httpRequestRaw
 import com.nuvio.app.features.tmdb.TmdbService
+import com.nuvio.app.features.tmdb.tmdbRequestOrNull
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingWatchedProvider
 import com.nuvio.app.core.identity.IdentityGate
@@ -576,9 +577,9 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
         contentType: String,
     ): TraktSyncIdsDto {
         if (ids.tmdb == null || !ids.imdb.isNullOrBlank()) return ids
-        val imdb = runCatching {
+        val imdb = tmdbRequestOrNull(onFailure = {}) {
             TmdbService.tmdbToImdb(tmdbId = ids.tmdb, mediaType = contentType)
-        }.getOrNull() ?: return ids
+        } ?: return ids
         return ids.copy(imdb = imdb)
     }
 

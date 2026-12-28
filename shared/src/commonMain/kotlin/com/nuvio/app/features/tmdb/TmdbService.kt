@@ -80,9 +80,9 @@ object TmdbService {
         // the request URL and with it the user's api_key.
         val endpoint = "find/$cleanId"
         val url = buildTmdbUrl(endpoint = endpoint, apiKey = apiKey, query = mapOf("external_source" to "tvdb_id"))
-        val body = runCatching { json.decodeFromString<TmdbFindResponse>(httpGetText(url)) }
-            .onFailure { log.w { tmdbRequestFailureLogLine(endpoint, it) } }
-            .getOrNull() ?: return null
+        val body = tmdbRequestOrNull(onFailure = { log.w { tmdbRequestFailureLogLine(endpoint, it) } }) {
+            json.decodeFromString<TmdbFindResponse>(httpGetText(url))
+        } ?: return null
 
         val resultId = when (normalizedType) {
             "movie" -> body.movieResults.firstOrNull()?.id
@@ -135,11 +135,13 @@ object TmdbService {
         query: Map<String, String> = emptyMap(),
     ): T? {
         val url = buildTmdbUrl(endpoint = endpoint, apiKey = apiKey, query = query)
-        return runCatching {
+        return tmdbRequestOrNull(
+            onFailure = { error ->
+                log.w { "TMDB request failed for $endpoint: ${TmdbLogRedaction.redact(error.message)}" }
+            },
+        ) {
             json.decodeFromString<T>(httpGetText(url))
-        }.onFailure { error ->
-            log.w { "TMDB request failed for $endpoint: ${TmdbLogRedaction.redact(error.message)}" }
-        }.getOrNull()
+        }
     }
 
     internal fun normalizeMediaType(mediaType: String): String =

@@ -19,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -626,6 +628,7 @@ object TmdbMetadataService {
                 }
             }
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             log.w { "Failed to fetch ${entityKind.routeValue} header for $entityId: ${TmdbLogRedaction.describe(e)}" }
             null
         } ?: fallbackName?.takeIf { it.isNotBlank() }?.let {
@@ -1266,6 +1269,7 @@ object TmdbMetadataService {
                 }
             }
         }.getOrElse { error ->
+            currentCoroutineContext().ensureActive()
             log.w { "Failed to fetch English credits fallback for $numericId: ${TmdbLogRedaction.describe(error)}" }
             emptyMap()
         }
@@ -1354,11 +1358,13 @@ object TmdbMetadataService {
     ): T? {
         val apiKey = TmdbSettingsRepository.effectiveApiKey().takeIf(String::isNotBlank) ?: return null
         val url = buildTmdbUrl(endpoint = endpoint, apiKey = apiKey, query = query)
-        return runCatching {
+        return tmdbRequestOrNull(
+            onFailure = { error ->
+                log.w { "TMDB request failed for $endpoint: ${TmdbLogRedaction.redact(error.message)}" }
+            },
+        ) {
             json.decodeFromString<T>(httpGetText(url))
-        }.onFailure { error ->
-            log.w { "TMDB request failed for $endpoint: ${TmdbLogRedaction.redact(error.message)}" }
-        }.getOrNull()
+        }
     }
 
     private suspend fun fetchMoreLikeThis(
