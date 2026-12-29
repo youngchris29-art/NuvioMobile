@@ -2067,16 +2067,43 @@ final class NativePlaybackCoordinator: ObservableObject {
 
     /// 10-foot menu label: localized language, codec + channel layout, then the container's track
     /// title when it adds information ("Commentary", "Atmos"). E.g. "English · TrueHD 7.1 · Atmos".
-    private static func audioTrackDisplayName(_ track: RemuxAudioTrack) -> String {
+    /// A `format` replaces the codec name. Without one the text is also the HLS rendition name, which
+    /// selection finds tracks by, so it must not change.
+    static func audioTrackDisplayName(_ track: RemuxAudioTrack, format: String? = nil) -> String {
         var parts: [String] = []
         if let tag = track.language?.lowercased(), tag != "und",
            let language = Locale.current.localizedString(forLanguageCode: Self.iso639BtoT[tag] ?? tag) {
             parts.append(language)
         }
-        let codec = Self.audioCodecDisplay[track.codec] ?? track.codec.uppercased()
-        parts.append("\(codec) \(Self.channelText(track.channels))")
-        if let title = track.title, !title.isEmpty, title.count <= 42 { parts.append(title) }
+        let codec = format ?? Self.audioCodecDisplay[track.codec] ?? track.codec.uppercased()
+        let formatText = "\(codec) \(Self.channelText(track.channels))"
+        parts.append(formatText)
+        if let title = track.title, !title.isEmpty, title.count <= 42,
+           // A title the format already says ("Atmos") is not repeated.
+           format == nil || formatText.range(of: title, options: .caseInsensitive) == nil {
+            parts.append(title)
+        }
         return parts.isEmpty ? String(localized: "Track \(track.streamIndex)") : parts.joined(separator: " \u{00B7} ")
+    }
+
+    /// "DTS-HD MA + DTS:X", "TrueHD Atmos", "Dolby Digital+ Atmos"; nil when the profile adds nothing.
+    static func profiledFormat(codec: String, profile: String?) -> String? {
+        guard let profile else { return nil }
+        switch codec {
+        case "dts": return profile.hasPrefix("DTS") && profile != "DTS" ? profile : nil
+        case "truehd": return profile.contains("Atmos") ? "TrueHD Atmos" : nil
+        case "eac3": return profile.contains("Atmos") ? "Dolby Digital+ Atmos" : nil
+        default: return nil
+        }
+    }
+
+    /// The Audio row's text, or nil for no row.
+    static func audioRowValue(selectedStream: Int?, selectedName: String?, codecToken: String?,
+                              tracks: [RemuxAudioTrack]) -> String? {
+        guard let selectedName else { return codecToken }
+        guard let selectedStream, let track = tracks.first(where: { $0.streamIndex == selectedStream }),
+              let format = profiledFormat(codec: track.codec, profile: track.profile) else { return selectedName }
+        return audioTrackDisplayName(track, format: format)
     }
 
     /// MKV language tags are usually ISO 639-2/B; Locale wants /T for the codes where they differ.
@@ -2140,9 +2167,13 @@ final class NativePlaybackCoordinator: ObservableObject {
                 add(String(localized: "Resolution"), "\(s.width)\u{00D7}\(s.height)\(fps)")
             }
         }
-        // The display name already carries language · codec · layout · title; the RFC 6381 token
-        // adds nothing a viewer needs and pushes the row onto a second line.
-        add(String(localized: "Audio"), audioTracks.first(where: \.selected)?.name ?? remux?.audioCodecToken)
+        // The display name already carries language · format · layout · title; the RFC 6381 token
+        // adds nothing a viewer needs and pushes the row onto a second line. It is the published
+        // selection that is described, whatever the remux has marked since.
+        let published = audioTracks.first(where: \.selected)
+        add(String(localized: "Audio"), Self.audioRowValue(
+            selectedStream: published?.streamIndex, selectedName: published?.name,
+            codecToken: remux?.audioCodecToken, tracks: remux?.audioTracks ?? []))
         if audioTracks.count == 1 {
             add(String(localized: "Audio tracks"), String(localized: "1 (this file has no alternate audio)"))
         } else if audioTracks.count > 1 {

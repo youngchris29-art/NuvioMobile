@@ -10,6 +10,8 @@ import SwiftUI
 struct PlayerPanelOptionRow: View {
     let option: PlayerPanelOption
     let identifierPrefix: String
+    /// Above 1 the title of an unbadged row wraps, and a longer one is cut in the middle.
+    var titleLineLimit: Int = 1
     let action: () -> Void
     #if DEBUG
     @Environment(\.subtitleStyleProbe) private var probe
@@ -36,6 +38,8 @@ struct PlayerPanelOptionRow: View {
             }
             #if DEBUG
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if option.badge != nil { report(row: $0) } }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if isTrackRow { probe?.audioRows[option.id] = $0 } }
+            .background { if isTrackRow { AudioRowStateProbe(id: option.id, isSelected: option.isSelected) } }
             #endif
             .contentShape(Rectangle())
         }
@@ -78,9 +82,32 @@ struct PlayerPanelOptionRow: View {
         } else {
             Text(option.title)
                 .font(Theme.Font.body)
-                .lineLimit(1)
+                .lineLimit(titleLineLimit)
+                .truncationMode(titleLineLimit > 1 ? .middle : .tail)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: titleLineLimit > 1)
+                #if DEBUG
+                .background(alignment: .topLeading) { if isTrackRow { titleCopies } }
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { if isTrackRow { probe?.audioTitles[option.id] = $0 } }
+                #endif
         }
     }
+
+    #if DEBUG
+    /// The audio tab's track rows are the only ones the audio probe fields describe.
+    private var isTrackRow: Bool { identifierPrefix == "player.panel.audio" }
+
+    /// Hidden copies of a track title at its laid-out width: all of it, and one line of it.
+    private var titleCopies: some View {
+        ZStack(alignment: .topLeading) {
+            Text(option.title).font(Theme.Font.body).fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { probe?.audioTitlesFull[option.id] = $0 }
+            Text(option.title).font(Theme.Font.body).lineLimit(1)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { probe?.audioLineHeight = $0 }
+        }
+        .hidden()
+    }
+    #endif
 
     #if DEBUG
     /// G5 (spec S5 8.2): the laid-out widths of a badged row's title, badge, title line and whole row
@@ -99,6 +126,27 @@ struct PlayerPanelOptionRow: View {
     }
     #endif
 }
+
+#if DEBUG
+/// Reports an audio track row's selection and focus. A view of its own inside the button's label,
+/// because only there does `isFocused` follow the button.
+private struct AudioRowStateProbe: View {
+    let id: String
+    let isSelected: Bool
+    @Environment(\.isFocused) private var isFocused
+    @Environment(\.subtitleStyleProbe) private var probe
+
+    var body: some View {
+        Color.clear
+            .onChange(of: isSelected, initial: true) { _, selected in
+                if selected { probe?.audioSelected = id } else if probe?.audioSelected == id { probe?.audioSelected = nil }
+            }
+            .onChange(of: isFocused, initial: true) { _, focused in
+                if focused { probe?.audioFocused = id } else if probe?.audioFocused == id { probe?.audioFocused = nil }
+            }
+    }
+}
+#endif
 
 /// Spec S5 W4: a badged row's VoiceOver label (`PlayerPanelOption.spokenLabel`); a row without a
 /// badge keeps the button's merged label untouched.

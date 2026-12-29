@@ -7,6 +7,9 @@ import SwiftUI
 /// Audio popover, and the column says so.
 struct PlayerAudioTab: View {
     @ObservedObject var model: PlayerTopPanelModel
+    #if DEBUG
+    @Environment(\.subtitleStyleProbe) private var probe
+    #endif
 
     var body: some View {
         HStack(alignment: .top, spacing: Theme.Spacing.screen) {
@@ -14,7 +17,7 @@ struct PlayerAudioTab: View {
                 VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
                     PlayerPanelSectionCaption(text: String(localized: "Language"))
                     ForEach(model.audio) { option in
-                        PlayerPanelOptionRow(option: option, identifierPrefix: "player.panel.audio") {
+                        PlayerPanelOptionRow(option: option, identifierPrefix: "player.panel.audio", titleLineLimit: 3) {
                             model.onSelectAudio?(option)
                         }
                     }
@@ -29,6 +32,10 @@ struct PlayerAudioTab: View {
             // Full-width rows: Down from the (centred) tab row must land on the first language row,
             // not on the route picker in the trailing column — the focus engine prefers overlap.
             .frame(maxWidth: .infinity, alignment: .leading)
+            #if DEBUG
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { probe?.audioViewport = $0 }
+            .onDisappear { probe?.audioViewport = nil }
+            #endif
             .focusSection()
 
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {

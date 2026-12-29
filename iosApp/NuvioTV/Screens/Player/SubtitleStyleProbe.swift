@@ -73,6 +73,27 @@ import SwiftUI
     @Published var endsText: String?
     @Published var timesEndsShown = false
 
+    /// The audio tab's track rows as laid out, keyed by the row's option id: the title, a hidden copy of
+    /// it with no line limit, and the whole row (global).
+    @Published var audioTitles: [String: CGSize] = [:]
+    @Published var audioTitlesFull: [String: CGSize] = [:]
+    @Published var audioRows: [String: CGRect] = [:]
+    /// One line of a track title.
+    @Published var audioLineHeight: CGFloat = 0
+    /// The track list's scroll area (global).
+    @Published var audioViewport: CGRect?
+    @Published var audioSelected: String?
+    @Published var audioFocused: String?
+
+    /// `row=` and `h=` are the selected row's, `frow=` the focused row's; `-` where unknown.
+    var audioRowsText: String {
+        func span(_ r: CGRect?) -> String { r.map { String(format: "%.0f-%.0f", $0.minY, $0.maxY) } ?? "-" }
+        let h = audioSelected.flatMap { audioTitles[$0]?.height }.map { String(format: "%.0f", $0) } ?? "-"
+        return "sel=\(audioSelected ?? "-") foc=\(audioFocused ?? "-") row=\(span(audioSelected.flatMap { audioRows[$0] })) "
+            + "view=\(span(audioViewport)) h=\(h) h1=\(String(format: "%.0f", audioLineHeight)) "
+            + "frow=\(span(audioFocused.flatMap { audioRows[$0] }))"
+    }
+
     /// `id:title/titleIdeal/badge/line/spacing/row` per badged row, `;`-separated, sorted by id; `-` none.
     var badgeText: String {
         guard !badgeRows.isEmpty else { return "-" }
@@ -100,6 +121,14 @@ struct SubtitleStyleProbeLabel: View {
     var body: some View {
         let font = probe.aetherFont.map { String(format: "%.1f", $0) } ?? "-"
         let last = probe.lastRowMaxY.map { String(format: "%.0f", $0) } ?? "-"
+        ZStack {
+        if probe.audioViewport != nil {
+            Text(verbatim: probe.audioRowsText)
+                .font(.system(size: 8))
+                .opacity(0.011)
+                .accessibilityIdentifier("debug_audioRowsProbe")
+                .allowsHitTesting(false)
+        }
         Text(verbatim: "sub=\(probe.subview) eff=\(probe.effective) fade=\(probe.faded ? 1 : 0) sp=\(probe.sizeSp) "
              + "slot=\(ActiveProfileProvider.shared.activeProfileId) pin=\(SubtitleSizeRestorePin.active) "
              + "bga=\(probe.backgroundAlpha) view=\(SubtitleStyleProbe.rect(probe.styleView)) last=\(last) "
@@ -114,6 +143,7 @@ struct SubtitleStyleProbeLabel: View {
             .opacity(0.011)
             .accessibilityIdentifier("debug_subtitleStyleProbe")
             .allowsHitTesting(false)
+        }
     }
 }
 

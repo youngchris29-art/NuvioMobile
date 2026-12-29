@@ -12,10 +12,10 @@ class PlayerAudioSpeedUITests: XCTestCase {
 
     // MARK: Harness
 
-    private func launch(extra: [String] = []) throws -> XCUIApplication {
+    private func launch(extra: [String] = [], urlKey: String = "PLAYER_SMOKE_URL") throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["PLAYER_BAR_PROBE"] == "1", "PLAYER_BAR_PROBE not set")
-        let url = try XCTUnwrap(env["PLAYER_SMOKE_URL"], "PLAYER_SMOKE_URL not set")
+        let url = try XCTUnwrap(env[urlKey], "\(urlKey) not set")
         let app = XCUIApplication()
         app.launchArguments += ["-debug.mpvSmokeURL", url, "-player.nativeDolbyVision", "NO",
                                 "-player.bufferMB", "8", "-debug.mpvSmokeStartOver", "YES"]
@@ -130,5 +130,78 @@ class PlayerAudioSpeedUITests: XCTestCase {
         openPopover(app, "speed")
         XCTAssertTrue(element(app, "player.panel.speed.1.0").waitForExistence(timeout: 5), "no speed row")
         XCTAssertFalse(element(app, "player.panel.speed.remember").exists, "Remember row shown for a movie")
+    }
+
+    /// 14 audio tracks with titles that wrap, the 12th selected: every row takes the focus in turn and
+    /// stays in view, and Boost is still reachable from the list. Fixture `box-audio14.mkv`
+    /// (`scripts/dev/box-smoke-fixture.sh`). Rows are read from `debug_audioRowsProbe` (laid-out frames).
+    func testWrappedAudioRowsScrollAndKeepFocusInView() throws {
+        continueAfterFailure = false
+        let app = try launch(urlKey: "PLAYER_SMOKE_AUDIO14_URL")
+        openPopover(app, "audio")
+        let probe = element(app, "debug_audioRowsProbe")
+        XCTAssertTrue(probe.waitForExistence(timeout: 5), "no audio rows probe")
+        func read() -> [String: String] { NativePlayerParityUITests.parse(probe.label) }
+        func span(_ value: String?) -> (min: Double, max: Double)? {
+            let parts = (value ?? "").split(separator: "-").compactMap { Double($0) }
+            return parts.count == 2 ? (parts[0], parts[1]) : nil
+        }
+        /// The focused track row, after asserting it lies fully inside the list's scroll area.
+        func focusedTrack(_ what: String) -> Int {
+            let p = read()
+            guard let track = Int(p["foc"] ?? ""), let row = span(p["frow"]), let view = span(p["view"]) else {
+                XCTFail("\(what): no track row has the focus: \(probe.label)")
+                return 0
+            }
+            XCTAssertGreaterThanOrEqual(row.min, view.min - 1, "\(what): above the list: \(probe.label)")
+            XCTAssertLessThanOrEqual(row.max, view.max + 1, "\(what): below the list: \(probe.label)")
+            return track
+        }
+        func press(_ button: XCUIRemote.Button) {
+            remote.press(button)
+            Thread.sleep(forTimeInterval: 1.0)
+        }
+
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "audio-popover-opened"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        print("AUDIOROWS opened \(probe.label) | \(element(app, "debug_subtitleStyleProbe").label)")
+
+        // Known limit, not the wanted design: the popover opens on the selected Audio Mode row, not on
+        // the selected track. A fix for that changes these two assertions on purpose.
+        XCTAssertTrue(element(app, "player.panel.audioFx.mode.off").hasFocus, "did not open on the mode row")
+        XCTAssertEqual(read()["foc"], "-", "a track row has the focus on opening: \(probe.label)")
+
+        XCTAssertEqual(read()["sel"], "12", "track 12 is not the selected one: \(probe.label)")
+        let height = Double(read()["h"] ?? "") ?? 0, line = Double(read()["h1"] ?? "") ?? 0
+        XCTAssertGreaterThan(line, 0, "no one-line height: \(probe.label)")
+        XCTAssertGreaterThan(height, line * 1.5, "the title did not wrap: \(probe.label)")
+
+        press(.left)
+        var track = focusedTrack("Left into the list")
+        print("AUDIOROWS Left landed on track \(track)")
+        func walk(_ button: XCUIRemote.Button, to end: Int) {
+            while track != end {
+                let expected = track + (button == .down ? 1 : -1)
+                press(button)
+                track = focusedTrack("track \(expected)")
+                print("AUDIOROWS walk \(probe.label)")
+                XCTAssertEqual(track, expected, "focus did not move one row: \(probe.label)")
+            }
+        }
+        walk(.down, to: 14)
+        walk(.up, to: 1)
+        // Right lands level with the row it leaves. From track 12 that is below Boost, so Up finds it.
+        walk(.down, to: 12)
+        XCTAssertTrue(element(app, "player.panel.audio.12").hasFocus, "track 12 does not have the focus")
+
+        press(.right)
+        XCTAssertEqual(read()["foc"], "-", "Right did not leave the track list: \(probe.label)")
+        let boost = ["minus", "plus", "reset"].map { element(app, "player.panel.audioFx.boost.\($0)") }
+        for _ in 0..<3 where !boost.contains(where: \.hasFocus) {
+            press(.up)
+        }
+        XCTAssertTrue(boost.contains(where: \.hasFocus), "Boost not reached")
     }
 }

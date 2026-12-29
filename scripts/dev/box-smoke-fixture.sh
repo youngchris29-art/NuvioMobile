@@ -12,6 +12,9 @@
 #   box-grey.srt   the "BOX SRT" cues: 150 back-to-back 4 s "ONE LINE CAPTION" cues (0-600 s),
 #                  one two-line cue (600-720 s), then 160 back-to-back 3 s "SHORT CUE <n>" cues (720-1200 s)
 #   box-grey.ass   the "BOX ASS" track: one yellow Arial 64 line with a blue outline, 1-590 s
+#   box-audio14.mkv  the same video with 14 silent AAC tracks (fre, titled "French Québécois AC-3 5.1 @ 448
+#                  Kb/s track <n>"), only the 12th with the default flag: for the audio popover leg in
+#                  PlayerAudioSpeedUITests (URL as TEST_RUNNER_PLAYER_SMOKE_AUDIO14_URL)
 #
 # Serve the directory with the outer repo's range server and pass the file's URL to the legs as
 # TEST_RUNNER_PLAYER_SMOKE_BOX_URL:
@@ -72,6 +75,22 @@ if [[ ! -f box-grey.mkv ]]; then
     -metadata:s:s:1 language=eng -metadata:s:s:1 title="BOX ASS" \
     -disposition:s:0 default -disposition:s:1 0 box-grey.mkv.tmp.mkv
   mv box-grey.mkv.tmp.mkv box-grey.mkv
+fi
+
+if [[ ! -f box-audio14.mkv ]]; then
+  log "box-audio14.mkv (1500 s flat grey h264 + 14 silent aac tracks, the 12th default)"
+  maps=() meta=()
+  for n in $(seq 1 14); do
+    maps+=(-map 1:a)
+    meta+=("-metadata:s:a:$((n - 1))" language=fre
+           "-metadata:s:a:$((n - 1))" "title=French Québécois AC-3 5.1 @ 448 Kb/s track $n")
+  done
+  ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "color=c=0x808080:s=1280x720:r=24:d=1500" -f lavfi -i "anullsrc=r=48000:cl=stereo" \
+    -map 0:v "${maps[@]}" -t 1500 \
+    -c:v libx264 -preset ultrafast -g 48 -pix_fmt yuv420p -c:a aac -b:a 64k \
+    "${meta[@]}" -disposition:a 0 -disposition:a:11 default box-audio14.mkv.tmp.mkv
+  mv box-audio14.mkv.tmp.mkv box-audio14.mkv
 fi
 
 log "done"

@@ -449,4 +449,101 @@ final class NativePlayerChromeTests: XCTestCase {
         XCTAssertNil(bare.still)
         XCTAssertEqual(NativePlayerPanelAdapter.upNextCard(video(season: nil, episode: 3, thumbnail: nil)).subtitle, "E3")
     }
+
+    // MARK: Stream Info's Audio row
+
+    private func track(_ stream: Int, _ language: String?, _ codec: String, _ channels: Int,
+                       _ profile: String?, _ title: String?, selected: Bool = false) -> RemuxAudioTrack {
+        RemuxAudioTrack(streamIndex: stream, codec: codec, channels: channels, language: language,
+                        title: title, profile: profile, playable: true, codecToken: nil,
+                        transcodes: false, selected: selected)
+    }
+
+    private var tableTracks: [(track: RemuxAudioTrack, today: String, after: String)] {
+        let sixty = String(repeating: "x", count: 60)
+        return [
+            (track(1, "fre", "dts", 8, "DTS-HD MA + DTS:X", "VFQ"),
+             "French · DTS 7.1 · VFQ", "French · DTS-HD MA + DTS:X 7.1 · VFQ"),
+            (track(2, "eng", "truehd", 8, "Dolby TrueHD + Dolby Atmos", "Atmos"),
+             "English · TrueHD 7.1 · Atmos", "English · TrueHD Atmos 7.1"),
+            (track(3, "eng", "eac3", 6, "Dolby Digital Plus + Dolby Atmos", nil),
+             "English · Dolby Digital+ 5.1", "English · Dolby Digital+ Atmos 5.1"),
+            (track(4, "eng", "dts", 8, "DTS-HD MA", "dts-hd ma 7.1"),
+             "English · DTS 7.1 · dts-hd ma 7.1", "English · DTS-HD MA 7.1"),
+            (track(5, "eng", "aac", 2, "LC", "Commentary"),
+             "English · AAC Stereo · Commentary", "English · AAC Stereo · Commentary"),
+            (track(6, "eng", "dts", 6, "DTS", sixty),
+             "English · DTS 5.1", "English · DTS 5.1"),
+        ]
+    }
+
+    private func row(_ stream: Int?, _ name: String?, _ token: String?, _ tracks: [RemuxAudioTrack]) -> String? {
+        NativePlaybackCoordinator.audioRowValue(selectedStream: stream, selectedName: name,
+                                                codecToken: token, tracks: tracks)
+    }
+
+    func testAudioRowNameOnly() {
+        XCTAssertEqual(row(2, "French · DTS 7.1", nil, []), "French · DTS 7.1")
+    }
+
+    func testAudioRowTokenOnly() {
+        XCTAssertEqual(row(nil, nil, "ec-3", []), "ec-3")
+    }
+
+    func testAudioRowTrackOnly() {
+        XCTAssertNil(row(nil, nil, nil, [track(2, "eng", "truehd", 8, "Dolby TrueHD + Dolby Atmos", nil, selected: true)]))
+    }
+
+    func testAudioRowMatching() {
+        let atmos = track(2, "eng", "truehd", 8, "Dolby TrueHD + Dolby Atmos", nil, selected: true)
+        XCTAssertEqual(row(2, "English · TrueHD 7.1", "mp4a.40.2", [atmos]), "English · TrueHD Atmos 7.1")
+        let plain = track(2, "eng", "aac", 2, "LC", nil, selected: true)
+        XCTAssertEqual(row(2, "the published name", "mp4a.40.2", [plain]), "the published name")
+    }
+
+    func testAudioRowMismatched() {
+        let second = track(2, "fre", "dts", 8, "DTS-HD MA + DTS:X", "VFQ")
+        let third = track(3, "eng", "truehd", 8, "Dolby TrueHD + Dolby Atmos", nil, selected: true)
+        XCTAssertEqual(row(2, "French · DTS 7.1 · VFQ", nil, [second, third]),
+                       "French · DTS-HD MA + DTS:X 7.1 · VFQ")
+        XCTAssertEqual(row(2, "French · DTS 7.1 · VFQ", nil, [third]), "French · DTS 7.1 · VFQ")
+    }
+
+    func testAudioRowNeither() {
+        XCTAssertNil(row(nil, nil, nil, []))
+    }
+
+    func testProfiledFormatTable() {
+        let cases: [(String, String?, String?)] = [
+            ("dts", "DTS-ES", "DTS-ES"), ("dts", "DTS 96/24", "DTS 96/24"), ("dts", "DTS-HD HRA", "DTS-HD HRA"),
+            ("dts", "DTS-HD MA", "DTS-HD MA"), ("dts", "DTS-HD MA + DTS:X", "DTS-HD MA + DTS:X"),
+            ("dts", "DTS", nil), ("dts", "LC", nil), ("dts", nil, nil), ("dts", "", nil),
+            ("truehd", "Dolby TrueHD + Dolby Atmos", "TrueHD Atmos"), ("truehd", "TrueHD", nil), ("truehd", nil, nil),
+            ("eac3", "Dolby Digital Plus + Dolby Atmos", "Dolby Digital+ Atmos"), ("eac3", "Dolby Digital Plus", nil),
+            ("eac3", "", nil), ("aac", "LC", nil), ("ac3", "Dolby Atmos", nil), ("flac", nil, nil),
+        ]
+        for (codec, profile, expected) in cases {
+            XCTAssertEqual(NativePlaybackCoordinator.profiledFormat(codec: codec, profile: profile), expected,
+                           "\(codec) \(profile ?? "nil")")
+        }
+    }
+
+    func testAudioRowTexts() {
+        for (track, today, after) in tableTracks {
+            XCTAssertEqual(row(track.streamIndex, today, "mp4a.40.2", [track]), after, "stream \(track.streamIndex)")
+        }
+    }
+
+    func testRenditionNamesUnchanged() {
+        for (track, today, _) in tableTracks {
+            XCTAssertEqual(NativePlaybackCoordinator.audioTrackDisplayName(track), today)
+        }
+        let kept = String(repeating: "t", count: 42)
+        XCTAssertEqual(NativePlaybackCoordinator.audioTrackDisplayName(track(7, "eng", "aac", 2, nil, kept)),
+                       "English · AAC Stereo · \(kept)")
+        XCTAssertEqual(NativePlaybackCoordinator.audioTrackDisplayName(track(8, "eng", "aac", 2, nil, kept + "t")),
+                       "English · AAC Stereo")
+        XCTAssertEqual(NativePlaybackCoordinator.audioTrackDisplayName(track(9, "eng", "dts", 8, "DTS-HD MA", "DTS 7.1")),
+                       "English · DTS 7.1 · DTS 7.1")
+    }
 }
