@@ -67,7 +67,8 @@ struct PlayerAudioTab: View {
             .frame(width: 520, alignment: .leading)
             .focusSection()
         }
-        .frame(maxWidth: .infinity, maxHeight: 520, alignment: .topLeading)
+        // The popover's 520 less its padding: a taller tab would run below the panel.
+        .frame(maxWidth: .infinity, maxHeight: 472, alignment: .topLeading)
     }
 }
 

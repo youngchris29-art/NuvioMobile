@@ -162,16 +162,26 @@ class PlayerAudioSpeedUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 1.0)
         }
 
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "audio-popover-opened"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        func attachScreenshot(_ name: String) {
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = name
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+        }
+        attachScreenshot("audio-popover-opened")
         print("AUDIOROWS opened \(probe.label) | \(element(app, "debug_subtitleStyleProbe").label)")
 
         // Known limit, not the wanted design: the popover opens on the selected Audio Mode row, not on
         // the selected track. A fix for that changes these two assertions on purpose.
         XCTAssertTrue(element(app, "player.panel.audioFx.mode.off").hasFocus, "did not open on the mode row")
         XCTAssertEqual(read()["foc"], "-", "a track row has the focus on opening: \(probe.label)")
+
+        // The list ends inside its panel (laid-out frames): a wrapped row is never cut below the edge.
+        let panel = (NativePlayerParityUITests.parse(element(app, "debug_subtitleStyleProbe").label)["pop"] ?? "")
+            .split(separator: ",").compactMap { Double($0) }
+        let list = try XCTUnwrap(span(read()["view"]), "no list frame: \(probe.label)")
+        XCTAssertEqual(panel.count, 4, "no panel frame")
+        XCTAssertLessThanOrEqual(list.max, panel[1] + panel[3], "the list runs below its panel")
 
         XCTAssertEqual(read()["sel"], "12", "track 12 is not the selected one: \(probe.label)")
         let height = Double(read()["h"] ?? "") ?? 0, line = Double(read()["h1"] ?? "") ?? 0
@@ -195,6 +205,7 @@ class PlayerAudioSpeedUITests: XCTestCase {
         // Right lands level with the row it leaves. From track 12 that is below Boost, so Up finds it.
         walk(.down, to: 12)
         XCTAssertTrue(element(app, "player.panel.audio.12").hasFocus, "track 12 does not have the focus")
+        attachScreenshot("audio-track-12-focused")
 
         press(.right)
         XCTAssertEqual(read()["foc"], "-", "Right did not leave the track list: \(probe.label)")
