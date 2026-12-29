@@ -456,6 +456,9 @@ object SimklTrackingProgressProvider : TrackingProgressProvider {
     override suspend fun removeProgress(entries: Collection<WatchProgressEntry>) =
         SimklProgressRepository.removeProgress(entries)
 
+    /** A Simkl removal goes by the row's own session id, and a row without one sends nothing. */
+    override fun removalNamesOneItem(entry: WatchProgressEntry): Boolean = true
+
     // Ownership spec 2.6.2: the owner reads Simkl only through snapshotIfLive with the stamp of the
     // loaded slot, and a removal carries the stamp captured in its requesting section.
     override fun captureLabel(slot: Int): ProviderLabel? =

@@ -1806,17 +1806,7 @@ object WatchProgressRepository {
                 entry.videoId in videoIds &&
                     (parentMetaId == null || entry.parentMetaId == parentMetaId)
             }
-            val locallyRemovedEntries = removeStoredLocalEntries(entriesToRemove)
-            if (parentMetaId == null) {
-                provider.applyOptimisticRemovalByVideoIds(videoIds)
-            } else {
-                provider.applyOptimisticRemoval(entriesToRemove)
-            }
-            if (locallyRemovedEntries.isNotEmpty()) persist()
-            publish()
-            if (entriesToRemove.isNotEmpty()) {
-                launchProviderRemoval(provider, entriesToRemove, "clear playback progress")
-            }
+            clearRows(provider, entriesToRemove.map(::RowClear), byVideoId = videoIds.takeIf { parentMetaId == null })
             return
         }
 
@@ -1853,20 +1843,6 @@ object WatchProgressRepository {
                 true
             }
         }
-        removeEntries(entriesToRemove)
-    }
-
-    /** Removes the rows [select] picks from the current ones, in one pass. */
-    internal fun removeRows(select: (List<WatchProgressEntry>) -> Collection<WatchProgressEntry>) {
-        ensureLoaded()
-        if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
-            WatchStateOwner.sectionCurrent("removeRows") { removeRows(select) }
-            return
-        }
-        removeEntries(select(currentEntries()).distinct())
-    }
-
-    private fun removeEntries(entriesToRemove: List<WatchProgressEntry>) {
         if (entriesToRemove.isEmpty()) return
 
         activeProgressProvider()?.let { provider ->
@@ -1877,13 +1853,38 @@ object WatchProgressRepository {
             launchProviderRemoval(provider, entriesToRemove, "remove playback progress")
             return
         }
+        removeLocalRows(entriesToRemove)
+    }
 
-        entriesToRemove.forEach { entry ->
-            removeLocalEntry(entry.resolvedProgressKey())
+    /** Clears the rows [select] picks from the current ones, in one pass; the tracker's half is [trackerRowClears]. */
+    internal fun removeRows(select: (List<WatchProgressEntry>) -> Collection<RowClear>) {
+        ensureLoaded()
+        if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
+            WatchStateOwner.sectionCurrent("removeRows") { removeRows(select) }
+            return
         }
+        val clears = select(currentEntries()).distinct()
+        if (clears.isEmpty()) return
+        val provider = activeProgressProvider() ?: return removeLocalRows(clears.map { it.row })
+        clearRows(provider, clears)
+    }
+
+    /** [byVideoId]: the caller named video ids without a title, so the tracker's rows held here go by those. */
+    private fun clearRows(provider: TrackingProgressProvider, clears: List<RowClear>, byVideoId: Collection<String>? = null) {
+        val locallyRemovedEntries = removeStoredLocalEntries(clears.map { it.row })
+        val tracker = trackerRowClears(clears, provider::removalNamesOneItem)
+        if (byVideoId == null) provider.applyOptimisticRemoval(tracker.send)
+        provider.applyOptimisticRemovalByVideoIds(byVideoId ?: tracker.videoIds)
+        if (locallyRemovedEntries.isNotEmpty()) persist()
+        publish()
+        if (tracker.send.isNotEmpty()) launchProviderRemoval(provider, tracker.send, "clear playback progress")
+    }
+
+    private fun removeLocalRows(rows: List<WatchProgressEntry>) {
+        rows.forEach { entry -> removeLocalEntry(entry.resolvedProgressKey()) }
         publish()
         persist()
-        pushDeleteToServer(entriesToRemove)
+        pushDeleteToServer(rows)
     }
 
     fun progressForVideo(

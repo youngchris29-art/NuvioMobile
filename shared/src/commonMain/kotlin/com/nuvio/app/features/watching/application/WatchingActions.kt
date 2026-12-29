@@ -18,6 +18,7 @@ import com.nuvio.app.features.watched.toEpisodeWatchedItem
 import com.nuvio.app.features.watched.toSeriesWatchedItem
 import com.nuvio.app.features.watched.toWatchedItem
 import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.features.watchprogress.RowClear
 import com.nuvio.app.features.watchprogress.ContinueWatchingNextUp
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
@@ -388,7 +389,9 @@ object WatchingActions {
             val contentIds = pressed.contentIds
             WatchProgressRepository.removeRows { rows ->
                 val titleRows = rows.filter { it.parentMetaId in contentIds }
-                episodes.flatMap { pressed.episodeRows(titleRows, it.season, it.episode, it.id) }
+                episodes.flatMap { video ->
+                    pressed.episodeRows(titleRows, video.season, video.episode, video.id).map { RowClear(it, video.season, video.episode) }
+                }
             }
         }
         reconcileSeriesWatchedState(meta)

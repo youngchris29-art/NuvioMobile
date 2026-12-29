@@ -4,6 +4,7 @@ import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.library.LibrarySection
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
+import com.nuvio.app.features.watchprogress.isOneTrackerItem
 import com.nuvio.app.features.watchprogress.shouldUseAsCompletedSeedForContinueWatching
 import kotlinx.coroutines.flow.Flow
 
@@ -199,6 +200,12 @@ interface TrackingProgressProvider {
         removeProgress(entries)
     }
     fun applyOptimisticRemoval(entries: Collection<WatchProgressEntry>) = Unit
+
+    /**
+     * Whether a removal of [entry] names one episode or film to this tracker. When false, a clear of that
+     * row alone sends nothing: the tracker would read it as the whole title.
+     */
+    fun removalNamesOneItem(entry: WatchProgressEntry): Boolean = entry.isOneTrackerItem()
 
     /**
      * Fork-local seam mirroring `WatchProgressRepository.clearProgress(videoIds)` with no parent

@@ -129,6 +129,27 @@ class ProviderLabelMdbListTest {
         assertTrue(sent.any { "/scrobble/clear" in it }, "the clear went out: $sent")
     }
 
+    /** MDBList's clear reads a missing number as "every session of the show", so such a row sends nothing. */
+    @Test
+    fun clearingARowThatLacksANumberKeepsTheShowsOtherSessions() = runTest {
+        val sessions = listOf(1 to 2, 1 to 3).map { (season, episode) ->
+            playbackOf(1).copy(id = 70L + episode, type = MdbListItemType.EPISODE, season = season, episode = episode)
+        } + playbackOf(1).copy(id = 79L, type = MdbListItemType.EPISODE, season = 1, episode = null)
+        h.seed(h.snapshot().copy(watched = emptyList(), playback = sessions), profileId = 1)
+        h.switch(1, 42L)
+        h.awaitCollectorPublished("the show's sessions", expected = 3) { real.snapshot().entries.size }
+        assertTrue(rig.activate(WatchProgressSource.MDBLIST))
+        val partial = WatchStateOwner.view.value.progress.entries.single { it.episodeNumber == null }
+        h.http.reply(body = clearBody)
+
+        WatchProgressRepository.clearProgress(partial.videoId, partial.parentMetaId)
+        spy.gate.complete(Unit)
+        withContext(Dispatchers.Default) { kotlinx.coroutines.withTimeoutOrNull(2_000) { spy.finished.receive() } }
+
+        assertEquals(emptyList(), h.http.engine.requests.map { it.path }.filter { "scrobble" in it }, "no clear was sent")
+        assertEquals(3, h.repository.currentSnapshot()?.playback.orEmpty().size)
+    }
+
     @Test
     fun anMdbListRemovalWithNoLabelSendsNothingInBarrierMode() = runTest {
         // Profile 1's scope is selected explicitly: in a fresh JVM nothing else has (test-order independent).
