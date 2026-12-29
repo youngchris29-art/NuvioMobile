@@ -1245,49 +1245,35 @@ object WatchedRepository {
         OwnerGuard.check("watched.unmark")
         txn.ref?.let { ref -> NextUpBinding(ref, txn.seq) }?.let { call -> txn.afterUnlock { ContinueWatchingNextUp.onUnmarkedWatched(items, call) } }
         val source = activeSource
-        val (removedItems, removedExtraKeys) = itemsStore.update { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
+        // The extra keys as they were when the call started: one dropped below still names a record the provider holds.
+        val extraKeys = source.providerId?.let(providerExtraWatchedKeys::get).orEmpty()
+        val requested = itemsStore.update { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
             val targetItems = source.providerId
                 ?.let { providerId -> providerItems.getOrPut(providerId, ::mutableMapOf) }
                 ?: nuvioItems
             val dirtyKeys = source.providerId
                 ?.let { providerId -> dirtyProviderKeys.getOrPut(providerId, ::mutableSetOf) }
                 ?: dirtyNuvioKeys
-            var extraKeysChanged = false
-            val removed = items.mapNotNull { watchedItem ->
+            items.map { watchedItem ->
                 val keys = watchedItemKeys(
                     type = watchedItem.type,
                     id = watchedItem.id,
                     season = watchedItem.season,
                     episode = watchedItem.episode,
                 )
-                source.providerId?.let { providerId ->
-                    providerExtraWatchedKeys[providerId]?.let { extraKeys ->
-                        val updated = extraKeys - keys
-                        if (updated != extraKeys) {
-                            providerExtraWatchedKeys[providerId] = updated
-                            extraKeysChanged = true
-                        }
-                    }
+                val inExtraKeys = keys.any(extraKeys::contains)
+                if (inExtraKeys) source.providerId?.let { providerId ->
+                    providerExtraWatchedKeys[providerId] = providerExtraWatchedKeys[providerId].orEmpty() - keys
                 }
-                val matchingKey = keys.firstOrNull(targetItems::containsKey) ?: return@mapNotNull null
-                targetItems.remove(matchingKey)?.also { dirtyKeys -= matchingKey }
+                val matchingKey = keys.firstOrNull(targetItems::containsKey)
+                val stored = matchingKey?.let(targetItems::remove)?.also { dirtyKeys -= matchingKey }
+                UnmarkDeletes.Requested(watchedItem, stored, inExtraKeys)
             }
-            removed to extraKeysChanged
         }
+        if (requested.any { it.stored != null || it.inExtraKeys }) commitLocked(txn)
         // D3 (4.4, CH): each delete captured as the tip captures it, launched after the outermost unlock.
-        if (removedItems.isNotEmpty()) {
-            commitLocked(txn)
-            sendDelete(txn, removedItems, source)
-        } else if (source.providerId != null) {
-            // Nothing matched locally, but the title can still be watched on the provider under an
-            // alternate id (that is what `providerExtraWatchedKeys` records). Republish to drop the
-            // stale keys, and push the delete so the unmark actually sticks — otherwise the next
-            // provider pull re-reports the title as watched and the toggle silently reverts.
-            if (removedExtraKeys) {
-                commitLocked(txn)
-            }
-            sendDelete(txn, items.toList(), source)
-        }
+        val deletes = UnmarkDeletes.decide(requested, isProviderSource = source.providerId != null)
+        if (deletes.isNotEmpty()) sendDelete(txn, deletes, source)
     }
 
     fun isWatched(

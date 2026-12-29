@@ -8,6 +8,7 @@ import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.home.MetaPreview
+import com.nuvio.app.features.watched.EpisodeWatchIds
 import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watched.WatchedScopeToken
@@ -173,30 +174,15 @@ object WatchingActions {
     ) = toggleEpisodeWatched(meta, episode, isCurrentlyWatched, ref = null)
 
     /** O1b D5: both stores and the series reconcile in one section bound to [ref] (barrier mode). */
-    fun toggleEpisodeWatched(meta: MetaDetails, episode: MetaVideo, isCurrentlyWatched: Boolean, ref: ProfileRef?) {
-        WatchedRepository.inActionSection("toggleEpisode", ref) { toggleEpisode(meta, episode, isCurrentlyWatched) }
-    }
+    fun toggleEpisodeWatched(meta: MetaDetails, episode: MetaVideo, isCurrentlyWatched: Boolean, ref: ProfileRef?) =
+        toggleEpisodeWatched(meta, episode, isCurrentlyWatched, ref, ids = null)
 
-    private fun toggleEpisode(
-        meta: MetaDetails,
-        episode: MetaVideo,
-        isCurrentlyWatched: Boolean,
-    ) {
-        val watchedItem = meta.toEpisodeWatchedItem(episode)
-        if (isCurrentlyWatched) {
-            WatchedRepository.unmarkWatched(watchedItem)
-            WatchProgressRepository.clearProgress(
-                videoId = meta.episodePlaybackId(episode),
-                parentMetaId = meta.id,
-            )
-        } else {
-            WatchedRepository.markWatched(watchedItem)
-            WatchProgressRepository.clearProgress(
-                videoId = meta.episodePlaybackId(episode),
-                parentMetaId = meta.id,
-            )
-        }
-        reconcileSeriesWatchedState(meta)
+    /**
+     * [ids]: the ids the pressed label was read under. An unmark then clears the title's second id too, but only
+     * when they are [meta]'s own (see [secondIdOf]); a mark is written under [meta]'s id alone.
+     */
+    fun toggleEpisodeWatched(meta: MetaDetails, episode: MetaVideo, isCurrentlyWatched: Boolean, ref: ProfileRef?, ids: EpisodeWatchIds?) {
+        WatchedRepository.inActionSection("toggleEpisode", ref) { toggleEpisodes(meta, listOf(episode), isCurrentlyWatched, ids) }
     }
 
     fun togglePreviousEpisodesWatched(
@@ -210,12 +196,22 @@ object WatchingActions {
         episodes: Collection<MetaVideo>,
         areCurrentlyWatched: Boolean,
         ref: ProfileRef?,
+    ) = togglePreviousEpisodesWatched(meta, episodes, areCurrentlyWatched, ref, ids = null)
+
+    /** [ids] as in [toggleEpisodeWatched]. */
+    fun togglePreviousEpisodesWatched(
+        meta: MetaDetails,
+        episodes: Collection<MetaVideo>,
+        areCurrentlyWatched: Boolean,
+        ref: ProfileRef?,
+        ids: EpisodeWatchIds?,
     ) {
         toggleEpisodesWatched(
             meta = meta,
             episodes = episodes,
             areCurrentlyWatched = areCurrentlyWatched,
             ref = ref,
+            ids = ids,
         )
     }
 
@@ -230,12 +226,22 @@ object WatchingActions {
         episodes: Collection<MetaVideo>,
         areCurrentlyWatched: Boolean,
         ref: ProfileRef?,
+    ) = toggleSeasonWatched(meta, episodes, areCurrentlyWatched, ref, ids = null)
+
+    /** [ids] as in [toggleEpisodeWatched]. */
+    fun toggleSeasonWatched(
+        meta: MetaDetails,
+        episodes: Collection<MetaVideo>,
+        areCurrentlyWatched: Boolean,
+        ref: ProfileRef?,
+        ids: EpisodeWatchIds?,
     ) {
         toggleEpisodesWatched(
             meta = meta,
             episodes = episodes,
             areCurrentlyWatched = areCurrentlyWatched,
             ref = ref,
+            ids = ids,
         )
     }
 
@@ -350,31 +356,53 @@ object WatchingActions {
         episodes: Collection<MetaVideo>,
         areCurrentlyWatched: Boolean,
         ref: ProfileRef?,
+        ids: EpisodeWatchIds?,
     ) {
-        WatchedRepository.inActionSection("toggleEpisodes", ref) { toggleEpisodes(meta, episodes, areCurrentlyWatched) }
+        WatchedRepository.inActionSection("toggleEpisodes", ref) { toggleEpisodes(meta, episodes, areCurrentlyWatched, ids) }
     }
 
     private fun toggleEpisodes(
         meta: MetaDetails,
         episodes: Collection<MetaVideo>,
         areCurrentlyWatched: Boolean,
+        ids: EpisodeWatchIds?,
     ) {
         if (episodes.isEmpty()) return
+        val secondId = secondIdOf(ids, meta)
         val watchedItems = episodes.map(meta::toEpisodeWatchedItem)
         if (areCurrentlyWatched) {
-            WatchedRepository.unmarkWatched(watchedItems)
-            WatchProgressRepository.clearProgress(
-                videoIds = episodes.map(meta::episodePlaybackId),
-                parentMetaId = meta.id,
-            )
+            // Read before the unmark: only what is marked under the second id is sent for deletion there.
+            val underSecondId = secondId?.let { id ->
+                watchedItems.filter { WatchedRepository.isWatched(id, it.type, it.season, it.episode) }.map { it.copy(id = id) }
+            }.orEmpty()
+            WatchedRepository.unmarkWatched(watchedItems + underSecondId)
         } else {
             WatchedRepository.markWatched(watchedItems)
+        }
+        WatchProgressRepository.clearProgress(
+            videoIds = episodes.map(meta::episodePlaybackId),
+            parentMetaId = meta.id,
+        )
+        // Its own call: a clear touches one parent's rows only.
+        if (ids != null && secondId != null) {
             WatchProgressRepository.clearProgress(
-                videoIds = episodes.map(meta::episodePlaybackId),
-                parentMetaId = meta.id,
+                videoIds = episodes.flatMap { ids.secondPlaybackIds(it.season, it.episode, it.id) },
+                parentMetaId = secondId,
             )
         }
         reconcileSeriesWatchedState(meta)
+    }
+
+    /**
+     * The title's second id, when [ids] were read for the [meta] being pressed. Otherwise (the metadata was
+     * replaced after the label was drawn) it may be another title's, so it is dropped and nothing under it is
+     * touched; the press still acts under [meta]'s own id.
+     */
+    private fun secondIdOf(ids: EpisodeWatchIds?, meta: MetaDetails): String? {
+        val secondId = ids?.secondId ?: return null
+        if (ids.resolvedId == meta.id) return secondId
+        log.w { "Episode toggle: the label's ids are not the pressed title's, listing id dropped" }
+        return null
     }
 }
 

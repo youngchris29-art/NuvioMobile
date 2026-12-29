@@ -8,6 +8,7 @@ import com.nuvio.app.core.identity.IdentityEpoch
 import com.nuvio.app.core.identity.IdentityRuntime
 import com.nuvio.app.core.identity.IdentityScope
 import com.nuvio.app.features.details.MetaDetails
+import com.nuvio.app.features.details.MetaDetailsUiState
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.tracking.WatchProgressSource
@@ -25,6 +26,7 @@ import com.nuvio.app.features.watchstate.ProfileRef
 import com.nuvio.app.features.watchstate.SectionResult
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.features.watchstate.awaitWatchedPersisted
+import com.nuvio.app.features.watchstate.joinWatchedLaunches
 import com.nuvio.app.testing.PersistedSignInKeys
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
@@ -64,6 +66,12 @@ class WatchedActionsCaptureTest {
     private val oneEpisodeMeta = MetaDetails(id = "show", type = "series", name = "Show", videos = listOf(episode1))
     private val reconcileDrops = CopyOnWriteArrayList<String>()
 
+    /** The id the page was opened with, and the pair its metadata ([meta]) proves. */
+    private val listingId = "tmdb:9"
+    private val ids = EpisodeWatchIds(resolvedId = "show", provenListingId = listingId)
+    private val listingRow = sweepEntry("$listingId:1:1", parentMetaId = listingId, type = "series", season = 1, episode = 1)
+    private val listingDrops = CopyOnWriteArrayList<String>()
+
     private lateinit var refA: ProfileRef
     private lateinit var savedWatchedAdapter: WatchedSyncAdapter
     private lateinit var savedProgressAdapter: ProgressSyncAdapter
@@ -91,6 +99,7 @@ class WatchedActionsCaptureTest {
             override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
                 if ("[WatchState]" in message) lines += message
                 if ("Series reconcile for show dropped" in message) reconcileDrops += message
+                if ("listing id dropped" in message) listingDrops += message
             }
         })
     }
@@ -293,5 +302,133 @@ class WatchedActionsCaptureTest {
         }
         assertWatchedUntouched("tt-noref", "tt-movie", "show")
         assertTrue(WatchStateOwner.view.value.progress.entries.any { it.videoId == "show:1:1" }, "the progress row was cleared")
+    }
+
+    // ================================================ the episode toggles under a title's two ids
+
+    private fun marksOf(id: String): Set<Int?> =
+        WatchStateOwner.view.value.watched.items.filter { it.id == id && it.season != null }.map { it.episode }.toSet()
+
+    private fun hasProgress(id: String): Boolean = WatchStateOwner.view.value.progress.entries.any { it.parentMetaId == id }
+
+    /** Slot 1 with progress of episode 1 and marks of [episodes] under both the resolved and the listing id. */
+    private fun enterWithBothIds(vararg episodes: MetaVideo = arrayOf(episode1)) {
+        refA = OwnerFixture.enter(slot = 1, entries = listOf(progressRow, listingRow), rows = listOf(OwnerFixture.row(1), OwnerFixture.row(2)))
+        markBothIds(refA, *episodes)
+        assertTrue(hasProgress("show") && hasProgress(listingId), "the fixture's progress rows did not load")
+    }
+
+    private fun markBothIds(ref: ProfileRef, vararg episodes: MetaVideo) {
+        val items = episodes.map(meta::toEpisodeWatchedItem)
+        // Joined: the mark's push acknowledges into the slot's file, which a test then compares.
+        joinWatchedLaunches("the fixture's marks") { WatchedRepository.markWatched(items + items.map { it.copy(id = listingId) }, ref) }
+        for (id in listOf("show", listingId)) assertEquals(episodes.map { it.episode }.toSet(), marksOf(id), "marks under $id")
+    }
+
+    @Test
+    fun unmarkingClearsBothIds() {
+        enterWithBothIds()
+        val trace = LockTrace()
+        trace.record { WatchingActions.toggleEpisodeWatched(meta, episode1, isCurrentlyWatched = true, ref = refA, ids = ids) }
+
+        for (id in listOf("show", listingId)) {
+            assertEquals(emptySet(), marksOf(id), "a mark is left under $id")
+            assertFalse(hasProgress(id), "progress is left under $id")
+        }
+        trace.assertLockOrder("episode toggle")
+        trace.assertOneSection("episode toggle")
+    }
+
+    /** The two episode-list toggles, for each episode; an episode outside the list keeps its marks. */
+    @Test
+    fun unmarkingAListClearsBothIdsOfItsEpisodesOnly() {
+        val episode3 = MetaVideo("show:1:3", "Episode 3", released = "2020-01-15", season = 1, episode = 3)
+        val toggles = listOf<(List<MetaVideo>) -> Unit>(
+            { WatchingActions.toggleSeasonWatched(meta, it, areCurrentlyWatched = true, ref = refA, ids = ids) },
+            { WatchingActions.togglePreviousEpisodesWatched(meta, it, areCurrentlyWatched = true, ref = refA, ids = ids) },
+        )
+        for (toggle in toggles) {
+            enterWithBothIds(episode1, episode2, episode3)
+            toggle(listOf(episode1, episode2))
+            for (id in listOf("show", listingId)) {
+                assertEquals(setOf<Int?>(3), marksOf(id), "marks under $id")
+                assertFalse(hasProgress(id), "progress is left under $id")
+            }
+        }
+    }
+
+    /** The mark goes under one id; the progress it replaces is cleared under both. */
+    @Test
+    fun markingWritesOnlyTheResolvedId() {
+        refA = OwnerFixture.enter(slot = 1, entries = listOf(progressRow, listingRow), rows = listOf(OwnerFixture.row(1), OwnerFixture.row(2)))
+        assertTrue(hasProgress("show") && hasProgress(listingId), "the fixture's progress rows did not load")
+        WatchingActions.toggleEpisodeWatched(meta, episode1, isCurrentlyWatched = false, ref = refA, ids = ids)
+
+        assertEquals(setOf<Int?>(1), marksOf("show"))
+        assertEquals(emptySet(), marksOf(listingId), "a mark was written under the listing id")
+        for (id in listOf("show", listingId)) assertFalse(hasProgress(id), "progress is left under $id")
+    }
+
+    /** The phone's calls, which carry no ids. */
+    @Test
+    fun withoutIdsTheToggleIsUnchanged() {
+        enterWithBothIds()
+        WatchingActions.toggleEpisodeWatched(meta, episode1, isCurrentlyWatched = true, ref = refA)
+
+        assertEquals(emptySet(), marksOf("show"))
+        assertFalse(hasProgress("show"))
+        assertEquals(setOf<Int?>(1), marksOf(listingId))
+        assertTrue(hasProgress(listingId))
+        assertTrue(listingDrops.isEmpty(), listingDrops.toString())
+    }
+
+    /** The page's metadata was replaced after the label was drawn: the label's ids name another title. */
+    @Test
+    fun mismatchedIdsRefuseTheListingDeleteAndStillUnmarkTheResolvedId() {
+        enterWithBothIds()
+        WatchingActions.toggleEpisodeWatched(
+            meta, episode1, isCurrentlyWatched = true, ref = refA, ids = EpisodeWatchIds(resolvedId = "another", provenListingId = listingId),
+        )
+
+        assertEquals(emptySet(), marksOf("show"), "the pressed title was not unmarked")
+        assertFalse(hasProgress("show"), "the pressed title's progress was not cleared")
+        assertEquals(setOf<Int?>(1), marksOf(listingId), "the other title's mark was removed")
+        assertTrue(hasProgress(listingId), "the other title's progress was cleared")
+        val line = listingDrops.single()
+        assertFalse(listOf("show", "another", listingId).any { it in line }, "the line names an id: $line")
+    }
+
+    /** Metadata that answers another request proves nothing, so the other title's row under that id stays. */
+    @Test
+    fun anUnprovenListingLeavesTheOtherTitlesRow() {
+        enterWithBothIds()
+        val unproven = MetaDetailsUiState(meta = meta, requestKey = "series:tmdb:10").episodeWatchIds("series", listingId)
+        WatchingActions.toggleEpisodeWatched(meta, episode1, isCurrentlyWatched = true, ref = refA, ids = unproven)
+
+        assertEquals(emptySet(), marksOf("show"))
+        assertEquals(setOf<Int?>(1), marksOf(listingId), "the other title's mark was removed")
+        assertTrue(hasProgress(listingId), "the other title's progress was cleared")
+    }
+
+    /** Both profiles hold both ids: the old frame's press changes neither profile, under neither id. */
+    @Test
+    fun aSwitchBeforeThePressRefusesBothIds() {
+        enterWithBothIds()
+        awaitWatchedPersisted("aSwitchBeforeThePressRefusesBothIds")
+        awaitProgressPersisted("aSwitchBeforeThePressRefusesBothIds")
+        val slotOneMarks = WatchedStorage.loadPayload(1)
+        val slotOneProgress = WatchProgressStorage.loadKey(watchProgressPayloadKey(1))
+        switchToSlotTwo()
+        markBothIds((WatchStateOwner.loadStateForTest() as LoadState.Loaded).ref, episode1)
+
+        WatchingActions.toggleEpisodeWatched(meta, episode1, isCurrentlyWatched = true, ref = refA, ids = ids)
+
+        assertRefusedAndLogged("toggleEpisode")
+        for (id in listOf("show", listingId)) assertEquals(setOf<Int?>(1), marksOf(id), "slot 2's mark under $id")
+        awaitWatchedPersisted("aSwitchBeforeThePressRefusesBothIds, after the press")
+        awaitProgressPersisted("aSwitchBeforeThePressRefusesBothIds, after the press")
+        assertTrue(listOf("show", listingId).all { "\"$it\"" in slotOneMarks.orEmpty() }, "slot 1's file never held both marks")
+        assertEquals(slotOneMarks, WatchedStorage.loadPayload(1), "slot 1's marks changed")
+        assertEquals(slotOneProgress, WatchProgressStorage.loadKey(watchProgressPayloadKey(1)), "slot 1's progress changed")
     }
 }

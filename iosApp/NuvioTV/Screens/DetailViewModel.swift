@@ -13,6 +13,15 @@ enum DetailMetaAdoption {
     }
 }
 
+/// What the episode badges and hold menus show: the watched keys and the ids they were read under, so an
+/// unmark clears the title under the same ids. Equal keys with other ids are another label, so a changed
+/// pair is published too.
+nonisolated struct EpisodeWatchLabel: Equatable {
+    /// "season:episode" (`TitleHoldMenuPolicy.episodeKey`).
+    var keys: Set<String> = []
+    var ids: EpisodeWatchIds?
+}
+
 /// Loads and observes the full metadata for a single title via the shared `MetaDetailsRepository`,
 /// and tracks its Watched / Library state via the shared `WatchedRepository` / `LibraryRepository`.
 ///
@@ -49,8 +58,8 @@ final class DetailViewModel: ObservableObject {
     /// Episodes to badge as watched, keyed "season:episode" — explicit Watched marks OR
     /// effectively-completed watch progress (mirrors mobile's player episode rows). O1b review round 2
     /// (2b5-1): with the ref the episode and season hold menus write for, from the same frame.
-    @Published private(set) var episodeAction: FrameAction<Set<String>> = .noFrame([])
-    var watchedEpisodeKeys: Set<String> { episodeAction.label }
+    @Published private(set) var episodeAction: FrameAction<EpisodeWatchLabel> = .noFrame(EpisodeWatchLabel())
+    var watchedEpisodeKeys: Set<String> { episodeAction.label.keys }
     /// Series-level primary play action (Resume SxEy / Play SxEy, honoring behaviorHints
     /// defaultVideoId) from the shared resolver; nil for movies or while meta loads.
     @Published private(set) var seriesAction: SeriesPrimaryAction?
@@ -131,6 +140,8 @@ final class DetailViewModel: ObservableObject {
     /// The shuffle pick the user just started playing, and when (epoch ms). Once watch progress
     /// for it lands after that moment, the pick counts as played and the next one is rolled.
     private var pendingShufflePlay: (videoId: String, season: Int?, episode: Int?, sinceMs: Int64)?
+    /// The ids `meta`'s episodes are watched under, from the emission that brought it; nil without a `meta`.
+    private var episodeIds: EpisodeWatchIds?
     private var didRequestTrailer = false
     private var didRequestComments = false
     private var didRequestRatings = false
@@ -219,6 +230,7 @@ final class DetailViewModel: ObservableObject {
             self.isLoading = state.isLoading
             // BUG-187: an equal meta (the reload's copy of the one on screen) is not re-published.
             if state.meta != self.meta { self.meta = state.meta }
+            self.episodeIds = state.episodeWatchIds(type: self.type, listingId: self.id)
             self.errorMessage = state.errorMessage
             if let m = state.meta {
                 self.resolveTrailerIfNeeded(m)
@@ -612,7 +624,9 @@ final class DetailViewModel: ObservableObject {
         let libraryIds = LibraryModelsKt.libraryItemForDetail(meta: meta, preview: preview, savedAtEpochMs: 0)
         assign(\.isSaved, LibraryRepository.shared.isSavedMatchingIds(
             id: id, type: type, imdbId: libraryIds.imdbId, tmdbId: libraryIds.tmdbId))
-        if episodes { assign(\.episodeAction, frame.action(computeWatchedEpisodeKeys(in: frame))) }
+        if episodes {
+            assign(\.episodeAction, frame.action(EpisodeWatchLabel(keys: computeWatchedEpisodeKeys(in: frame), ids: episodeIds)))
+        }
         refreshShuffle()
         assign(\.seriesAction, computeSeriesAction())
         assign(\.isPlayEnabled, computeIsPlayEnabled())
@@ -632,10 +646,11 @@ final class DetailViewModel: ObservableObject {
             // Review r1 #3: a percentage-only entry (Trakt/Simkl) leaves `resumePositionMs` nil, so
             // read the primary action's own episode entry too. Skipped when the position decides.
             var episodeEntry: WatchProgressEntry?
-            if (resumeMs ?? 0) <= 0, let action = seriesAction {
-                episodeEntry = CurrentProfileContext.progressForVideo(
-                    videoId: action.videoId, parentMetaId: id,
-                    seasonNumber: action.seasonNumber, episodeNumber: action.episodeNumber
+            // Under either of the title's ids: a tracker's rows may sit under the resolved one.
+            if (resumeMs ?? 0) <= 0, let action = seriesAction, let ids = episodeIds {
+                episodeEntry = CurrentProfileContext.episodeProgress(
+                    lookups: ids.startOverLookups(season: action.seasonNumber, episode: action.episodeNumber, videoId: action.videoId),
+                    season: action.seasonNumber, episode: action.episodeNumber
                 )
             }
             return DetailStartOver.isAvailable(isSeries: true,
@@ -860,33 +875,21 @@ final class DetailViewModel: ObservableObject {
     }
 
     /// "season:episode" keys (`TitleHoldMenuPolicy.episodeKey`) for every episode that is
-    /// explicitly marked watched or whose watch progress is effectively complete. Pure in-memory
+    /// explicitly marked watched or whose watch progress is effectively complete, under any of the
+    /// title's ids (`WatchView.isEpisodeWatched`). `meta.type`, as the shared toggle writes. Pure in-memory
     /// lookups against the shared repositories. An episode with only one number counts too (review
     /// r1 P3-8): the shared toggle marks it with the other number nil, which is what is read here.
     private func computeWatchedEpisodeKeys(in frame: CurrentProfileFrame?) -> Set<String> {
-        guard let meta, EpisodesSection.isSeriesLike(meta) else { return [] }
+        guard let frame, let meta, let ids = episodeIds, EpisodesSection.isSeriesLike(meta) else { return [] }
         var keys: Set<String> = []
         for episode in meta.videos {
             let s = episode.season?.value, e = episode.episode?.value
             guard let key = TitleHoldMenuPolicy.episodeKey(season: s, episode: e) else { continue }
             let season = s.map { KotlinInt(int: Int32($0)) }
             let number = e.map { KotlinInt(int: Int32($0)) }
-            let marked = frame?.isWatched(id: id, type: type, season: season, episode: number) ?? false
-            // The shared `buildPlaybackVideoId` rule: "id:s:e" with both numbers, else the video's
-            // own id (else the title's).
-            let videoId: String
-            if let s, let e {
-                videoId = "\(id):\(s):\(e)"
-            } else {
-                videoId = episode.id.isEmpty ? id : episode.id
+            if frame.isEpisodeWatched(type: meta.type, ids: ids, season: season, episode: number, videoId: episode.id) {
+                keys.insert(key)
             }
-            let completed = frame?.progressForVideo(
-                videoId: videoId,
-                parentMetaId: id,
-                seasonNumber: season,
-                episodeNumber: number
-            )?.isEffectivelyCompleted == true
-            if marked || completed { keys.insert(key) }
         }
         return keys
     }

@@ -273,6 +273,18 @@ final class CurrentProfileContextTests: XCTestCase {
         XCTAssertNil(none.action(false).ref, "no frame: no ref")
     }
 
+    /// The metadata of a title can change the ids its episodes are watched under while the same episodes stay
+    /// watched. That is another label, or the hold menu would keep passing the old ids.
+    func testEpisodeLabelsWithEqualKeysAndOtherIdsDiffer() {
+        func label(_ listingId: String?) -> EpisodeWatchLabel {
+            EpisodeWatchLabel(keys: ["1:1"], ids: EpisodeWatchIds(resolvedId: "tt1", provenListingId: listingId))
+        }
+        XCTAssertNotEqual(label("tmdb:1"), label(nil))
+        XCTAssertNotEqual(label("tmdb:1"), EpisodeWatchLabel(keys: ["1:1"], ids: nil))
+        XCTAssertNotEqual(FrameAction.noFrame(label("tmdb:1")), FrameAction.noFrame(label(nil)), "the published value")
+        XCTAssertEqual(label("tmdb:1"), label("tmdb:1"), "equal ids re-published an unchanged label")
+    }
+
     func testMatchingFrameReadsItsRowsThroughProgressForVideo() throws {
         var pairing = CurrentProfilePairing()
         _ = pairing.receive(state: Self.state(active: Self.a, rows: [Self.a]))

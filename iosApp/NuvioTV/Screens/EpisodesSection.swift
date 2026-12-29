@@ -20,10 +20,10 @@ struct EpisodesSection: View {
     /// `hideUnwatchedEpisodes` keeps only watched episodes' badges.
     var episodeRatingsVisibility: EpisodeRatingsVisibility = .showAll
     /// Episodes to badge as watched, keyed "season:episode" (from `DetailViewModel.episodeAction`;
-    /// `TitleHoldMenuPolicy.episodeKey`, a missing number is -1), with the ref the hold menus write for,
-    /// taken from the same frame (O1b review round 2, 2b5-1).
-    var episodeAction: FrameAction<Set<String>> = .noFrame([])
-    private var watchedEpisodeKeys: Set<String> { episodeAction.label }
+    /// `TitleHoldMenuPolicy.episodeKey`, a missing number is -1), with the ids they were read under and the
+    /// ref the hold menus write for, taken from the same frame (O1b review round 2, 2b5-1).
+    var episodeAction: FrameAction<EpisodeWatchLabel> = .noFrame(EpisodeWatchLabel())
+    private var watchedEpisodeKeys: Set<String> { episodeAction.label.keys }
     /// P5 B22: a post-play More Like This pick from an episode's player; called from the picker
     /// cover's `onDismiss` so the host pushes only after the cover is gone.
     var onPostPlayTitle: ((MetaPreview) -> Void)? = nil
@@ -703,8 +703,8 @@ private struct EpisodeRoute: Identifiable {
 private struct EpisodeHoldMenuItems: View {
     let meta: MetaDetails
     let episode: MetaVideo
-    /// The watched keys the labels are built from and the ref the actions pass, from one frame.
-    let episodeAction: FrameAction<Set<String>>
+    /// The watched keys the labels are built from, their ids and the ref the actions pass, from one frame.
+    let episodeAction: FrameAction<EpisodeWatchLabel>
     /// Runs before an action, so the shelf records the card before the watched state moves.
     let willAct: () -> Void
 
@@ -712,9 +712,9 @@ private struct EpisodeHoldMenuItems: View {
         let today = CurrentDateProvider.shared.todayIsoDate()
         let previous = meta.previousReleasedEpisodesBefore(target: episode, todayIsoDate: today)
         let isWatched = TitleHoldMenuPolicy.areAllWatched(keys: [Self.key(episode)],
-                                                          watchedKeys: episodeAction.label)
+                                                          watchedKeys: episodeAction.label.keys)
         let arePreviousWatched = TitleHoldMenuPolicy.areAllWatched(keys: previous.map(Self.key),
-                                                                   watchedKeys: episodeAction.label)
+                                                                   watchedKeys: episodeAction.label.keys)
         ForEach(TitleHoldMenuPolicy.episodeActions(isEpisodeWatched: isWatched,
                                                    previousCount: previous.count,
                                                    arePreviousWatched: arePreviousWatched),
@@ -724,12 +724,14 @@ private struct EpisodeHoldMenuItems: View {
                 switch action {
                 case .episode:
                     WatchingActions.shared.toggleEpisodeWatched(
-                        meta: meta, episode: episode, isCurrentlyWatched: action.labelState, ref: episodeAction.ref)
+                        meta: meta, episode: episode, isCurrentlyWatched: action.labelState,
+                        ref: episodeAction.ref, ids: episodeAction.label.ids)
                 case .previousEpisodes:
                     // `episodes` is a Kotlin `Collection<MetaVideo>` (bridged as `Any`): pass the
                     // `[MetaVideo]` array the shared extension returned, as is.
                     WatchingActions.shared.togglePreviousEpisodesWatched(
-                        meta: meta, episodes: previous, areCurrentlyWatched: action.labelState, ref: episodeAction.ref)
+                        meta: meta, episodes: previous, areCurrentlyWatched: action.labelState,
+                        ref: episodeAction.ref, ids: episodeAction.label.ids)
                 case .season:
                     break // never in an episode menu (`episodeActions`)
                 }
@@ -754,22 +756,23 @@ private struct SeasonHoldMenuItems: View {
     let meta: MetaDetails
     /// `EpisodesSection`'s season number (specials normalized to 0, as the shared side does).
     let season: Int
-    /// The watched keys the label is built from and the ref the action passes, from one frame.
-    let episodeAction: FrameAction<Set<String>>
+    /// The watched keys the label is built from, their ids and the ref the action passes, from one frame.
+    let episodeAction: FrameAction<EpisodeWatchLabel>
 
     var body: some View {
         let today = CurrentDateProvider.shared.todayIsoDate()
         let released = meta.releasedEpisodesForSeason(seasonNumber: KotlinInt(int: Int32(season)),
                                                       todayIsoDate: today)
         let isWatched = TitleHoldMenuPolicy.seasonIsWatched(releasedKeys: released.map(EpisodeHoldMenuItems.key),
-                                                            watchedKeys: episodeAction.label)
+                                                            watchedKeys: episodeAction.label.keys)
         ForEach(TitleHoldMenuPolicy.seasonActions(seasonLabel: EpisodesSection.seasonLabel(season),
                                                   releasedCount: released.count,
                                                   isSeasonWatched: isWatched),
                 id: \.self) { action in
             Button {
                 WatchingActions.shared.toggleSeasonWatched(
-                    meta: meta, episodes: released, areCurrentlyWatched: action.labelState, ref: episodeAction.ref)
+                    meta: meta, episodes: released, areCurrentlyWatched: action.labelState,
+                    ref: episodeAction.ref, ids: episodeAction.label.ids)
             } label: {
                 Label(action.title, systemImage: action.systemImage)
             }
@@ -787,7 +790,7 @@ private struct SeasonPosterRow: View {
     let current: Int?
     /// FEAT-83: for the hold menu only (`SeasonHoldMenuItems` reads them when the menu opens).
     let meta: MetaDetails
-    let episodeAction: FrameAction<Set<String>>
+    let episodeAction: FrameAction<EpisodeWatchLabel>
     /// FEAT-83 (review r1 P3-9): seasons with a released episode; the others get no menu.
     let releasedSeasons: Set<Int>
     let onSelect: (Int) -> Void
