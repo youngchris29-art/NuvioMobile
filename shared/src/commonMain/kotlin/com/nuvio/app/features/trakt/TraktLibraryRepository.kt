@@ -995,6 +995,10 @@ object TraktLibraryRepository {
     internal fun membershipListKeys(state: TraktLibraryUiState, item: LibraryItem): Set<String> =
         allContentKeys(item).flatMapTo(mutableSetOf()) { key -> state.membershipByContent[key].orEmpty() }
 
+    /** The watchlist alone, not any list: it is the only one the library + flips. */
+    internal fun isInWatchlist(state: TraktLibraryUiState, item: LibraryItem): Boolean =
+        WATCHLIST_KEY in membershipListKeys(state, item)
+
     private fun allContentKeys(entry: LibraryItem): Set<String> {
         val type = normalizeType(entry.type)
         val keys = mutableSetOf(contentKey(entry.id, entry.type))

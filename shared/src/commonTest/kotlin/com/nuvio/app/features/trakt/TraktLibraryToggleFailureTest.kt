@@ -149,6 +149,29 @@ class TraktLibraryToggleFailureTest {
             TraktLibraryRepository.membershipListKeys(state, LibraryItem(id = "tt0111161", type = "movie", name = "B", savedAtEpochMs = 0L)))
     }
 
+    // The label asks about the watchlist alone, the one list the press flips.
+
+    @Test
+    fun `a title only in a custom list is not in the default list`() {
+        val state = TraktLibraryUiState(membershipByContent = mapOf("movie:tt0111161" to setOf("trakt:list:42")))
+        assertFalse(TraktLibraryRepository.isInWatchlist(state, item))
+    }
+
+    @Test
+    fun `a watchlisted title is in the default list`() {
+        val state = TraktLibraryUiState(
+            membershipByContent = mapOf("movie:tt0111161" to setOf("trakt:watchlist", "trakt:list:42")),
+        )
+        assertTrue(TraktLibraryRepository.isInWatchlist(state, item))
+    }
+
+    @Test
+    fun `a watchlisted title held under its IMDb id is found from an add-on page`() {
+        val state = TraktLibraryUiState(membershipByContent = mapOf("series:tt0388629" to setOf("trakt:watchlist")))
+        val fromAddonPage = LibraryItem(id = "kitsu:1376", type = "series", name = "Show", imdbId = "tt0388629", savedAtEpochMs = 0L)
+        assertTrue(TraktLibraryRepository.isInWatchlist(state, fromAddonPage))
+    }
+
     @Test
     fun `missing ids message says the title has no IMDb or TMDB id`() {
         val message = traktMissingIdsMessage()

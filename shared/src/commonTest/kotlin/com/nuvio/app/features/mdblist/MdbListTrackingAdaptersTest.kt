@@ -1,5 +1,6 @@
 package com.nuvio.app.features.mdblist
 
+import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.tracking.TrackingExternalIds
 import com.nuvio.app.features.tracking.TrackingMediaKind
 import com.nuvio.app.features.tracking.TrackingMediaReference
@@ -12,6 +13,7 @@ import com.nuvio.app.features.watchstate.Incarnation
 import com.nuvio.app.features.watchstate.PlaybackOwner
 import com.nuvio.app.features.watchstate.ProfileRef
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -50,6 +52,41 @@ class MdbListTrackingAdaptersTest {
         writer.scrobbleIn(h.repository.currentScope(), {}, TrackingScrobbleAction.PAUSE, event)
         assertEquals("50.45", mdbListResponseElement(h.http.engine.requests.single().body).objectValue().text("progress"))
         assertEquals(50.45f, h.repository.currentProjection().progress.single().progressPercent)
+    }
+
+    @Test
+    fun libraryTitleOnlyInACustomListIsNotInTheDefaultList() = runTest {
+        val provider = defaultListProvider(backgroundScope)
+        val item = LibraryItem("tt2", "movie", "Listed", savedAtEpochMs = 0)
+        assertTrue(provider.contains("tt2", "movie"), "the fixture holds it in the custom list")
+        assertEquals(false, provider.isInDefaultList(item))
+    }
+
+    @Test
+    fun libraryWatchlistedTitleIsInTheDefaultList() = runTest {
+        val provider = defaultListProvider(backgroundScope)
+        assertEquals(true, provider.isInDefaultList(LibraryItem("tt1", "movie", "Watchlisted", savedAtEpochMs = 0)))
+        // An add-on page: its own id and type name, the IMDb id the press matches by.
+        val fromAddonPage = LibraryItem("kitsu:1376", "anime", "Show", imdbId = "tt3", savedAtEpochMs = 0)
+        assertEquals(true, provider.isInDefaultList(fromAddonPage))
+        assertEquals(false, provider.isInDefaultList(LibraryItem("tt9", "movie", "Absent", savedAtEpochMs = 0)))
+    }
+
+    /** Watchlist: movie tt1 and show tt3. Custom list: movie tt2. */
+    private suspend fun defaultListProvider(scope: CoroutineScope): MdbListTrackingLibraryProvider {
+        val h = MdbListSyncTestHarness(scope)
+        fun entry(type: MdbListItemType, imdb: String) =
+            MdbListLibraryItem(type, MdbListMedia(MdbListIds(imdb = imdb), imdb))
+        h.seedLibrary(
+            mdbListLibrarySnapshot(h.http.now).copy(
+                itemsByList = mapOf(
+                    MDBLIST_WATCHLIST_KEY to listOf(entry(MdbListItemType.MOVIE, "tt1"), entry(MdbListItemType.SHOW, "tt3")),
+                    MDBLIST_TEST_LIST_KEY to listOf(entry(MdbListItemType.MOVIE, "tt2")),
+                ),
+            ),
+        )
+        h.repository.ensureLoaded()
+        return MdbListTrackingLibraryProvider(h.libraryService(scope), h.repository, {})
     }
 
     @Test

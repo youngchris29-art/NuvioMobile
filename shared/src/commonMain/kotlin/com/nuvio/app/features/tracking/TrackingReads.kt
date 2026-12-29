@@ -100,6 +100,12 @@ interface TrackingLibraryProvider {
     fun snapshot(): TrackingLibrarySnapshot
     fun contains(contentId: String, contentType: String? = null): Boolean
     fun find(contentId: String): LibraryItem?
+
+    /**
+     * Whether [item] is in the list [toggledDefaultMembership] flips, from memory, so a label says
+     * what its press does. Null when the source has no separate default list.
+     */
+    fun isInDefaultList(item: LibraryItem): Boolean? = null
     suspend fun membership(item: LibraryItem): Map<String, Boolean>
     fun toggledDefaultMembership(currentMembership: Map<String, Boolean>): Map<String, Boolean>
     fun membershipRemovalConfirmation(

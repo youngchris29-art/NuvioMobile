@@ -343,7 +343,7 @@ private struct TitleHoldMenuItems: View {
         let isSeries = TitleHoldMenuPolicy.isSeries(type: preview.type)
         // Captured once per build: the labels below and the actions the buttons perform both come
         // from these two values, so they cannot disagree.
-        // Not read on the Library grid, which shows no library toggle: `isSaved` runs the library's
+        // Not read on the Library grid, which shows no library toggle: the read runs the library's
         // `ensureLoaded`, which kicks a provider refresh on every hold.
         let isSaved = includesLibraryAction ? Self.liveSaved(preview) : false
         // O1b review round 2 (2b5-1): the watched label and the ref its action writes for come from one
@@ -377,7 +377,9 @@ private struct TitleHoldMenuItems: View {
     // MARK: - Live state
 
     private static func liveSaved(_ preview: MetaPreview) -> Bool {
-        LibraryRepository.shared.isSaved(id: preview.id, type: preview.type)
+        // Not `isSaved`: a title only in a custom list would read as saved, and the press adds it.
+        LibraryRepository.shared.isInDefaultList(
+            id: preview.id, type: preview.type, item: preview.toLibraryItem(savedAtEpochMs: 0))
     }
 
     private static func liveWatched(_ preview: MetaPreview, isSeries: Bool, in frame: CurrentProfileFrame?) -> Bool {
@@ -394,7 +396,7 @@ private struct TitleHoldMenuItems: View {
 
     /// "Add to Library" / "Remove from Library". `LibraryRepository.save(item:)` and `remove(id:)`
     /// only touch the LOCAL library; `toggleSaved(item:)` is the one entry that also routes to the
-    /// active Trakt / Simkl library provider (and `isSaved` already reads the provider's state), so
+    /// active Trakt / Simkl library provider (and `isInDefaultList` reads the list it flips), so
     /// it stays the call here. It flips the live state, hence the guard: it runs only while the
     /// live state still equals what the label said, which makes it exactly `libraryAction(isSaved:)`.
     private func performLibraryAction(labelIsSaved: Bool) {

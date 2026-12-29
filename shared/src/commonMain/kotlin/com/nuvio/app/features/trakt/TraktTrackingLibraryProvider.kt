@@ -76,6 +76,9 @@ object TraktTrackingLibraryProvider : TrackingLibraryProvider {
     override fun find(contentId: String): LibraryItem? =
         TraktLibraryRepository.uiState.value.allItems.firstOrNull { item -> item.id == contentId }
 
+    override fun isInDefaultList(item: LibraryItem): Boolean? =
+        TraktLibraryRepository.isInWatchlist(TraktLibraryRepository.uiState.value, item)
+
     override suspend fun membership(item: LibraryItem): Map<String, Boolean> =
         traktMembershipWithListTabs(
             hasWatchlistTab = { hasWatchlistTab(snapshot().tabs) },

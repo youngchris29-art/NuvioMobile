@@ -451,8 +451,8 @@ object LibraryRepository {
 
     /**
      * Issue #17: [isSaved] that also matches the title's IMDb/TMDB id, so a title a provider (or
-     * the local library) saved under its `tt`/`tmdb:` id reads as saved on a Detail page opened
-     * by an add-on id, and the reverse.
+     * the local library) saved under its `tt`/`tmdb:` id reads as saved when asked by an add-on
+     * id, and the reverse.
      */
     fun isSavedMatchingIds(id: String, type: String?, imdbId: String?, tmdbId: Int?): Boolean {
         ensureLoaded()
@@ -468,11 +468,26 @@ object LibraryRepository {
     /**
      * Issue #17 (review r5): resolves the same ids the toggle does for an item built from this
      * content id alone (`MetaPreview.toLibraryItem`: a `tt` id is its IMDb id, `tmdb:<n>` its TMDB
-     * id), so a hold menu's "Add to Library" / "Remove" label and the action it runs agree even
-     * when the library holds the title under another of its ids.
+     * id), so the answer holds even when the library keeps the title under another of its ids.
+     * "Saved" means in any list; a label for the toggle asks [isInDefaultList].
      */
     fun isSaved(id: String, type: String? = null): Boolean =
         isSavedMatchingIds(id, type, imdbId = imdbIdFromContentId(id), tmdbId = tmdbIdFromContentId(id))
+
+    /**
+     * The library + label. A connected provider's toggle flips only its default list, so a title
+     * that is just in a custom list must not read as saved. Resolves [item] as
+     * [toggleSavedReporting] does; [id] and [type] serve the sources without a default list.
+     */
+    fun isInDefaultList(id: String, type: String?, item: LibraryItem): Boolean {
+        ensureLoaded()
+        val providerAnswer = activeLibraryProvider()?.let { provider ->
+            provider.isInDefaultList(libraryToggleTarget(item, provider::find) { provider.snapshot().items })
+        }
+        return libraryDefaultListAnswer(providerAnswer) {
+            isSavedMatchingIds(id, type, item.imdbId, item.tmdbId)
+        }
+    }
 
     fun savedItem(id: String): LibraryItem? {
         ensureLoaded()
@@ -954,6 +969,10 @@ internal fun libraryToggleTarget(
         tmdbId = stored.tmdbId ?: item.tmdbId,
     )
 }
+
+/** A source without a default list (Simkl, the local library) keeps the plain saved rule. */
+internal fun libraryDefaultListAnswer(providerAnswer: Boolean?, isSaved: () -> Boolean): Boolean =
+    providerAnswer ?: isSaved()
 
 /**
  * Issue #17: the library toggle's failure text — the error's own message, else a generic line

@@ -1,6 +1,7 @@
 package com.nuvio.app.features.mdblist
 
 import com.nuvio.app.features.library.LibraryItem
+import com.nuvio.app.features.library.libraryLookupIds
 import com.nuvio.app.features.tracking.TrackingLibraryProvider
 import com.nuvio.app.features.tracking.TrackingMembershipResolution
 import com.nuvio.app.features.tracking.TrackingProviderId
@@ -24,6 +25,12 @@ class MdbListTrackingLibraryProvider(
     override fun snapshot() = library.snapshot()
     override fun contains(contentId: String, contentType: String?): Boolean = library.find(contentId, contentType) != null
     override fun find(contentId: String): LibraryItem? = library.find(contentId)
+
+    // The IMDb and TMDB ids too: the press matches by them, and a page's own id may be an add-on's.
+    override fun isInDefaultList(item: LibraryItem): Boolean? =
+        libraryLookupIds(item.id, item.imdbId, item.tmdbId).any { id ->
+            MDBLIST_WATCHLIST_KEY in library.find(id, item.type)?.listKeys.orEmpty()
+        }
 
     override suspend fun membership(item: LibraryItem) = library.getMembershipSnapshot(item)
 

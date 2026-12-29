@@ -2,6 +2,7 @@ package com.nuvio.app.features.library
 
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.home.MetaPreview
+import com.nuvio.app.features.simkl.SimklTrackingLibraryProvider
 import com.nuvio.app.features.tracking.TrackingProviderId
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -52,6 +53,17 @@ class LibraryToggleIdsTest {
             libraryToggleFailureMessage(IllegalStateException(" "), TrackingProviderId.MDBLIST))
         assertEquals("Trakt sign-in expired",
             libraryToggleFailureMessage(IllegalStateException("Trakt sign-in expired"), TrackingProviderId.TRAKT))
+    }
+
+    @Test
+    fun `a source without a default list keeps the saved rule and an answer wins over it`() {
+        assertTrue(libraryDefaultListAnswer(null) { true })
+        assertFalse(libraryDefaultListAnswer(null) { false })
+        assertFalse(libraryDefaultListAnswer(false) { true })
+        assertTrue(libraryDefaultListAnswer(true) { false })
+        // Simkl gives no answer: its label and press both mean "tracked under any status".
+        val item = LibraryItem(id = "tt0111161", type = "movie", name = "Movie", savedAtEpochMs = 0L)
+        assertNull(SimklTrackingLibraryProvider.isInDefaultList(item))
     }
 
     // Saved-state lookup: a title saved under one id reads as saved when asked by another.

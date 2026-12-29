@@ -619,11 +619,10 @@ final class DetailViewModel: ObservableObject {
         // O1b review round 2 (2b-3, 2b5-1): one frame for the watched labels and their refs.
         let frame = ProfileFrameModel.shared.frame
         assign(\.watchedAction, frame.action(frame?.isWatched(id: id, type: type, season: nil, episode: nil) ?? false))
-        // Issue #17: also match the IMDb/TMDB id, so a title Trakt saved under its `tt` id still
-        // reads "In Library" on a page opened by an add-on id (and the reverse).
-        let libraryIds = LibraryModelsKt.libraryItemForDetail(meta: meta, preview: preview, savedAtEpochMs: 0)
-        assign(\.isSaved, LibraryRepository.shared.isSavedMatchingIds(
-            id: id, type: type, imdbId: libraryIds.imdbId, tmdbId: libraryIds.tmdbId))
+        // Asks what the press acts on (the source's default list), with the item the press builds,
+        // so issue #17's IMDb/TMDB matching holds for a page opened by an add-on id.
+        let libraryItem = LibraryModelsKt.libraryItemForDetail(meta: meta, preview: preview, savedAtEpochMs: 0)
+        assign(\.isSaved, LibraryRepository.shared.isInDefaultList(id: id, type: type, item: libraryItem))
         if episodes {
             assign(\.episodeAction, frame.action(EpisodeWatchLabel(keys: computeWatchedEpisodeKeys(in: frame), ids: episodeIds)))
         }
