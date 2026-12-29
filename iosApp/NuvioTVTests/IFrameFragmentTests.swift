@@ -229,7 +229,7 @@ final class IFrameFragmentTests: XCTestCase {
     private func server(iFrames: Bool, map: SegmentMap) -> LocalHLSServer {
         LocalHLSServer(rootDir: FileManager.default.temporaryDirectory, map: map, signaling: hdrSig,
                        bandwidth: 40_000_000, iFrames: iFrames,
-                       producingInfo: { (1, nil) }, requestReposition: { _ in })
+                       producingInfo: { (1, nil, false) }, requestReposition: { _ in })
     }
 
     func testServerGatesTheRendition() throws {

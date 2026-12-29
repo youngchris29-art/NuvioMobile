@@ -178,6 +178,9 @@ nonisolated final class RemuxSession: @unchecked Sendable {
     private let control = NSCondition()
     private var _pendingTarget: Int?          // reposition target awaiting worker pickup
     private var _producingSeg = 0             // segment the worker is currently producing (0 = none yet)
+    /// The worker is asleep after a failure: it will not reach `_producingSeg` or anything past it by
+    /// itself, so a request there has to reposition it. Set only for the length of that park.
+    private var _parkedAfterFailure = false
     /// Audio-track switch mailbox (info-panel W3): the track AVPlayer just requested a rendition
     /// file for, and the segment that request was for (nil = the init segment / keep position).
     private var _pendingAudio: (track: Int, segment: Int?)?
@@ -191,11 +194,12 @@ nonisolated final class RemuxSession: @unchecked Sendable {
     /// repositioning (mirrors LocalHLSServer.blockMargin — production reaches it within the JIT budget).
     static let repositionMargin = 6
 
-    /// The segment the worker is producing right now, and any reposition target it hasn't reached yet.
-    /// The JIT server uses this window to decide poll-vs-reposition.
-    var producingInfo: (producing: Int, pending: Int?) {
+    /// The segment the worker is producing right now, any reposition target it hasn't reached yet, and
+    /// whether it is parked after a failure. The JIT server feeds these to `RemuxWindow.covers` to
+    /// decide poll-vs-reposition.
+    var producingInfo: (producing: Int, pending: Int?, parkedAfterFailure: Bool) {
         control.lock(); defer { control.unlock() }
-        return (_producingSeg, _pendingTarget)
+        return (_producingSeg, _pendingTarget, _parkedAfterFailure)
     }
 
     /// The audio track (avformat stream index) whose rendition segments are being produced right now.
@@ -228,6 +232,15 @@ nonisolated final class RemuxSession: @unchecked Sendable {
     /// reposition() and stop() kick a parked worker without running FFmpeg.
     func installReadAhead(_ readAhead: RemuxReadAhead) {
         lock.lock(); _readAhead = readAhead; lock.unlock()
+    }
+
+    /// Test seam: the position a worker publishes, so a unit test can check reposition()'s admission
+    /// without FFmpeg.
+    func installProducing(_ segment: Int, parkedAfterFailure: Bool) {
+        control.lock()
+        _producingSeg = segment
+        _parkedAfterFailure = parkedAfterFailure
+        control.unlock()
     }
 
     /// Ask the worker to switch the produced audio rendition to `streamIndex`, restarting production
@@ -264,8 +277,8 @@ nonisolated final class RemuxSession: @unchecked Sendable {
         // gap, leaving an orphaned flag that turns the next av_read_frame into a phantom fatal error.
         lock.lock(); let interrupts = _interrupts; lock.unlock()
         control.lock()
-        let effective = _pendingTarget ?? _producingSeg
-        if target >= effective, target <= effective + Self.repositionMargin {
+        if RemuxWindow.covers(target, producing: _producingSeg, pending: _pendingTarget,
+                              parkedAfterFailure: _parkedAfterFailure, margin: Self.repositionMargin) {
             control.unlock()
             return
         }
@@ -835,12 +848,16 @@ nonisolated final class RemuxSession: @unchecked Sendable {
             control.unlock()
         }
         // Park until a reposition / audio-switch request or stop(). nil ⇒ cancelled. Timed waits are
-        // lost-wakeup insurance; reposition(), selectAudio() and stop() all signal.
-        func parkForRequest() -> Bool {
+        // lost-wakeup insurance; reposition(), selectAudio() and stop() all signal. `afterFailure` is
+        // published in the same critical section as the wait, so no request can see a sleeping worker
+        // as one that is still producing.
+        func parkForRequest(afterFailure: Bool) -> Bool {
             control.lock()
+            _parkedAfterFailure = afterFailure
             while _pendingTarget == nil, _pendingAudio == nil, !isCancelled() {
                 control.wait(until: Date().addingTimeInterval(0.25))
             }
+            _parkedAfterFailure = false
             control.unlock()
             return !isCancelled()
         }
@@ -943,6 +960,10 @@ nonisolated final class RemuxSession: @unchecked Sendable {
             if !isFirstRun {
                 interrupts.repositionPending = false        // must not abort our own seek/scan
                 avformat_flush(input)                        // clear sticky EOF/queued packets
+                if let pb = input.pointee.pb {               // the flush and the seek keep an I/O error
+                    let stale = RemuxInputError.clearStale(pb)
+                    if stale != 0 { print("[Remux] cleared stale input error (\(stale)) before segment \(startSeg)") }
+                }
                 for sink in subSinks.values { sink.resetForReposition() }   // before the scan feeds them
                 let target = map.segments[startSeg - 1].startTicks
                 print("[Remux] seeking to segment \(startSeg) (\(indexIsDTS ? "dts" : "pts") \(target))")
@@ -967,8 +988,11 @@ nonisolated final class RemuxSession: @unchecked Sendable {
                     }
                     consecutiveErrorParks += 1
                     guard consecutiveErrorParks < 4 else { return fail("reposition failed repeatedly") }
-                    guard parkForRequest() else { break runLoop }
-                    if let next = takeReposition() { startSeg = next }
+                    guard parkForRequest(afterFailure: true) else { break runLoop }
+                    if let next = takeReposition() {
+                        if next != startSeg { everRepositioned = true }   // holes below are legal from here on
+                        startSeg = next
+                    }
                     continue runLoop
                 }
                 pendingBoundaryPacket = true
@@ -1121,9 +1145,11 @@ nonisolated final class RemuxSession: @unchecked Sendable {
                         else if r == avErrorEOF { runEnd = .eof }
                         else if r == avErrorExit, interrupts.repositionPending {
                             // Defense-in-depth: a stray interrupt kick with an already-consumed
-                            // mailbox is a spurious wakeup, not a read failure — clear and retry.
+                            // mailbox is a spurious wakeup, not a read failure. Reading on is no
+                            // good (the demuxer may consider itself done), so restart the run here
+                            // with a fresh seek. Nothing is skipped: `everRepositioned` stays.
                             interrupts.repositionPending = false
-                            continue
+                            runEnd = .repositioned(currentSeg)
                         }
                         else {
                             print("[Remux] read error \(r) at segment \(currentSeg)")
@@ -1311,7 +1337,7 @@ nonisolated final class RemuxSession: @unchecked Sendable {
                 // Repositioned sessions self-heal: park; the JIT re-request repositions us again.
                 consecutiveErrorParks += 1
                 guard consecutiveErrorParks < 4 else { return fail("repeated run errors") }
-                guard parkForRequest() else { break runLoop }
+                guard parkForRequest(afterFailure: true) else { break runLoop }
                 if let next = takeReposition() { startSeg = next }
                 continue runLoop
 
@@ -1331,18 +1357,27 @@ nonisolated final class RemuxSession: @unchecked Sendable {
                 if !tailOK { return fail("final segment flush") }
                 // A short EOF right after a long idle park is as likely a dropped connection as a
                 // truncated source: re-open at the segment before believing it.
+                var shortEOF = false
                 if currentSeg != map.count {
                     switch runFailureStep(at: currentSeg, canReopen: true) {
                     case .reopen: reopenAfterIdle(at: currentSeg); continue runLoop
                     case .fail: return fail("truncated remux (\(currentSeg)/\(map.count) segments)")
-                    case .park: print("[Remux] repositioned run EOF at \(currentSeg)/\(map.count) — partial dropped")
+                    case .park:
+                        // A failure like any other: it counts toward the cap, and the next request
+                        // for the missing segment has to wake the worker.
+                        shortEOF = true
+                        consecutiveErrorParks += 1
+                        guard consecutiveErrorParks < 4 else {
+                            return fail("repeated run errors (short EOF at \(currentSeg)/\(map.count))")
+                        }
+                        print("[Remux] repositioned run EOF at \(currentSeg)/\(map.count) — partial dropped")
                     }
                 }
                 if state != .ready { setState(.ready) }
-                consecutiveErrorParks = 0
+                if !shortEOF { consecutiveErrorParks = 0 }
                 if let conv = doviConverter { print("[Remux] DV P7→8.1: \(conv.statsDescription)") }
                 print("[Remux] parked at EOF — repositions still serviced")
-                guard parkForRequest() else { break runLoop }
+                guard parkForRequest(afterFailure: shortEOF) else { break runLoop }
                 everRepositioned = true
                 if let next = takeReposition() { startSeg = next } else { startSeg = currentSeg }
                 continue runLoop
@@ -1942,6 +1977,22 @@ nonisolated final class RemuxInterrupts: @unchecked Sendable {
 nonisolated func remuxShouldInterrupt(_ opaque: UnsafeMutableRawPointer?) -> Int32 {
     guard let opaque else { return 0 }
     return Unmanaged<RemuxInterrupts>.fromOpaque(opaque).takeUnretainedValue().shouldInterrupt ? 1 : 0
+}
+
+// MARK: - Input error state
+
+/// FFmpeg keeps an I/O error on the input for good: an interrupted read leaves `AVERROR_EXIT` there,
+/// a seek clears only the EOF flag, and at the true end the demuxer then returns the old error instead
+/// of EOF, which drops the last segment. A run that is about to seek starts clean; a new failure sets
+/// the field again. Only safe before a seek: reading on after an interrupted read is not.
+nonisolated enum RemuxInputError {
+    /// Returns the error that was stored (0 = none).
+    static func clearStale(_ pb: UnsafeMutablePointer<AVIOContext>) -> Int32 {
+        let stale = pb.pointee.error
+        pb.pointee.error = 0
+        pb.pointee.eof_reached = 0
+        return stale
+    }
 }
 
 // MARK: - Video DTS grid (BUG-199)

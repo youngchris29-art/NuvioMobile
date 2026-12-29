@@ -323,6 +323,19 @@ final class RemuxReadAheadTests: XCTestCase {
         XCTAssertTrue(s.readAheadInterrupted(), "the target waits in the mailbox for the worker")
     }
 
+    /// A request for the segment being written is dropped, until the worker is parked after a
+    /// failure: then it is the only thing that can wake it.
+    func testSessionRepositionToTheProducingSegmentNeedsAParkedWorker() {
+        let s = session()
+        defer { s.stop(); s.scheduleCleanup() }
+        s.installProducing(40, parkedAfterFailure: false)
+        s.reposition(toSegment: 40)
+        XCTAssertNil(s.producingInfo.pending)
+        s.installProducing(40, parkedAfterFailure: true)
+        s.reposition(toSegment: 40)
+        XCTAssertEqual(s.producingInfo.pending, 40)
+    }
+
     // MARK: - Server wiring
 
     /// The loopback server reports every media request (from disk too) and never an I-frame or
@@ -341,7 +354,7 @@ final class RemuxReadAheadTests: XCTestCase {
         let noted = NotedSegments()
         let server = LocalHLSServer(rootDir: dir, map: map, signaling: sig, bandwidth: 8_000_000,
                                     iFrames: true,
-                                    producingInfo: { (5, nil) }, requestReposition: { _ in },
+                                    producingInfo: { (5, nil, false) }, requestReposition: { _ in },
                                     noteSegmentRequest: { noted.add($0) })
         defer { server.stop() }
         let started = expectation(description: "server up")

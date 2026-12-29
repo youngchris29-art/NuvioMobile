@@ -132,8 +132,9 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
     /// remux. Mirrors RemuxSession.repositionMargin.
     private let blockMargin = 6
 
-    /// (producing, pending) window from the remux worker — the JIT poll-vs-reposition decision input.
-    private let producingInfo: @Sendable () -> (producing: Int, pending: Int?)
+    /// (producing, pending, parkedAfterFailure) from the remux worker — the JIT poll-vs-reposition
+    /// decision input.
+    private let producingInfo: @Sendable () -> (producing: Int, pending: Int?, parkedAfterFailure: Bool)
     /// Ask the remux to jump production to a segment (seek-anywhere).
     private let requestReposition: @Sendable (Int) -> Void
     /// Tell the remux which segment AVPlayer asked for last (BUG-224 read-ahead bound): every
@@ -153,7 +154,7 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
          subtitleFlags: [SubtitleRenditionFlags] = [],
          stripSdh: Bool = false,
          iFrames: Bool = false,
-         producingInfo: @escaping @Sendable () -> (producing: Int, pending: Int?),
+         producingInfo: @escaping @Sendable () -> (producing: Int, pending: Int?, parkedAfterFailure: Bool),
          requestReposition: @escaping @Sendable (Int) -> Void,
          noteSegmentRequest: @escaping @Sendable (Int) -> Void = { _ in },
          subtitleFetch: @escaping @Sendable (URL, @escaping @Sendable (Int, Data?) -> Void) -> Void
@@ -791,9 +792,9 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
             serveBytes(body, name: name, rangeHeader: rangeHeader, isHead: isHead, on: connection)
             return
         }
-        let (producing, pending) = producingInfo()
-        let effective = pending ?? producing
-        let inWindow = idx >= effective && idx <= effective + blockMargin
+        let (producing, pending, parked) = producingInfo()
+        let inWindow = RemuxWindow.covers(idx, producing: producing, pending: pending,
+                                          parkedAfterFailure: parked, margin: blockMargin)
         guard inWindow, Date() < deadline else {
             send(status: "404 Not Found", contentType: "text/plain", body: Data("Not produced".utf8),
                  on: connection, requestPath: name)
@@ -827,9 +828,9 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
                      on: connection, requestPath: name)
                 return
             }
-            let (producing, pending) = producingInfo()
-            let effective = pending ?? producing
-            let inWindow = idx >= effective && idx <= effective + blockMargin
+            let (producing, pending, parked) = producingInfo()
+            let inWindow = RemuxWindow.covers(idx, producing: producing, pending: pending,
+                                              parkedAfterFailure: parked, margin: blockMargin)
             switch (mode, inWindow) {
             case (nil, true):
                 mode = .poll
@@ -837,10 +838,10 @@ nonisolated final class LocalHLSServer: @unchecked Sendable {
                 requestReposition(idx)
                 mode = .repositioned
             case (.poll, false), (.repositioned, false):
-                // The window moved away from this request (a newer seek won) — pending == idx implies
-                // inWindow (effective == idx), so reaching this arm already means production is headed
-                // elsewhere. Fail fast: if AVPlayer still wants this segment its retry arrives as a
-                // fresh request and re-decides (including a fresh reposition).
+                // The window moved away from this request (a newer seek won, or the worker parked after
+                // a failure) — pending == idx implies inWindow, so reaching this arm already means
+                // production is not headed here. Fail fast: if AVPlayer still wants this segment its retry
+                // arrives as a fresh request and re-decides (including a fresh reposition).
                 send(status: "503 Service Unavailable", contentType: "text/plain",
                      body: Data("Superseded".utf8), on: connection,
                      extraHeaders: ["Retry-After": "1"], requestPath: name)

@@ -170,3 +170,14 @@ nonisolated final class RemuxReadAhead: @unchecked Sendable {
         return max(Date().timeIntervalSince(start), .leastNonzeroMagnitude)
     }
 }
+
+/// The poll-or-reposition decision for a segment that is not on disk, shared by the HLS server's two
+/// window checks and `RemuxSession.reposition`.
+nonisolated enum RemuxWindow {
+    /// Is `idx` something production will reach by itself? A pending target wins over the producing
+    /// position; a worker parked after a failure, with no target pending, reaches nothing.
+    static func covers(_ idx: Int, producing: Int, pending: Int?, parkedAfterFailure: Bool, margin: Int) -> Bool {
+        guard let start = pending ?? (parkedAfterFailure ? nil : producing) else { return false }
+        return idx >= start && idx <= start + margin
+    }
+}

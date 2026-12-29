@@ -22,7 +22,7 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
         LocalHLSServer(rootDir: FileManager.default.temporaryDirectory, map: try map(), signaling: sig,
                        audioRenditions: audio, selectedAudio: { selected }, bandwidth: 8_000_000,
                        subtitles: [english], subtitleFlags: [.legacy],
-                       producingInfo: { (1, nil) }, requestReposition: { _ in })
+                       producingInfo: { (1, nil, false) }, requestReposition: { _ in })
     }
 
     private func mediaLines(_ master: String, type: String) -> [String] {
@@ -78,7 +78,7 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
     private func liveServer(_ fetch: SubtitleFetchScript) throws -> (LocalHLSServer, URL) {
         let s = LocalHLSServer(rootDir: FileManager.default.temporaryDirectory, map: try map(), signaling: sig,
                                bandwidth: 8_000_000, subtitles: [english], subtitleFlags: [.legacy],
-                               producingInfo: { (1, nil) }, requestReposition: { _ in },
+                               producingInfo: { (1, nil, false) }, requestReposition: { _ in },
                                subtitleFetch: fetch.fetch)
         let started = expectation(description: "server up")
         var master: URL?
