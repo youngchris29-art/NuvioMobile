@@ -856,14 +856,22 @@ class OwedPullsOwnerTest {
         enterCoordinated()
         val q = seq()
         var reinstalled = false
+        // The owed run starts on its own thread. Its reload puts the phase back to Applying for a moment, so it waits
+        // until departAndReturn has read Open; without this, that check could land inside the reload and fail.
+        val returned = CompletableDeferred<Unit>()
         WatchProgressSourceCoordinator.beforeOwedContextForTest = {
             if (!reinstalled) {
                 reinstalled = true
+                returned.await()
                 OwnerFixture.loadInApply(1)
                 WatchStateOwner.runOwedPullIfNeeded()
             }
         }
-        departAndReturn()
+        try {
+            departAndReturn()
+        } finally {
+            returned.complete(Unit)
+        }
         eventually("both owed runs ended") { owedRuns().size == 2 && WatchStateOwner.pullJobsInFlightForTest() == 0 && !owed() && !progressOwed() }
         val moved = seq()
         assertTrue(moved > q, "the reinstall did not move the load")
