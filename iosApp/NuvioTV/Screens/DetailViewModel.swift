@@ -648,8 +648,7 @@ final class DetailViewModel: ObservableObject {
             // Under either of the title's ids: a tracker's rows may sit under the resolved one.
             if (resumeMs ?? 0) <= 0, let action = seriesAction, let ids = episodeIds {
                 episodeEntry = CurrentProfileContext.episodeProgress(
-                    lookups: ids.startOverLookups(season: action.seasonNumber, episode: action.episodeNumber, videoId: action.videoId),
-                    season: action.seasonNumber, episode: action.episodeNumber
+                    ids: ids, season: action.seasonNumber, episode: action.episodeNumber, videoId: action.videoId
                 )
             }
             return DetailStartOver.isAvailable(isSeries: true,

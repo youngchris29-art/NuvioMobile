@@ -1856,22 +1856,14 @@ object WatchProgressRepository {
         removeEntries(entriesToRemove)
     }
 
-    /** [removeProgress] of every (season, episode) in [episodes] under each of [contentIds], in one pass over the rows. */
-    fun removeEpisodesProgress(contentIds: Collection<String>, episodes: Set<Pair<Int, Int>>) {
+    /** Removes the rows [select] picks from the current ones, in one pass. */
+    internal fun removeRows(select: (List<WatchProgressEntry>) -> Collection<WatchProgressEntry>) {
         ensureLoaded()
         if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
-            WatchStateOwner.sectionCurrent("removeEpisodesProgress") { removeEpisodesProgress(contentIds, episodes) }
+            WatchStateOwner.sectionCurrent("removeRows") { removeRows(select) }
             return
         }
-        val parents = contentIds.map(String::trim).filter(String::isNotBlank).toSet()
-        if (parents.isEmpty() || episodes.isEmpty()) return
-        removeEntries(
-            currentEntries().filter { entry ->
-                val season = entry.seasonNumber
-                val episode = entry.episodeNumber
-                entry.parentMetaId in parents && season != null && episode != null && (season to episode) in episodes
-            },
-        )
+        removeEntries(select(currentEntries()).distinct())
     }
 
     private fun removeEntries(entriesToRemove: List<WatchProgressEntry>) {

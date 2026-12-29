@@ -69,9 +69,9 @@ struct CurrentProfileFrame {
         view.isEpisodeWatched(displayed: displayed, type: type, ids: ids, season: season, episode: episode, videoId: videoId)
     }
 
-    /// An episode's newest progress row across `lookups`, over this frame's rows (`WatchView.episodeProgress`).
-    func episodeProgress(lookups: [EpisodeLookup], season: KotlinInt?, episode: KotlinInt?) -> WatchProgressEntry? {
-        view.episodeProgress(displayed: displayed, lookups: lookups, season: season, episode: episode)
+    /// An episode's newest progress row under any of its title's ids, over this frame's rows (`WatchView.episodeProgress`).
+    func episodeProgress(ids: EpisodeWatchIds, season: KotlinInt?, episode: KotlinInt?, videoId: String?) -> WatchProgressEntry? {
+        view.episodeProgress(displayed: displayed, ids: ids, season: season, episode: episode, videoId: videoId)
     }
 
     /// `WatchedRepository.isFullyWatchedSeries` over this frame's watched rows (false when they are
@@ -283,8 +283,8 @@ final class CurrentProfileContext {
     }
 
     /// The saved entry for one episode under any of its title's ids; nil as in `progressForVideo`.
-    static func episodeProgress(lookups: [EpisodeLookup], season: KotlinInt?, episode: KotlinInt?) -> WatchProgressEntry? {
-        current()?.episodeProgress(lookups: lookups, season: season, episode: episode)
+    static func episodeProgress(ids: EpisodeWatchIds, season: KotlinInt?, episode: KotlinInt?, videoId: String?) -> WatchProgressEntry? {
+        current()?.episodeProgress(ids: ids, season: season, episode: episode, videoId: videoId)
     }
 
     func start() {

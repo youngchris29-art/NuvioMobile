@@ -3,7 +3,6 @@ package com.nuvio.app.features.watchstate
 import com.nuvio.app.core.identity.AccountKey
 import com.nuvio.app.features.profiles.DisplayedProfile
 import com.nuvio.app.features.trakt.TraktSettingsRepository
-import com.nuvio.app.features.watched.EpisodeLookup
 import com.nuvio.app.features.watched.EpisodeWatchIds
 import com.nuvio.app.features.watched.WatchedUiState
 import com.nuvio.app.features.watched.watchedItemKeys
@@ -105,9 +104,9 @@ data class WatchView(
     fun isFullyWatchedSeries(displayed: DisplayedProfile?, id: String, type: String): Boolean =
         watchedRows(displayed).fullyWatchedSeriesKeys.let { keys -> watchedItemKeys(type = type, id = id).any(keys::contains) }
 
-    /** The newest progress row of one episode across [lookups]; on a tie the earlier lookup's, so the resolved id's. */
-    fun episodeProgress(displayed: DisplayedProfile?, lookups: List<EpisodeLookup>, season: Int?, episode: Int?): WatchProgressEntry? =
-        lookups.mapNotNull { progressForVideo(displayed, it.videoId, it.contentId, season, episode) }.maxByOrNull { it.lastUpdatedEpochMs }
+    /** One episode's newest progress row under any of the title's [ids] (`EpisodeWatchIds.newestEpisodeRow`) over [progressRows]. */
+    fun episodeProgress(displayed: DisplayedProfile?, ids: EpisodeWatchIds, season: Int?, episode: Int?, videoId: String?): WatchProgressEntry? =
+        ids.newestEpisodeRow(progressRows(displayed).entries, season, episode, videoId)
 
     /**
      * Whether an episode reads watched under any of the title's [ids]: marked, else its newest progress row is
@@ -121,7 +120,7 @@ data class WatchView(
         episode: Int?,
         videoId: String?,
     ): Boolean = ids.contentIds.any { id -> isWatched(displayed, id, type, season, episode) } ||
-        episodeProgress(displayed, ids.badgeLookups(season, episode, videoId), season, episode)?.isEffectivelyCompleted == true
+        episodeProgress(displayed, ids, season, episode, videoId)?.isEffectivelyCompleted == true
 
     /** Whether [displayed] names the profile this view's rows belong to (RowsForDisplay). */
     fun shows(displayed: DisplayedProfile?): Boolean =

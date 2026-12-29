@@ -4,6 +4,8 @@ import com.nuvio.app.features.details.MetaDetailsUiState
 import com.nuvio.app.features.details.MetaRequestResolution
 import com.nuvio.app.features.watching.domain.WatchingContentRef
 import com.nuvio.app.features.watching.domain.buildPlaybackVideoId
+import com.nuvio.app.features.watchprogress.WatchProgressEntry
+import com.nuvio.app.features.watchprogress.watchProgressEntryFreshnessComparator
 
 /**
  * The ids one title's episode state may be stored under: [resolvedId], the loaded metadata's own id,
@@ -20,29 +22,38 @@ data class EpisodeWatchIds(val resolvedId: String, val provenListingId: String?)
     val contentIds: List<String>
         get() = listOfNotNull(resolvedId, secondId)
 
-    /** Where an episode's progress is looked up: each id's own playback id, as the player writes it. */
-    fun badgeLookups(season: Int?, episode: Int?, videoId: String?): List<EpisodeLookup> =
-        contentIds.map { id -> lookup(id, season, episode, videoId) }.distinct()
+    /**
+     * One episode's progress among [rows], under each id in turn. The one rule for it: the badge and Start
+     * Over read by it and an unmark clears by it, so none of them sees a row the others miss. A numbered
+     * episode's rows are those with its numbers, whatever their video id; a row that lacks a number counts
+     * only when its video id names the episode. An episode without both numbers goes by [videoId], and by
+     * nothing when that id's rows are several episodes'.
+     */
+    internal fun episodeRows(rows: List<WatchProgressEntry>, season: Int?, episode: Int?, videoId: String?): List<WatchProgressEntry> =
+        contentIds.flatMap { id -> rowsUnder(id, rows, season, episode, videoId) }
 
-    /** [badgeLookups], then the action's own [videoId] under each id, for a row stored under an opaque one. */
-    fun startOverLookups(season: Int?, episode: Int?, videoId: String?): List<EpisodeLookup> {
-        val opaque = videoId?.takeIf { it.isNotBlank() } ?: return badgeLookups(season, episode, videoId)
-        return (badgeLookups(season, episode, videoId) + contentIds.map { id -> EpisodeLookup(id, opaque) }).distinct()
-    }
+    /** The newest of [episodeRows]; on a tie between the ids the resolved one's. */
+    internal fun newestEpisodeRow(rows: List<WatchProgressEntry>, season: Int?, episode: Int?, videoId: String?): WatchProgressEntry? =
+        contentIds.mapNotNull { id -> rowsUnder(id, rows, season, episode, videoId).maxWithOrNull(watchProgressEntryFreshnessComparator) }
+            .maxByOrNull { it.lastUpdatedEpochMs }
 
-    /** The playback ids an episode's progress has under [secondId] alone, for a clear bound to that parent. */
-    internal fun secondPlaybackIds(season: Int?, episode: Int?, videoId: String?): List<String> =
-        badgeLookups(season, episode, videoId).filter { it.contentId == secondId }.map { it.videoId }
-
-    private fun lookup(id: String, season: Int?, episode: Int?, videoId: String?) = EpisodeLookup(
-        contentId = id,
+    private fun rowsUnder(id: String, rows: List<WatchProgressEntry>, season: Int?, episode: Int?, videoId: String?): List<WatchProgressEntry> {
         // The rule reads the id only; the type plays no part in a playback id.
-        videoId = buildPlaybackVideoId(WatchingContentRef(type = "", id = id), season, episode, fallbackVideoId = videoId),
-    )
+        val playbackId = buildPlaybackVideoId(WatchingContentRef(type = "", id = id), season, episode, fallbackVideoId = videoId)
+        if (season != null && episode != null) {
+            return rows.filter { row ->
+                row.parentMetaId == id &&
+                    if (row.seasonNumber == null || row.episodeNumber == null) row.videoId == playbackId
+                    else row.seasonNumber == season && row.episodeNumber == episode
+            }
+        }
+        val named = rows.filter { row ->
+            row.parentMetaId == id && row.videoId == playbackId &&
+                (season == null || row.seasonNumber == season) && (episode == null || row.episodeNumber == episode)
+        }
+        return named.takeIf { found -> found.distinctBy { it.seasonNumber to it.episodeNumber }.size <= 1 }.orEmpty()
+    }
 }
-
-/** One place an episode's progress row can be: the parent it is stored under and its playback id. */
-data class EpisodeLookup(val contentId: String, val videoId: String)
 
 /**
  * The ids of the metadata in this one emission, for a page opened as [type] and [listingId]; null without

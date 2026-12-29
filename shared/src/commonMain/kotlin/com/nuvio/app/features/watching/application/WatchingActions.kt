@@ -179,7 +179,7 @@ object WatchingActions {
 
     /**
      * [ids]: the ids the pressed label was read under. An unmark then clears the title's second id too, but only
-     * when they are [meta]'s own (see [secondIdOf]); a mark is written under [meta]'s id alone.
+     * when they are [meta]'s own (see [pressedIds]); a mark is written under [meta]'s id alone.
      */
     fun toggleEpisodeWatched(meta: MetaDetails, episode: MetaVideo, isCurrentlyWatched: Boolean, ref: ProfileRef?, ids: EpisodeWatchIds?) {
         WatchedRepository.inActionSection("toggleEpisode", ref) { toggleEpisodes(meta, listOf(episode), isCurrentlyWatched, ids) }
@@ -368,51 +368,41 @@ object WatchingActions {
         ids: EpisodeWatchIds?,
     ) {
         if (episodes.isEmpty()) return
-        val secondId = secondIdOf(ids, meta)
+        val pressed = pressedIds(ids, meta)
         val watchedItems = episodes.map(meta::toEpisodeWatchedItem)
         if (areCurrentlyWatched) {
             // Read before the unmark: only what is marked under the second id is sent for deletion there.
-            val underSecondId = secondId?.let { id ->
+            val underSecondId = pressed?.secondId?.let { id ->
                 watchedItems.filter { WatchedRepository.isWatched(id, it.type, it.season, it.episode) }.map { it.copy(id = id) }
             }.orEmpty()
             WatchedRepository.unmarkWatched(watchedItems + underSecondId)
         } else {
             WatchedRepository.markWatched(watchedItems)
         }
-        WatchProgressRepository.clearProgress(
-            videoIds = episodes.map(meta::episodePlaybackId),
-            parentMetaId = meta.id,
-        )
-        // Its own call: a clear touches one parent's rows only.
-        if (ids != null && secondId != null) {
+        if (pressed == null) {
             WatchProgressRepository.clearProgress(
-                videoIds = episodes.flatMap { ids.secondPlaybackIds(it.season, it.episode, it.id) },
-                parentMetaId = secondId,
+                videoIds = episodes.map(meta::episodePlaybackId),
+                parentMetaId = meta.id,
             )
-        }
-        // Start Over reads an episode's row by parent and numbers whatever its video id, so what is left
-        // under either id goes by those numbers; the calls above cover an episode without them.
-        if (ids != null) {
-            WatchProgressRepository.removeEpisodesProgress(
-                contentIds = listOfNotNull(meta.id, secondId),
-                episodes = episodes.mapNotNullTo(mutableSetOf()) { video ->
-                    video.season?.let { season -> video.episode?.let { episode -> season to episode } }
-                },
-            )
+        } else {
+            val contentIds = pressed.contentIds
+            WatchProgressRepository.removeRows { rows ->
+                val titleRows = rows.filter { it.parentMetaId in contentIds }
+                episodes.flatMap { pressed.episodeRows(titleRows, it.season, it.episode, it.id) }
+            }
         }
         reconcileSeriesWatchedState(meta)
     }
 
     /**
-     * The title's second id, when [ids] were read for the [meta] being pressed. Otherwise (the metadata was
-     * replaced after the label was drawn) it may be another title's, so it is dropped and nothing under it is
-     * touched; the press still acts under [meta]'s own id.
+     * The ids the press acts under; null when it carries none (the phone). When [ids] were not read for the
+     * [meta] being pressed (the metadata was replaced after the label was drawn) the second id may be another
+     * title's, so it is dropped and nothing under it is touched; the press still acts under [meta]'s own id.
      */
-    private fun secondIdOf(ids: EpisodeWatchIds?, meta: MetaDetails): String? {
-        val secondId = ids?.secondId ?: return null
-        if (ids.resolvedId == meta.id) return secondId
-        log.w { "Episode toggle: the label's ids are not the pressed title's, listing id dropped" }
-        return null
+    private fun pressedIds(ids: EpisodeWatchIds?, meta: MetaDetails): EpisodeWatchIds? {
+        if (ids == null || ids.resolvedId == meta.id) return ids
+        if (ids.secondId != null) log.w { "Episode toggle: the label's ids are not the pressed title's, listing id dropped" }
+        return EpisodeWatchIds(resolvedId = meta.id, provenListingId = null)
     }
 }
 

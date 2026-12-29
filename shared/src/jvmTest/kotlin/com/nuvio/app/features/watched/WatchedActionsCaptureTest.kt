@@ -341,7 +341,7 @@ class WatchedActionsCaptureTest {
 
     /** What Start Over reads of an episode, given the video id its action carries. */
     private fun startOverReads(episode: MetaVideo, videoId: String) = WatchStateOwner.view.value.episodeProgress(
-        WatchStateOwner.displayedActive(), ids.startOverLookups(episode.season, episode.episode, videoId), episode.season, episode.episode,
+        WatchStateOwner.displayedActive(), ids, episode.season, episode.episode, videoId,
     )
 
     /**
@@ -362,7 +362,7 @@ class WatchedActionsCaptureTest {
                 WatchingActions.toggleEpisodeWatched(meta, episode1, isCurrentlyWatched = true, ref = refA, ids = ids)
 
                 assertEquals(null, startOverReads(episode1, videoId), "Start Over still reads the $what")
-                if (videoId == "opaque") assertTrue(startOverReads(episode2, videoId) != null, "episode 2 lost its $what")
+                assertTrue(startOverReads(episode2, videoId) != null, "episode 2 lost its $what")
             }
         }
     }

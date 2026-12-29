@@ -38,7 +38,7 @@ class WatchViewEpisodeTest {
     private fun WatchView.watched(ids: EpisodeWatchIds = this@WatchViewEpisodeTest.ids) =
         isEpisodeWatched(displayed, "series", ids, season = 1, episode = 2, videoId = "opaque")
 
-    private fun WatchView.newest() = episodeProgress(displayed, ids.badgeLookups(1, 2, null), season = 1, episode = 2)
+    private fun WatchView.newest() = episodeProgress(displayed, ids, season = 1, episode = 2, videoId = null)
 
     @Test
     fun aMarkUnderEitherIdIsWatched() {
@@ -64,6 +64,16 @@ class WatchViewEpisodeTest {
         assertEquals("tt456", view(row("tmdb:123", 1, completed = true), row("tt456", 2, completed = false)).newest()?.parentMetaId)
     }
 
+    /** A finished row counts whatever video id it was stored with; another episode's row under this one's id does not. */
+    @Test
+    fun aRowUnderAnotherVideoIdIsRead() {
+        for (parent in ids.contentIds) for (videoId in listOf("tt456:1:2", "tmdb:123:1:2", "opaque")) {
+            val row = row(parent, 1, completed = true).copy(videoId = videoId)
+            assertTrue(view(row).watched(), "($parent, $videoId)")
+            assertFalse(view(row.copy(episodeNumber = 3)).watched(), "episode 3's ($parent, $videoId)")
+        }
+    }
+
     @Test
     fun onATieTheResolvedIdsRowDecides() {
         assertTrue(view(row("tmdb:123", 5, completed = false), row("tt456", 5, completed = true)).watched())
@@ -80,6 +90,6 @@ class WatchViewEpisodeTest {
     fun anotherProfilesHeaderReadsNothing() {
         val v = view(row("tt456", 1, completed = true), marked = "tt456")
         assertFalse(v.isEpisodeWatched(null, "series", ids, season = 1, episode = 2, videoId = null))
-        assertNull(v.episodeProgress(null, ids.badgeLookups(1, 2, null), season = 1, episode = 2))
+        assertNull(v.episodeProgress(null, ids, season = 1, episode = 2, videoId = null))
     }
 }

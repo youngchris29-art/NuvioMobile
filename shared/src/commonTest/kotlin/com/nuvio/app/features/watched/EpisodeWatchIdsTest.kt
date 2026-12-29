@@ -2,13 +2,14 @@ package com.nuvio.app.features.watched
 
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsUiState
+import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /**
  * The ids an episode's watch state is read and cleared under: which metadata proves the listing id, the
- * content ids that follow, and the playback ids looked up under each.
+ * content ids that follow, and which progress rows are one episode's.
  */
 class EpisodeWatchIdsTest {
     private val both = EpisodeWatchIds(resolvedId = "tt456", provenListingId = "tmdb:123")
@@ -26,60 +27,54 @@ class EpisodeWatchIdsTest {
         assertEquals(listOf("tmdb:123", "tt456"), reversed.contentIds)
     }
 
-    // ==================================================================================== lookups
+    // ============================================================================= an episode's rows
+
+    private fun row(parent: String, videoId: String, season: Int? = 1, episode: Int? = 2, updated: Long = 1) = WatchProgressEntry(
+        contentType = "series", parentMetaId = parent, parentMetaType = "series", videoId = videoId, title = "Episode",
+        seasonNumber = season, episodeNumber = episode, lastPositionMs = 1_000L, durationMs = 100_000L, lastUpdatedEpochMs = updated,
+    )
 
     @Test
-    fun aNumberedEpisodeIsLookedUpUnderEachParentsOwnPlaybackId() {
-        assertEquals(
-            listOf(EpisodeLookup("tt456", "tt456:1:2"), EpisodeLookup("tmdb:123", "tmdb:123:1:2")),
-            both.badgeLookups(1, 2, "opaque"),
-        )
-        assertEquals(
-            listOf(EpisodeLookup("tmdb:123", "tmdb:123:1:2"), EpisodeLookup("tt456", "tt456:1:2")),
-            reversed.badgeLookups(1, 2, null),
-        )
-        assertEquals(listOf(EpisodeLookup("tt456", "tt456:1:2")), resolvedOnly.badgeLookups(1, 2, "opaque"))
-    }
-
-    @Test
-    fun startOverAddsTheActionsOwnVideoIdUnderEachParent() {
-        assertEquals(
-            listOf(
-                EpisodeLookup("tt456", "tt456:1:2"), EpisodeLookup("tmdb:123", "tmdb:123:1:2"),
-                EpisodeLookup("tt456", "opaque"), EpisodeLookup("tmdb:123", "opaque"),
-            ),
-            both.startOverLookups(1, 2, "opaque"),
-        )
-        // The action's id is the resolved parent's own playback id: it is not looked up twice there.
-        assertEquals(
-            listOf(
-                EpisodeLookup("tt456", "tt456:1:2"), EpisodeLookup("tmdb:123", "tmdb:123:1:2"),
-                EpisodeLookup("tmdb:123", "tt456:1:2"),
-            ),
-            both.startOverLookups(1, 2, "tt456:1:2"),
-        )
-        assertEquals(
-            listOf(
-                EpisodeLookup("tmdb:123", "tmdb:123:1:2"), EpisodeLookup("tt456", "tt456:1:2"),
-                EpisodeLookup("tt456", "tmdb:123:1:2"),
-            ),
-            reversed.startOverLookups(1, 2, "tmdb:123:1:2"),
-        )
-        assertEquals(both.badgeLookups(1, 2, null), both.startOverLookups(1, 2, " "), "a blank video id adds nothing")
-    }
-
-    @Test
-    fun withoutBothNumbersTheVideosOwnIdIsLookedUpElseTheTitles() {
-        for ((season, episode) in listOf(1 to null, null to 2, null to null)) {
-            val opaque = listOf(EpisodeLookup("tt456", "opaque"), EpisodeLookup("tmdb:123", "opaque"))
-            assertEquals(opaque, both.badgeLookups(season, episode, "opaque"), "badge $season/$episode")
-            assertEquals(opaque, both.startOverLookups(season, episode, "opaque"), "Start Over $season/$episode")
-            for (blank in listOf(null, "", " ")) {
-                val titles = listOf(EpisodeLookup("tt456", "tt456"), EpisodeLookup("tmdb:123", "tmdb:123"))
-                assertEquals(titles, both.badgeLookups(season, episode, blank), "badge $season/$episode, blank video id")
-                assertEquals(titles, both.startOverLookups(season, episode, blank), "Start Over $season/$episode, blank video id")
-            }
+    fun aNumberedEpisodesRowsAreThoseWithItsNumbersUnderEitherId() {
+        val own = listOf("tt456", "tmdb:123").flatMap { parent ->
+            listOf("tt456:1:2", "tmdb:123:1:2", "opaque").map { row(parent, it) } + row(parent, "$parent:1:2", season = null, episode = null)
         }
+        val others = listOf("tt456", "tmdb:123").flatMap { parent ->
+            listOf(
+                row(parent, "$parent:1:2", episode = 3), row(parent, "$parent:1:2", season = 2), row(parent, "opaque", episode = 3),
+                row(parent, "opaque", season = null, episode = null), row(parent, "opaque", season = null),
+            )
+        } + row("tt999", "tt456:1:2") + row("tt999", "opaque")
+        assertEquals(own, both.episodeRows(others + own, 1, 2, "opaque"))
+        assertEquals(own.filter { it.parentMetaId == "tt456" }, resolvedOnly.episodeRows(others + own, 1, 2, null))
+    }
+
+    @Test
+    fun withoutBothNumbersTheVideosOwnIdDecidesElseTheTitles() {
+        for ((season, episode) in listOf(1 to null, null to 2, null to null)) {
+            val opaque = listOf(row("tt456", "opaque", season, episode), row("tmdb:123", "opaque", season, episode))
+            val titles = listOf(row("tt456", "tt456", season, episode), row("tmdb:123", "tmdb:123", season, episode))
+            assertEquals(opaque, both.episodeRows(titles + opaque, season, episode, "opaque"), "$season/$episode")
+            for (blank in listOf(null, "", " ")) assertEquals(titles, both.episodeRows(titles + opaque, season, episode, blank), "$season/$episode, blank")
+        }
+        // The one number that is known has to agree.
+        assertEquals(emptyList(), both.episodeRows(listOf(row("tt456", "opaque", season = 2, episode = null)), 1, null, "opaque"))
+    }
+
+    @Test
+    fun aVideoIdSharedByTwoEpisodesNamesNeitherWithoutNumbers() {
+        val shared = listOf(row("tt456", "opaque", episode = 2), row("tt456", "opaque", episode = 3))
+        assertEquals(emptyList(), both.episodeRows(shared, null, null, "opaque"))
+        assertEquals(listOf(shared[1]), both.episodeRows(shared, 1, 3, "opaque"))
+    }
+
+    @Test
+    fun theNewestRowWinsAndTheResolvedIdOnATie() {
+        val listing = row("tmdb:123", "opaque", updated = 5)
+        assertEquals(listing, both.newestEpisodeRow(listOf(row("tt456", "tt456:1:2", updated = 4), listing), 1, 2, null))
+        val tie = row("tt456", "tt456:1:2", updated = 5)
+        assertEquals(tie, both.newestEpisodeRow(listOf(listing, tie), 1, 2, null))
+        assertNull(both.newestEpisodeRow(emptyList(), 1, 2, null))
     }
 
     // ================================================================================ association
