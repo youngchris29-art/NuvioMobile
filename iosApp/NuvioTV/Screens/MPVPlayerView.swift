@@ -40,14 +40,13 @@ final class MPVPlaybackState: ObservableObject {
     @Published var isPaused: Bool = false
     @Published var isBuffering: Bool = true
     /// The transport bar is up. Every hidden-to-shown edge bumps `controlsSession` and resets the
-    /// bar's per-raise state (focus on the track, right label back to remaining time).
+    /// bar's per-raise state (focus on the track).
     @Published var controlsVisible: Bool = false {
         didSet {
             if controlsVisible && !oldValue {
                 controlsSession &+= 1
                 transport.focusedPill = nil
                 transport.focusedInfoPill = nil
-                transport.showsEndTime = false
             }
         }
     }
@@ -447,7 +446,8 @@ final class MPVTVPlayerViewController: UIViewController {
     // slow to appear" (tracker BUG-2/BUG-3). Values arrive as MPV_EVENT_PROPERTY_CHANGE payloads
     // on `eventQueue` and land in this lock-guarded snapshot; the UI timer only reads the cache.
     private struct PropSnapshot {
-        var position: Double = 0
+        var positionSample = PositionSample()
+        var position: Double { positionSample.sec }
         var duration: Double = 0
         var paused = false
         var coreIdle = false
@@ -2911,6 +2911,7 @@ final class MPVTVPlayerViewController: UIViewController {
         // Transport bar mirror + preview model inputs (P1).
         transportInput.noteDuration(snap.duration)
         if state.transport.durationSec != snap.duration { state.transport.durationSec = snap.duration }
+        if state.transport.isLive != holdsLiveProgress { state.transport.isLive = holdsLiveProgress }
         // The published chapter list is re-derived from the untrimmed one whenever the duration
         // moves: end markers drop once the duration is known (review r1 P2 #2), and come back if a
         // growing duration passes them (review r2 P3 #5).
@@ -2923,7 +2924,7 @@ final class MPVTVPlayerViewController: UIViewController {
             // The last chapter runs to the duration: chapter skip intervals follow it.
             updateChapterSkipIntervals(durationSec: snap.duration)
         }
-        if state.transport.positionSec != position { state.transport.positionSec = position }
+        state.transport.setPosition(snap.positionSample)
         if state.transport.isPaused != snap.paused { state.transport.isPaused = snap.paused }
         if state.transport.playbackSpeed != state.playbackSpeed { state.transport.playbackSpeed = state.playbackSpeed }
         transportInput.noteScanTick(positionSec: snap.position, eof: snap.eof)
@@ -4277,6 +4278,7 @@ final class MPVTVPlayerViewController: UIViewController {
                 // Read on eventQueue (never the main thread — see the property-cache note).
                 var timePos = Double.nan
                 let ok = mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &timePos) >= 0
+                let landedAt = Date()
                 let landed = ok ? timePos : .nan
                 #if DEBUG
                 NSLog("[SeekProbe] restart gen=%ld landed=%.3f", generation, landed)
@@ -4306,7 +4308,7 @@ final class MPVTVPlayerViewController: UIViewController {
                     // Written HERE, after the planner heard the completion (a lock-guarded cache
                     // write, no mpv call): a UI tick between an earlier eventQueue write and
                     // this block would evaluate the landing before it is marked deliberate.
-                    if landed.isFinite { self.updateProps { $0.position = landed } }
+                    if landed.isFinite { self.updateProps { $0.positionSample.take(landed, at: landedAt) } }
                 }
             }
             if id == MPV_EVENT_PROPERTY_CHANGE, let data = ev.pointee.data {
@@ -4373,7 +4375,10 @@ final class MPVTVPlayerViewController: UIViewController {
 
         switch observed {
         case .timePos:
-            if let v = asDouble() { updateProps { $0.position = v } }
+            if let v = asDouble() {
+                let at = Date()
+                updateProps { $0.positionSample.take(v, at: at) }
+            }
         case .duration:
             if let v = asDouble() { updateProps { $0.duration = v } }
         case .pause:

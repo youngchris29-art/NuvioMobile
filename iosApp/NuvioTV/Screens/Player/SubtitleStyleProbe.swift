@@ -66,6 +66,13 @@ import SwiftUI
     /// Keyed by the row's option id.
     @Published var badgeRows: [String: BadgeRow] = [:]
 
+    /// The times row's end time and time remaining as laid out, the end time's text, and whether the
+    /// row draws it (it is hidden by opacity).
+    @Published var timesEnds: CGRect?
+    @Published var timesRemaining: CGRect?
+    @Published var endsText: String?
+    @Published var timesEndsShown = false
+
     /// `id:title/titleIdeal/badge/line/spacing/row` per badged row, `;`-separated, sorted by id; `-` none.
     var badgeText: String {
         guard !badgeRows.isEmpty else { return "-" }

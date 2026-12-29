@@ -92,6 +92,7 @@ final class AetherTVPlayerViewController: UIViewController {
 
     let context: PlaybackContext
     let state: MPVPlaybackState
+    private var durationGrowth = LivePlaybackPolicy.DurationGrowth()
     /// nil only when the engine could not be created (`AetherPlaybackSession()` threw): the first
     /// appearance then hands off at once.
     private(set) var session: AetherPlaybackSession?
@@ -718,7 +719,7 @@ final class AetherTVPlayerViewController: UIViewController {
         guard returnRunner?.heldPosition == nil else { return }
         let position = max(0, sec)
         rawPositionMirror = position
-        if state.transport.positionSec != position { state.transport.positionSec = position }
+        state.transport.setPosition(PositionSample(position, at: Date()))
         // The screen (and Up Next) observe `positionSec`: twice a second is the mpv cadence.
         if abs(state.positionSec - position) >= 0.5 || position == 0 {
             if state.positionSec != position { state.positionSec = position }
@@ -856,6 +857,12 @@ final class AetherTVPlayerViewController: UIViewController {
         // The screen reads `positionSec` for Up Next and the pause card: the exact value once a tick.
         if state.positionSec != positionMirror { state.positionSec = positionMirror }
         transportInput.noteScanTick(positionSec: positionMirror, eof: phaseMirror == .ended)
+        // The same live rule as mpv, for the end time only.
+        durationGrowth = LivePlaybackPolicy.nextDurationGrowth(durationGrowth, mediaKey: context.url.absoluteString,
+                                                               durationSec: transportDurationSec, nowSec: now,
+                                                               fromRequestedMedia: firstFrameMirror)
+        let holdsLive = LivePlaybackPolicy.holdsProgress(reportsLive: false, growth: durationGrowth)
+        if state.transport.isLive != holdsLive { state.transport.isLive = holdsLive }
         if state.transport.playbackSpeed != state.playbackSpeed { state.transport.playbackSpeed = state.playbackSpeed }
         #if DEBUG
         transportInput.updateSeekProbe(paused: pausedMirror)
@@ -1075,8 +1082,8 @@ final class AetherTVPlayerViewController: UIViewController {
             rawPositionMirror = at
             if returnRunner?.heldPosition != nil {
                 lastLandedSeekSec = at
-            } else if state.transport.positionSec != at {
-                state.transport.positionSec = at
+            } else {
+                state.transport.setPosition(PositionSample(at, at: Date()))
             }
         case .superseded:
             break
@@ -1761,7 +1768,7 @@ extension AetherTVPlayerViewController: AetherReturnHost {
     func returnSetHeldPosition(_ sec: Double?) {
         if let sec {
             lastHeldPosition = sec
-            if state.transport.positionSec != sec { state.transport.positionSec = sec }
+            state.transport.setPosition(PositionSample(sec, at: Date()))
             if state.positionSec != sec { state.positionSec = sec }
         } else {
             if let last = lastHeldPosition { rawPositionMirror = last }

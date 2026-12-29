@@ -155,7 +155,6 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
     private(set) var lastClickUptime: TimeInterval = 0
     /// Presses currently down (began, not yet ended or cancelled): no light tap while any is.
     private var pressesDown = Set<ObjectIdentifier>()
-    private var endTimeWork: DispatchWorkItem?
     #if DEBUG
     /// Block token for the DEBUG light-tap notification; removed in `invalidate()` (the controller's
     /// `destroyPlayer`), never a `deinit`.
@@ -320,7 +319,6 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
         scrubInjectTimer?.invalidate()
         scrubInjectTimer = nil
         #endif
-        endTimeWork?.cancel()
         hideWork?.cancel()
         scrubIdleWork?.cancel()
         scrubPublishWork?.cancel()
@@ -419,7 +417,7 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
         view.addGestureRecognizer(swipeDown)
         swipeDownRecognizer = swipeDown
 
-        // Light tap on the touch surface: raise the bar, or flip the right label to the end time.
+        // Light tap on the touch surface: raise the bar, or keep it up.
         let lightTap = UITapGestureRecognizer(target: self, action: #selector(handleLightTap))
         lightTap.allowedPressTypes = []
         lightTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
@@ -486,27 +484,13 @@ final class PlayerTransportInput: NSObject, UIGestureRecognizerDelegate {
 
     @objc private func handleLightTap() { performLightTap(force: false) }
 
-    /// Light tap: ignored right after a click; hidden bar → raise it; bar up → flip the right label
-    /// between remaining time and end time (4 s, then back). `force` skips the click guard (the
-    /// DEBUG notification has no preceding click).
+    /// Light tap: ignored right after a click; raises a hidden bar and keeps a visible one up.
+    /// `force` skips the click guard (the DEBUG notification has no preceding click).
     private func performLightTap(force: Bool) {
         if isScrubbing { return }           // a tap does nothing to a scrub
         if !force, !LightTapGuard.allows(now: ProcessInfo.processInfo.systemUptime,
                                          lastPressUptime: lastClickUptime, pressesDown: pressesDown.count) { return }
         guard let host, host.presentedViewController == nil else { return }
-        guard state.controlsVisible else { flashControls(); return }
-        let t = state.transport
-        if !t.showsEndTime {
-            guard t.durationSec > 0 else { flashControls(); return }
-            t.showsEndTime = true
-            endTimeWork?.cancel()
-            let work = DispatchWorkItem { [weak self] in self?.state.transport.showsEndTime = false }
-            endTimeWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
-        } else {
-            t.showsEndTime = false
-            endTimeWork?.cancel()
-        }
         flashControls()
     }
 

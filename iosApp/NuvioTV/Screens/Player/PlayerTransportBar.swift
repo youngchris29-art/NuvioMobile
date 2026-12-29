@@ -152,9 +152,11 @@ struct TransportBarLayout: Equatable {
     }
 
     /// While a preview shows, the end labels give way to the target label when they would touch it.
-    static func labelVisibility(target: CGRect, elapsed: CGRect, remaining: CGRect,
-                                gap: CGFloat = labelGap) -> (elapsed: Bool, remaining: Bool) {
-        (elapsed: !(target.minX < elapsed.maxX + gap), remaining: !(target.maxX > remaining.minX - gap))
+    /// `ends` is the end time, left of the time remaining; nil = none drawn.
+    static func labelVisibility(target: CGRect, elapsed: CGRect, remaining: CGRect, ends: CGRect? = nil,
+                                gap: CGFloat = labelGap) -> (elapsed: Bool, remaining: Bool, ends: Bool) {
+        (elapsed: !(target.minX < elapsed.maxX + gap), remaining: !(target.maxX > remaining.minX - gap),
+         ends: ends.map { !(target.maxX > $0.minX - gap) } ?? true)
     }
 }
 
@@ -175,25 +177,17 @@ enum TransportTimeFormat {
         return "-" + elapsed(max(duration - position, 0))
     }
 
-    /// The wall-clock time the file would end at: now + remaining / speed. nil while the duration is unknown.
-    static func endClock(now: Date, position: Double, duration: Double, speed: Double,
-                         locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
-        guard duration > 0 else { return nil }
-        let end = now.addingTimeInterval(max(duration - position, 0) / max(speed, 0.1))
-        return endClockFormatter(locale: locale, timeZone: timeZone).string(from: end)
+    /// The format of the clock on the same bar (`PlayerTransportClock`): `.shortened` drops the leading zero in German.
+    static func clockText(_ date: Date, locale: Locale, timeZone: TimeZone) -> String {
+        date.formatted(Date.FormatStyle(locale: locale, timeZone: timeZone).hour().minute())
     }
 
-    /// One formatter per locale + time zone (main thread: SwiftUI renders and the tests).
-    nonisolated(unsafe) private static var cachedEndClockFormatter: DateFormatter?
-    private static func endClockFormatter(locale: Locale, timeZone: TimeZone) -> DateFormatter {
-        if let f = cachedEndClockFormatter, f.locale == locale, f.timeZone == timeZone { return f }
-        let f = DateFormatter()
-        f.locale = locale
-        f.timeZone = timeZone
-        f.timeStyle = .short
-        f.dateStyle = .none
-        cachedEndClockFormatter = f
-        return f
+    /// The wall-clock time the file would end at: now + remaining / speed. nil when there is no end time.
+    static func endClock(now: Date, position: Double, duration: Double, speed: Double,
+                         locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+        let input = PlayerEndTime.Input(position: position, sampledAt: now, duration: duration, speed: speed,
+                                        isPaused: false, isLive: false)
+        return PlayerEndTime.endDate(now: now, input).map { clockText($0, locale: locale, timeZone: timeZone) }
     }
 }
 
@@ -300,6 +294,7 @@ struct PlayerTransportBar: View {
     @State private var trackGlobal: CGRect = .zero
     @State private var elapsedWidth: CGFloat = 80
     @State private var remainingWidth: CGFloat = 100
+    @State private var endsWidth: CGFloat = 0
     @State private var targetWidth: CGFloat = 80
     @State private var chapterWidth: CGFloat = 0
 
@@ -529,13 +524,11 @@ struct PlayerTransportBar: View {
         .animation(fade, value: render.cardTargetSec != nil)
     }
 
-    private func rightLabel() -> String {
-        if model.showsEndTime,
-           let clock = TransportTimeFormat.endClock(now: Date(), position: model.positionSec,
-                                                    duration: model.durationSec, speed: model.playbackSpeed) {
-            return String(localized: "ends \(clock)")
-        }
-        return TransportTimeFormat.remaining(position: model.positionSec, duration: model.durationSec)
+    /// Speed from the player state: the model's copy follows up to half a second later.
+    private var endTimeInput: PlayerEndTime.Input {
+        PlayerEndTime.Input(position: model.positionSec, sampledAt: model.positionSampledAt,
+                            duration: model.durationSec, speed: state.playbackSpeed,
+                            isPaused: model.isPaused, isLive: model.isLive)
     }
 
     private func timesRow(_ layout: TransportBarLayout) -> some View {
@@ -545,22 +538,26 @@ struct PlayerTransportBar: View {
         // only set while a key is down or a commit lands).
         let landingSec = render.kind == .landing ? render.cardTargetSec : nil
         let preview = model.previewSec ?? landingSec
-        var showElapsed = true, showRemaining = true
+        let endInput = endTimeInput
+        let hasEnd = PlayerEndTime.wait(endInput) != nil
+        var showElapsed = true, showRemaining = true, showEnds = true
         var targetFrame: CGRect = .zero
         if let p = preview {
             targetFrame = layout.targetLabelFrame(centreX: layout.x(forSec: p, durationSec: model.durationSec), width: targetWidth)
             let vis = TransportBarLayout.labelVisibility(
                 target: targetFrame,
                 elapsed: CGRect(x: row.minX, y: row.minY, width: elapsedWidth, height: row.height),
-                remaining: CGRect(x: row.maxX - remainingWidth, y: row.minY, width: remainingWidth, height: row.height))
-            showElapsed = vis.elapsed; showRemaining = vis.remaining
+                remaining: CGRect(x: row.maxX - remainingWidth, y: row.minY, width: remainingWidth, height: row.height),
+                ends: hasEnd ? CGRect(x: row.maxX - remainingWidth - Theme.Spacing.lg - endsWidth, y: row.minY,
+                                      width: endsWidth, height: row.height) : nil)
+            showElapsed = vis.elapsed; showRemaining = vis.remaining; showEnds = vis.ends
         }
         // While scrubbing, the target label is the only time on the row.
         let scrubbing = self.scrubbing
-        if scrubbing { showElapsed = false; showRemaining = false }
+        if scrubbing { showElapsed = false; showRemaining = false; showEnds = false }
         let labelFade: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.15)
         let elapsedText = TransportTimeFormat.elapsed(model.positionSec)
-        let rightText = rightLabel()
+        let remainingText = TransportTimeFormat.remaining(position: model.positionSec, duration: model.durationSec)
         return ZStack(alignment: .topLeading) {
             ZStack {
                 HStack {
@@ -572,13 +569,28 @@ struct PlayerTransportBar: View {
                         .accessibilityIdentifier("player.bar.time.elapsed")
                         .accessibilityValue(elapsedText)
                     Spacer(minLength: 0)
-                    Text(verbatim: rightText)
-                        .font(PlayerTransportMetrics.time)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { remainingWidth = $0 }
-                        .opacity(showRemaining ? 1 : 0)
-                        .animation(labelFade, value: scrubbing)
-                        .accessibilityIdentifier("player.bar.time.remaining")
-                        .accessibilityValue(rightText)
+                    HStack(spacing: Theme.Spacing.lg) {
+                        if hasEnd {
+                            PlayerEndTimeLabel(input: endInput, ticking: visible)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { endsWidth = $0 }
+                                .opacity(showEnds ? 1 : 0)
+                                .animation(labelFade, value: scrubbing)
+                                #if DEBUG
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { styleProbe?.timesEnds = $0 }
+                                .onChange(of: showEnds, initial: true) { _, shown in styleProbe?.timesEndsShown = shown }
+                                #endif
+                        }
+                        Text(verbatim: remainingText)
+                            .font(PlayerTransportMetrics.time)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { remainingWidth = $0 }
+                            .opacity(showRemaining ? 1 : 0)
+                            .animation(labelFade, value: scrubbing)
+                            .accessibilityIdentifier("player.bar.time.remaining")
+                            .accessibilityValue(remainingText)
+                            #if DEBUG
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { styleProbe?.timesRemaining = $0 }
+                            #endif
+                    }
                 }
                 // Insights device pass (2026-11-01): the "Swipe down for info" hint is gone with
                 // the top panel; the text pill row under this row is the visible affordance.
@@ -613,10 +625,12 @@ struct PlayerTransportBar: View {
         let render = model.previewRender
         let scrub: String
         if case .scrubbing(let t) = model.mode { scrub = String(format: "%.1f", t) } else { scrub = "nil" }
+        let hasEndTime = visible && !scrubbing && PlayerEndTime.wait(endTimeInput) != nil
         let text = "mode=\(model.mode.probeName) pos=\(String(format: "%.1f", model.positionSec)) prev=\(prev) "
             + "buf=\(model.bufferedRanges.count) focus=\(focus) y=\(String(format: "%.0f", canvasHeight - trackGlobal.midY)) "
             + "x0=\(String(format: "%.0f", trackGlobal.minX)) x1=\(String(format: "%.0f", trackGlobal.maxX)) "
-            + "vis=\(visible ? 1 : 0) ends=\(model.showsEndTime ? 1 : 0) pills=\(model.pills.count)"
+            + "vis=\(visible ? 1 : 0) ends=\(hasEndTime ? 1 : 0) pills=\(model.pills.count)"
+            + " stamp=\(String(format: "%.2f", model.positionSampledAt.timeIntervalSinceReferenceDate))"
             + " scrub=\(scrub) curve=\(model.scrubCurveCode) frame=\(render.content == .frame ? 1 : 0) arb=\(model.debugArbiter)"
             + " chapters=\(model.chapters.count) ct=\(model.showsChapterTitle ? 1 : 0) spans=\(model.skipSpans.count) aspect=\(model.aspectMode.rawValue)"
             + " thumbs=\(model.previewFrames) stored=\(model.debugAspectStored.rawValue) aw=\(model.debugAspectWrites)"

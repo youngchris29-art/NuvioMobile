@@ -12,7 +12,8 @@ final class PlayerTransportUITests: XCTestCase {
 
     /// `url`: a fixture other than `PLAYER_SMOKE_URL` (the chapter legs pass
     /// `PLAYER_SMOKE_CHAPTERS_URL`, critique C24); nil = the plain smoke file.
-    private func launch(url fixture: String? = nil, extra: [String] = [], waitForPlay: Bool = true) throws -> XCUIApplication {
+    private func launch(url fixture: String? = nil, extra: [String] = [], waitForPlay: Bool = true,
+                        player: String = "player.mpv") throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
         try XCTSkipUnless(env["PLAYER_BAR_PROBE"] == "1")
         let url = try fixture ?? XCTUnwrap(env["PLAYER_SMOKE_URL"], "PLAYER_SMOKE_URL not set")
@@ -24,7 +25,7 @@ final class PlayerTransportUITests: XCTestCase {
         app.launchArguments += ["-debug.mpvSmokeURL", url, "-player.nativeDolbyVision", "NO",
                                 "-player.bufferMB", "8", "-debug.mpvSmokeStartOver", "YES"] + extra
         app.launch()
-        XCTAssertTrue(app.otherElements["player.mpv"].waitForExistence(timeout: 30), "player did not appear")
+        XCTAssertTrue(app.otherElements[player].waitForExistence(timeout: 30), "player did not appear")
         guard waitForPlay else { return app }
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
@@ -238,8 +239,9 @@ final class PlayerTransportUITests: XCTestCase {
     }
 
     /// The bar is up for the first 4 s of playback: let it hide so an Up press starts from a known state.
-    private func launchWithBarHidden(url: String? = nil, extra: [String] = []) throws -> XCUIApplication {
-        let app = try launch(url: url, extra: extra)
+    private func launchWithBarHidden(url: String? = nil, extra: [String] = [],
+                                     player: String = "player.mpv") throws -> XCUIApplication {
+        let app = try launch(url: url, extra: extra, player: player)
         XCTAssertTrue(waitBar(app, timeout: 10) { $0["vis"] == "0" }, "bar never hid: \(barProbeText(app))")
         return app
     }
@@ -318,19 +320,118 @@ final class PlayerTransportUITests: XCTestCase {
         print("[BarProbe] pillwalk end: \(barProbeText(app))")
     }
 
-    func testLightTapFlipsEndTime() throws {
-        let app = try launchWithBarHidden()
-        remote.press(.up)
-        XCTAssertTrue(waitBar(app) { $0["vis"] == "1" }, barProbeText(app))
+    // MARK: End time
+
+    private static let aetherArguments = ["-debug.mpvSmokeEngine", "aether", "-player.aetherEngine", "YES"]
+
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement { app.descendants(matching: .any)[id] }
+
+    private func postLightTap() {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                              CFNotificationName("com.nuvio.debug.transport.lightTap" as CFString), nil, nil, true)
-        XCTAssertTrue(waitBar(app) { $0["ends"] == "1" }, barProbeText(app))
-        let remaining = app.descendants(matching: .any)["player.bar.time.remaining"]
+    }
+
+    /// The bar up with "Ends …" and the time remaining.
+    private func assertEndTimeShown(_ app: XCUIApplication) {
+        XCTAssertTrue(waitBar(app) { $0["vis"] == "1" && $0["ends"] == "1" }, barProbeText(app))
+        let ends = element(app, "player.bar.time.ends")
+        XCTAssertTrue(ends.waitForExistence(timeout: 3), "no end time: \(barProbeText(app))")
+        XCTAssertTrue(ends.label.hasPrefix("Ends"), ends.label)
+        let remaining = element(app, "player.bar.time.remaining")
         XCTAssertTrue(remaining.waitForExistence(timeout: 3))
-        XCTAssertTrue(remaining.label.hasPrefix("ends"), remaining.label)
-        Thread.sleep(forTimeInterval: 4.5)
+        XCTAssertTrue(remaining.label.hasPrefix("-"), remaining.label)
+        print("[BarProbe] end time: \(ends.label) \(remaining.label)")
+    }
+
+    func testEndTimeAlwaysShown() throws {
+        let app = try launchWithBarHidden()
+        remote.press(.up)
+        assertEndTimeShown(app)
+    }
+
+    func testLightTapKeepsTheBar() throws {
+        let app = try launchWithBarHidden()
+        remote.press(.up)
+        let raised = Date()
+        Thread.sleep(forTimeInterval: 3.0)
+        postLightTap()
+        // Past the 4 s the Up alone would have given.
+        Thread.sleep(forTimeInterval: max(2.0, 5.0 - Date().timeIntervalSince(raised)))
+        XCTAssertEqual(bar(app)["vis"], "1", barProbeText(app))
+        let remaining = element(app, "player.bar.time.remaining")
+        XCTAssertTrue(remaining.waitForExistence(timeout: 3))
+        XCTAssertTrue(remaining.label.hasPrefix("-"), remaining.label)
+    }
+
+    /// The tick inside the real player cover: paused, nothing else is published.
+    func testEndTimeMovesWhilePaused() throws {
+        let app = try launchWithBarHidden()
+        remote.press(.select)
+        XCTAssertTrue(waitBar(app) { $0["vis"] == "1" }, barProbeText(app))
+        remote.press(.up)
+        XCTAssertTrue(waitBar(app) { $0["focus"] == "pill:subtitles" }, barProbeText(app))   // holds the bar
+        let ends = element(app, "player.bar.time.ends")
+        XCTAssertTrue(ends.waitForExistence(timeout: 3), "no end time: \(barProbeText(app))")
+        let first = ends.label
+        let position = bar(app)["pos"]
+        Thread.sleep(forTimeInterval: 65)
+        XCTAssertEqual(bar(app)["vis"], "1", barProbeText(app))
+        XCTAssertEqual(bar(app)["pos"], position, "the video is not paused: \(barProbeText(app))")
+        XCTAssertNotEqual(ends.label, first, "the end time did not move while paused")
+        print("[BarProbe] paused: \(first) then \(ends.label)")
+    }
+
+    func testEndTimeShownOnAether() throws {
+        let app = try launchWithBarHidden(extra: Self.aetherArguments, player: "player.aether")
+        remote.press(.up)
+        assertEndTimeShown(app)
+        Thread.sleep(forTimeInterval: 10)
+        XCTAssertTrue(waitBar(app, timeout: 8) { $0["vis"] == "0" }, "bar never hid: \(barProbeText(app))")
+        remote.press(.up)
+        assertEndTimeShown(app)
+        XCTAssertTrue(app.otherElements["player.aether"].exists, "Aether stopped playing (fell back to mpv?)")
+    }
+
+    /// The stamp is taken with the position: over a stretch of 1x playback both move by the same amount.
+    private func stampFollowsThePosition(_ app: XCUIApplication) throws {
+        func read() throws -> (pos: Double, stamp: Double) {
+            let p = bar(app)
+            return (try XCTUnwrap(p["pos"].flatMap(Double.init), barProbeText(app)),
+                    try XCTUnwrap(p["stamp"].flatMap(Double.init), barProbeText(app)))
+        }
+        let first = try read()
+        Thread.sleep(forTimeInterval: 3)
+        let second = try read()
+        print("[BarProbe] stamp: dpos=\(second.pos - first.pos) dstamp=\(second.stamp - first.stamp)")
+        XCTAssertGreaterThan(second.pos - first.pos, 2.0, "not playing: \(barProbeText(app))")
+        XCTAssertEqual(second.stamp - first.stamp, second.pos - first.pos, accuracy: 0.3, barProbeText(app))
+    }
+
+    func testStampFollowsThePositionMpv() throws {
+        try stampFollowsThePosition(try launch())
+    }
+
+    func testStampFollowsThePositionAether() throws {
+        let app = try launch(extra: Self.aetherArguments, player: "player.aether")
+        try stampFollowsThePosition(app)
+        XCTAssertTrue(app.otherElements["player.aether"].exists, "Aether stopped playing (fell back to mpv?)")
+    }
+
+    /// Needs the live fixture (`LIVE_HLS_URL`, as `testMpvLiveReturnPausedAndReconnectStaysPaused`).
+    func testLiveStreamShowsNoEndTime() throws {
+        guard let live = ProcessInfo.processInfo.environment["LIVE_HLS_URL"], !live.isEmpty else {
+            throw XCTSkip("LIVE_HLS_URL not set (needs scripts/device/fixtures/live-hls-fixture.py running; pass TEST_RUNNER_LIVE_HLS_URL)")
+        }
+        let app = try launch(url: live)
+        Thread.sleep(forTimeInterval: 30)
+        XCTAssertTrue(waitBar(app, timeout: 10) { $0["vis"] == "0" }, "bar never hid: \(barProbeText(app))")
+        remote.press(.up)
+        XCTAssertTrue(waitBar(app) { $0["vis"] == "1" }, barProbeText(app))
+        let remaining = element(app, "player.bar.time.remaining")
+        XCTAssertTrue(remaining.waitForExistence(timeout: 3))
+        print("[BarProbe] live: remaining=\(remaining.label) \(barProbeText(app))")
         XCTAssertEqual(bar(app)["ends"], "0", barProbeText(app))
-        print("[BarProbe] endtime end: \(barProbeText(app)) label=\(remaining.label)")
+        XCTAssertFalse(element(app, "player.bar.time.ends").exists, "a live stream shows an end time")
     }
 
     func testBarHideRules() throws {

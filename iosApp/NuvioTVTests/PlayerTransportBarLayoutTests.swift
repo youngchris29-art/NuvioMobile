@@ -1,4 +1,6 @@
 import XCTest
+import SwiftUI
+import UIKit
 @testable import NuvioTV
 
 final class PlayerTransportBarLayoutTests: XCTestCase {
@@ -69,6 +71,163 @@ final class PlayerTransportBarLayoutTests: XCTestCase {
 
     func testEndClockNilWithoutDuration() {
         XCTAssertNil(TransportTimeFormat.endClock(now: Date(), position: 0, duration: 0, speed: 1))
+    }
+
+    func testEndClockBadInputs() {
+        let now = Date(timeIntervalSince1970: 20 * 3600)
+        let utc = TimeZone(identifier: "UTC")!
+        let loc = Locale(identifier: "en_GB")
+        func clock(position: Double = 0, speed: Double = 1) -> String? {
+            TransportTimeFormat.endClock(now: now, position: position, duration: 3600, speed: speed,
+                                         locale: loc, timeZone: utc)
+        }
+        XCTAssertEqual(clock(speed: 0), "21:00")
+        XCTAssertEqual(clock(speed: -1), "21:00")
+        XCTAssertEqual(clock(position: -600), "21:00")
+        XCTAssertNil(clock(position: .infinity))
+    }
+
+    func testEndClockAcrossMidnight() {
+        let now = Date(timeIntervalSince1970: 23 * 3600 + 30 * 60)
+        XCTAssertEqual(TransportTimeFormat.endClock(now: now, position: 0, duration: 3600, speed: 1,
+                                                    locale: Locale(identifier: "en_GB"),
+                                                    timeZone: TimeZone(identifier: "UTC")!), "00:30")
+    }
+
+    func testClockTextFollowsLocaleAndZone() {
+        let date = Date(timeIntervalSince1970: 21 * 3600 + 5 * 60)
+        let utc = TimeZone(identifier: "UTC")!, tokyo = TimeZone(identifier: "Asia/Tokyo")!
+        let us = Locale(identifier: "en_US"), de = Locale(identifier: "de_DE")
+        func text(_ locale: Locale, _ zone: TimeZone) -> String {
+            TransportTimeFormat.clockText(date, locale: locale, timeZone: zone)
+                .replacingOccurrences(of: "\u{202F}", with: " ")
+        }
+        for _ in 0..<2 {
+            XCTAssertEqual(text(us, utc), "9:05 PM")
+            XCTAssertEqual(text(de, utc), "21:05")
+            XCTAssertEqual(text(us, tokyo), "6:05 AM")
+            XCTAssertEqual(text(de, tokyo), "06:05")
+        }
+    }
+
+    /// The end time reads like the clock beside it, and like the label it replaced.
+    func testClockTextMatchesTheBarClock() {
+        let utc = TimeZone(identifier: "UTC")!
+        for id in ["de_DE", "en_GB", "fr_FR", "it_IT", "vi_VN", "en_US", "es_ES", "ja_JP", "ko_KR", "ar_SA",
+                   "pl_PL", "nl_NL", "sv_SE"] {
+            let locale = Locale(identifier: id)
+            var clock = Date.FormatStyle.dateTime.hour().minute()
+            clock.locale = locale
+            clock.timeZone = utc
+            let old = DateFormatter()
+            old.locale = locale
+            old.timeZone = utc
+            old.timeStyle = .short
+            old.dateStyle = .none
+            for sec in [1_800.0, 21_900, 78_120] {   // 00:30, 06:05, 21:42
+                let date = Date(timeIntervalSince1970: sec)
+                let text = TransportTimeFormat.clockText(date, locale: locale, timeZone: utc)
+                XCTAssertEqual(text, date.formatted(clock), id)
+                XCTAssertEqual(text, old.string(from: date), id)
+            }
+        }
+    }
+
+    func testEndTimeHidesBeforeRemaining() {
+        let elapsed = CGRect(x: 86, y: 0, width: 90, height: 34)
+        let remaining = CGRect(x: 1700, y: 0, width: 134, height: 34)
+        let ends = CGRect(x: 1476, y: 0, width: 200, height: 34)
+        func shown(_ x: CGFloat) -> (ends: Bool, remaining: Bool) {
+            let v = TransportBarLayout.labelVisibility(target: CGRect(x: x, y: 0, width: 90, height: 34),
+                                                       elapsed: elapsed, remaining: remaining, ends: ends)
+            return (v.ends, v.remaining)
+        }
+        XCTAssertTrue(shown(1300).ends)
+        XCTAssertFalse(shown(1400).ends)
+        XCTAssertTrue(shown(1400).remaining)
+        XCTAssertFalse(shown(1600).ends)
+        XCTAssertFalse(shown(1600).remaining)
+        XCTAssertTrue(TransportBarLayout.labelVisibility(target: CGRect(x: 1400, y: 0, width: 90, height: 34),
+                                                         elapsed: elapsed, remaining: remaining).ends)
+    }
+
+    // MARK: The times row as laid out
+
+    @MainActor private func hostTimesRow(_ configure: (MPVPlaybackState) -> Void) -> (SubtitleStyleProbe, UIWindow) {
+        let state = MPVPlaybackState(title: "T")
+        state.controlsVisible = true
+        state.transport.durationSec = 36_123          // "-10:02:03"
+        state.transport.setPosition(PositionSample(0, at: Date()))
+        state.transport.isPaused = true
+        configure(state)
+        let context = PlaybackContext(url: URL(string: "https://x.test/v.mkv")!, title: "T", contentType: "movie",
+                                      parentMetaId: "tt1", videoId: "tt1", season: nil, episode: nil, poster: nil,
+                                      background: nil, providerName: nil, providerAddonId: nil, streamTitle: nil,
+                                      streamSubtitle: nil, externalSubtitles: [], owner: nil)
+        let panel = PlayerTopPanelModel(info: PlayerPanelInfo(header: NativeInfoHeader(context: context)))
+        let probe = SubtitleStyleProbe()
+        let bar = PlayerTransportBar(model: state.transport, state: state, panelModel: panel)
+            .environment(\.subtitleStyleProbe, probe)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        window.rootViewController = UIHostingController(rootView: bar)
+        window.makeKeyAndVisible()
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        return (probe, window)
+    }
+
+    /// Run in English and again with `-testLanguage es -testRegion US`.
+    @MainActor func testEndTimeAndRemainingLaidOut() throws {
+        let (probe, window) = hostTimesRow { _ in }
+        defer { window.isHidden = true }
+        let remaining = try XCTUnwrap(probe.timesRemaining, "no time remaining frame")
+        let ends = try XCTUnwrap(probe.timesEnds, "no end time frame")
+        let spanish = Bundle.main.preferredLocalizations.first == "es"
+        let text = try XCTUnwrap(probe.endsText)
+        print("[EndTimeLayout] lang=\(spanish ? "es" : "en") text=\(text) ends=\(ends) remaining=\(remaining)")
+        XCTAssertTrue(text.hasPrefix(spanish ? "Termina a las " : "Ends "), text)
+        XCTAssertEqual(remaining.maxX, 1834, accuracy: 1)
+        XCTAssertEqual(ends.maxX, remaining.minX - 24, accuracy: 1)
+        XCTAssertGreaterThan(ends.minX, 960)
+        XCTAssertLessThanOrEqual(ends.height, 34)
+        XCTAssertLessThanOrEqual(remaining.height, 34)
+        XCTAssertTrue(probe.timesEndsShown)
+    }
+
+    @MainActor func testLiveGivesNoEndLabel() throws {
+        let (probe, window) = hostTimesRow { $0.transport.isLive = true }
+        defer { window.isHidden = true }
+        XCTAssertNotNil(probe.timesRemaining)
+        XCTAssertNil(probe.timesEnds)
+        XCTAssertNil(probe.endsText)
+    }
+
+    @MainActor func testScrubbingHidesTheEnd() throws {
+        let (probe, window) = hostTimesRow { $0.transport.mode = .scrubbing(targetSec: 100) }
+        defer { window.isHidden = true }
+        XCTAssertNotNil(probe.timesEnds)
+        XCTAssertFalse(probe.timesEndsShown)
+    }
+
+    /// The widest end time: its laid-out width, for the report.
+    @MainActor func testWidestEndTimeFits() throws {
+        let target = try XCTUnwrap(Calendar.current.date(bySettingHour: 22, minute: 42, second: 0, of: Date()))
+        let input = PlayerEndTime.Input(position: 0, sampledAt: target.addingTimeInterval(-36_123), duration: 36_123,
+                                        speed: 1, isPaused: false, isLive: false)
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+        let probe = SubtitleStyleProbe()
+        let label = PlayerEndTimeLabel(input: input, ticking: false, now: { input.sampledAt })
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { width = $0.width; height = $0.height }
+            .environment(\.subtitleStyleProbe, probe)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        window.rootViewController = UIHostingController(rootView: label)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        print("[EndTimeLayout] widest text=\(probe.endsText ?? "-") width=\(width) height=\(height)")
+        XCTAssertGreaterThan(width, 0)
+        XCTAssertLessThan(width, 500)
+        XCTAssertLessThanOrEqual(height, 34)
     }
 
     func testTargetLabelClampedToTrack() {

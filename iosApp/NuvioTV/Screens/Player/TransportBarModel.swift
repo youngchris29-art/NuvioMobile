@@ -32,7 +32,11 @@ enum PillKind: String, CaseIterable { case subtitles, audio, speed, aspect, sour
 /// The one published transport state of the mpv player (`MPVPlaybackState.transport`): what the
 /// bar draws, and what the controller's preview model writes.
 @MainActor final class TransportBarModel: ObservableObject {
-    @Published var positionSec: Double = 0
+    @Published private(set) var positionSec: Double = 0
+    /// When `positionSec` was true. Not published.
+    private(set) var positionSampledAt = Date.distantPast
+    /// Live, or possibly live: no end time.
+    @Published var isLive = false
     @Published var durationSec: Double = 0
     @Published var previewSec: Double? = nil
     @Published var mode: TransportPreview.Mode = .idle
@@ -43,7 +47,6 @@ enum PillKind: String, CaseIterable { case subtitles, audio, speed, aspect, sour
     @Published var metaLine = ""
     @Published var isPaused = false
     @Published var playbackSpeed: Double = 1
-    @Published var showsEndTime = false
     @Published var showsClock = false
     /// W3 (upstream 637b21aa0): Settings > Player > Show Chapter Titles. Off hides only the chapter
     /// name above the scrub card; the tick marks, the Chapters pill and chapter seeking stay.
@@ -140,6 +143,12 @@ enum PillKind: String, CaseIterable { case subtitles, audio, speed, aspect, sour
     var pillsEngaged: Bool { focusedPill != nil }
     /// A popover or a content shelf is on screen.
     var overlayOpen: Bool { openPopover != nil || openInfoPill != nil }
+    /// The one way a position gets in: with the moment it was true.
+    func setPosition(_ s: PositionSample) {
+        positionSampledAt = s.at                  // always, also when the value is unchanged
+        let sec = max(s.sec, 0)
+        if positionSec != sec { positionSec = sec }
+    }
     /// The chapter title at `sec` (the one rule, `PlayerChapters.title(at:in:)`); nil = none,
     /// untitled, or Show Chapter Titles off.
     func chapterTitle(at sec: Double) -> String? {
