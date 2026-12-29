@@ -390,6 +390,16 @@ object WatchingActions {
                 parentMetaId = secondId,
             )
         }
+        // Start Over reads an episode's row by parent and numbers whatever its video id, so what is left
+        // under either id goes by those numbers; the calls above cover an episode without them.
+        if (ids != null) {
+            WatchProgressRepository.removeEpisodesProgress(
+                contentIds = listOfNotNull(meta.id, secondId),
+                episodes = episodes.mapNotNullTo(mutableSetOf()) { video ->
+                    video.season?.let { season -> video.episode?.let { episode -> season to episode } }
+                },
+            )
+        }
         reconcileSeriesWatchedState(meta)
     }
 

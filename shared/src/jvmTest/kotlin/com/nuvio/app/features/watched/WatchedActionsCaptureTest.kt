@@ -339,6 +339,34 @@ class WatchedActionsCaptureTest {
         trace.assertOneSection("episode toggle")
     }
 
+    /** What Start Over reads of an episode, given the video id its action carries. */
+    private fun startOverReads(episode: MetaVideo, videoId: String) = WatchStateOwner.view.value.episodeProgress(
+        WatchStateOwner.displayedActive(), ids.startOverLookups(episode.season, episode.episode, videoId), episode.season, episode.episode,
+    )
+
+    /**
+     * Rows stored under another video id than the one built from their parent: whatever Start Over reads
+     * of the episode is gone after the unmark. Episode 2 shares that video id and keeps its rows.
+     */
+    @Test
+    fun unmarkingClearsEveryRowStartOverReads() {
+        for (videoId in listOf("show:1:1", "$listingId:1:1", "opaque")) {
+            for (parent in listOf("show", listingId)) {
+                val what = "row ($parent, $videoId)"
+                val row = sweepEntry(videoId, parentMetaId = parent, type = "series", season = 1, episode = 1)
+                refA = OwnerFixture.enter(
+                    slot = 1, entries = listOf(row, row.copy(episodeNumber = 2)), rows = listOf(OwnerFixture.row(1), OwnerFixture.row(2)),
+                )
+                assertTrue(startOverReads(episode1, videoId) != null, "Start Over does not read the $what")
+
+                WatchingActions.toggleEpisodeWatched(meta, episode1, isCurrentlyWatched = true, ref = refA, ids = ids)
+
+                assertEquals(null, startOverReads(episode1, videoId), "Start Over still reads the $what")
+                if (videoId == "opaque") assertTrue(startOverReads(episode2, videoId) != null, "episode 2 lost its $what")
+            }
+        }
+    }
+
     /** The two episode-list toggles, for each episode; an episode outside the list keeps its marks. */
     @Test
     fun unmarkingAListClearsBothIdsOfItsEpisodesOnly() {

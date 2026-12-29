@@ -1853,6 +1853,28 @@ object WatchProgressRepository {
                 true
             }
         }
+        removeEntries(entriesToRemove)
+    }
+
+    /** [removeProgress] of every (season, episode) in [episodes] under each of [contentIds], in one pass over the rows. */
+    fun removeEpisodesProgress(contentIds: Collection<String>, episodes: Set<Pair<Int, Int>>) {
+        ensureLoaded()
+        if (IdentityGate.barrierMode && IdentityLocks.ownerSectionDepth == 0) {
+            WatchStateOwner.sectionCurrent("removeEpisodesProgress") { removeEpisodesProgress(contentIds, episodes) }
+            return
+        }
+        val parents = contentIds.map(String::trim).filter(String::isNotBlank).toSet()
+        if (parents.isEmpty() || episodes.isEmpty()) return
+        removeEntries(
+            currentEntries().filter { entry ->
+                val season = entry.seasonNumber
+                val episode = entry.episodeNumber
+                entry.parentMetaId in parents && season != null && episode != null && (season to episode) in episodes
+            },
+        )
+    }
+
+    private fun removeEntries(entriesToRemove: List<WatchProgressEntry>) {
         if (entriesToRemove.isEmpty()) return
 
         activeProgressProvider()?.let { provider ->
