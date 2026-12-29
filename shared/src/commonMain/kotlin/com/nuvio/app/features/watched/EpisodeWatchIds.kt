@@ -24,35 +24,34 @@ data class EpisodeWatchIds(val resolvedId: String, val provenListingId: String?)
 
     /**
      * One episode's progress among [rows], under each id in turn. The one rule for it: the badge and Start
-     * Over read by it and an unmark clears by it, so none of them sees a row the others miss. A numbered
-     * episode's rows are those with its numbers, whatever their video id; a row that lacks a number counts
-     * only when its video id names the episode. An episode without both numbers goes by [videoId], and by
-     * nothing when that id's rows are several episodes'.
+     * Over read by it and an unmark clears by it, so none of them sees a row the others miss. No number on a
+     * row may contradict the episode's. A row with both numbers then counts whatever its video id; a row that
+     * lacks one counts only when its video id names the episode. An episode without both numbers goes by
+     * [videoId], and by nothing when the numbers on that id's rows, across the title, are several episodes'.
      */
-    internal fun episodeRows(rows: List<WatchProgressEntry>, season: Int?, episode: Int?, videoId: String?): List<WatchProgressEntry> =
-        contentIds.flatMap { id -> rowsUnder(id, rows, season, episode, videoId) }
+    internal fun episodeRows(rows: List<WatchProgressEntry>, season: Int?, episode: Int?, videoId: String?): List<WatchProgressEntry> {
+        val numbered = season != null && episode != null
+        val found = contentIds.flatMap { id ->
+            // The rule reads the id only; the type plays no part in a playback id.
+            val playbackId = buildPlaybackVideoId(WatchingContentRef(type = "", id = id), season, episode, fallbackVideoId = videoId)
+            rows.filter { row ->
+                val complete = row.seasonNumber != null && row.episodeNumber != null
+                row.parentMetaId == id && ((numbered && complete) || row.videoId == playbackId) &&
+                    agree(season, row.seasonNumber) && agree(episode, row.episodeNumber)
+            }
+        }
+        val oneEpisode = numbered ||
+            (found.mapNotNull { it.seasonNumber }.distinct().size <= 1 && found.mapNotNull { it.episodeNumber }.distinct().size <= 1)
+        return if (oneEpisode) found else emptyList()
+    }
 
     /** The newest of [episodeRows]; on a tie between the ids the resolved one's. */
     internal fun newestEpisodeRow(rows: List<WatchProgressEntry>, season: Int?, episode: Int?, videoId: String?): WatchProgressEntry? =
-        contentIds.mapNotNull { id -> rowsUnder(id, rows, season, episode, videoId).maxWithOrNull(watchProgressEntryFreshnessComparator) }
+        episodeRows(rows, season, episode, videoId).groupBy { it.parentMetaId }.values
+            .mapNotNull { it.maxWithOrNull(watchProgressEntryFreshnessComparator) }
             .maxByOrNull { it.lastUpdatedEpochMs }
 
-    private fun rowsUnder(id: String, rows: List<WatchProgressEntry>, season: Int?, episode: Int?, videoId: String?): List<WatchProgressEntry> {
-        // The rule reads the id only; the type plays no part in a playback id.
-        val playbackId = buildPlaybackVideoId(WatchingContentRef(type = "", id = id), season, episode, fallbackVideoId = videoId)
-        if (season != null && episode != null) {
-            return rows.filter { row ->
-                row.parentMetaId == id &&
-                    if (row.seasonNumber == null || row.episodeNumber == null) row.videoId == playbackId
-                    else row.seasonNumber == season && row.episodeNumber == episode
-            }
-        }
-        val named = rows.filter { row ->
-            row.parentMetaId == id && row.videoId == playbackId &&
-                (season == null || row.seasonNumber == season) && (episode == null || row.episodeNumber == episode)
-        }
-        return named.takeIf { found -> found.distinctBy { it.seasonNumber to it.episodeNumber }.size <= 1 }.orEmpty()
-    }
+    private fun agree(wanted: Int?, stored: Int?): Boolean = wanted == null || stored == null || wanted == stored
 }
 
 /**

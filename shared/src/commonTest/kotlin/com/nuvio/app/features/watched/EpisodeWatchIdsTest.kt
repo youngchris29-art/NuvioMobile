@@ -68,6 +68,33 @@ class EpisodeWatchIdsTest {
         assertEquals(listOf(shared[1]), both.episodeRows(shared, 1, 3, "opaque"))
     }
 
+    /** The two episodes may be stored under different ids of the title. */
+    @Test
+    fun aVideoIdSharedAcrossTheTitlesIdsNamesNeitherWithoutNumbers() {
+        val shared = listOf(row("tt456", "opaque", episode = 1), row("tmdb:123", "opaque", episode = 2))
+        for (season in listOf(1, null)) {
+            assertEquals(emptyList(), both.episodeRows(shared, season, null, "opaque"), "season $season")
+            assertNull(both.newestEpisodeRow(shared, season, null, "opaque"), "season $season")
+        }
+        // Under one proven id the other parent's row is another title's: nothing is ambiguous.
+        assertEquals(shared.take(1), resolvedOnly.episodeRows(shared, 1, null, "opaque"))
+        // A row without the number contradicts nothing.
+        val sameEpisode = listOf(shared[0], row("tmdb:123", "opaque", season = null, episode = null))
+        assertEquals(sameEpisode, both.episodeRows(sameEpisode, null, null, "opaque"))
+    }
+
+    /** A row's video id names the episode only while no number on the row says otherwise. */
+    @Test
+    fun aRowsOneKnownNumberHasToAgree() {
+        for (parent in listOf("tt456", "tmdb:123")) {
+            val videoId = "$parent:1:2"
+            val agreeing = listOf(row(parent, videoId, season = null), row(parent, videoId, episode = null))
+            val contradicting = listOf(row(parent, videoId, season = null, episode = 3), row(parent, videoId, season = 2, episode = null))
+            assertEquals(agreeing, both.episodeRows(contradicting + agreeing, 1, 2, null), parent)
+            assertNull(both.newestEpisodeRow(contradicting, 1, 2, null), parent)
+        }
+    }
+
     @Test
     fun theNewestRowWinsAndTheResolvedIdOnATie() {
         val listing = row("tmdb:123", "opaque", updated = 5)
