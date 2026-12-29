@@ -406,6 +406,7 @@ object TmdbMetadataService {
         val cacheKey = "${entityKind.routeValue}:$entityId:$normalizedSourceType:$language"
         cacheMutex.withLock { entityBrowseCache[cacheKey] }?.let { return@withContext it }
 
+        val headerFailure = TmdbFailureMark()
         val (header, rails) = coroutineScope {
             val headerDeferred = async {
                 fetchEntityHeader(
@@ -413,6 +414,7 @@ object TmdbMetadataService {
                     entityId = entityId,
                     fallbackName = fallbackName,
                     language = language,
+                    failure = headerFailure,
                 )
             }
             val railDeferreds = buildEntityMediaOrder(entityKind, normalizedSourceType)
@@ -458,7 +460,8 @@ object TmdbMetadataService {
             ),
             rails = rails,
         )
-        cacheMutex.withLock { entityBrowseCache[cacheKey] = data }
+        // The page holds the header, so a page kept here would keep the bare header too.
+        if (!headerFailure.isMarked) cacheMutex.withLock { entityBrowseCache[cacheKey] = data }
         data
     }
 
@@ -588,6 +591,7 @@ object TmdbMetadataService {
         entityId: Int,
         fallbackName: String?,
         language: String,
+        failure: TmdbFailureMark,
     ): TmdbEntityHeader? {
         val cacheKey = "${entityKind.routeValue}:$entityId:$language:header"
         cacheMutex.withLock { entityHeaderCache[cacheKey] }?.let { return it }
@@ -595,7 +599,7 @@ object TmdbMetadataService {
         val header = try {
             when (entityKind) {
                 TmdbEntityKind.COMPANY -> {
-                    val body = fetch<TmdbCompanyDetailsResponse>(endpoint = "company/$entityId")
+                    val body = fetch<TmdbCompanyDetailsResponse>(endpoint = "company/$entityId", onFailure = failure::mark)
                     body?.let {
                         TmdbEntityHeader(
                             id = it.id,
@@ -611,7 +615,7 @@ object TmdbMetadataService {
                     }
                 }
                 TmdbEntityKind.NETWORK -> {
-                    val body = fetch<TmdbNetworkDetailsResponse>(endpoint = "network/$entityId")
+                    val body = fetch<TmdbNetworkDetailsResponse>(endpoint = "network/$entityId", onFailure = failure::mark)
                     body?.let {
                         TmdbEntityHeader(
                             id = it.id,
@@ -643,7 +647,7 @@ object TmdbMetadataService {
             )
         }
 
-        if (header != null) {
+        if (header != null && !failure.isMarked) {
             cacheMutex.withLock { entityHeaderCache[cacheKey] = header }
         }
         return header
@@ -1038,6 +1042,7 @@ object TmdbMetadataService {
             append(",en,null")
         }
 
+        val failure = TmdbFailureMark()
         val response = coroutineScope {
             val details = async {
                 fetch<TmdbDetailsResponse>(
@@ -1091,6 +1096,7 @@ object TmdbMetadataService {
                         tmdbId = numericId,
                         mediaType = mediaType,
                         language = normalizedLanguage,
+                        failure = failure,
                     )
                 } else {
                     emptyList()
@@ -1188,6 +1194,7 @@ object TmdbMetadataService {
                 fetchCollection(
                     collectionId = details.belongsToCollection.id,
                     language = normalizedLanguage,
+                    failure = failure,
                 ).second
             } else {
                 emptyList()
@@ -1199,7 +1206,8 @@ object TmdbMetadataService {
         )
 
         if (!enrichment.hasContent()) return@withContext null
-        cacheMutex.withLock { enrichmentCache[cacheKey] = enrichment }
+        // Trailers or a collection row missing after a failed request: use the rest, ask again next time.
+        if (!failure.isMarked) cacheMutex.withLock { enrichmentCache[cacheKey] = enrichment }
         enrichment
     }
 
@@ -1352,15 +1360,18 @@ object TmdbMetadataService {
         }
     }
 
+    /** [onFailure] hears of a request that failed. A 404 is not one: TMDB has nothing there. */
     private suspend inline fun <reified T> fetch(
         endpoint: String,
         query: Map<String, String> = emptyMap(),
+        onFailure: () -> Unit = {},
     ): T? {
         val apiKey = TmdbSettingsRepository.effectiveApiKey().takeIf(String::isNotBlank) ?: return null
         val url = buildTmdbUrl(endpoint = endpoint, apiKey = apiKey, query = query)
         return tmdbRequestOrNull(
             onFailure = { error ->
                 log.w { "TMDB request failed for $endpoint: ${TmdbLogRedaction.redact(error.message)}" }
+                if (!isTmdbNotFound(error)) onFailure()
             },
         ) {
             json.decodeFromString<T>(httpGetText(url))
@@ -1419,6 +1430,7 @@ object TmdbMetadataService {
     private suspend fun fetchCollection(
         collectionId: Int,
         language: String,
+        failure: TmdbFailureMark,
     ): Pair<String?, List<MetaPreview>> {
         val cacheKey = "$collectionId:$language:collection"
         cacheMutex.withLock { collectionCache[cacheKey] }?.let { return it }
@@ -1426,6 +1438,7 @@ object TmdbMetadataService {
         val response = fetch<TmdbCollectionResponse>(
             endpoint = "collection/$collectionId",
             query = mapOf("language" to language),
+            onFailure = failure::mark,
         ) ?: return null to emptyList()
 
         val items = response.parts
@@ -1456,6 +1469,7 @@ object TmdbMetadataService {
         tmdbId: Int,
         mediaType: String,
         language: String,
+        failure: TmdbFailureMark,
     ): List<MetaTrailer> {
         val cacheKey = "$tmdbId:$mediaType:$language:trailers"
         cacheMutex.withLock { trailerCache[cacheKey] }?.let { return it }
@@ -1465,6 +1479,7 @@ object TmdbMetadataService {
         val primaryVideos = fetchTmdbVideos(
             endpoint = "$mediaType/$tmdbId/videos",
             language = language,
+            failure = failure,
         )
         allVideos += primaryVideos.map { video ->
             video.toMetaTrailer(
@@ -1477,6 +1492,7 @@ object TmdbMetadataService {
             val details = fetch<TmdbDetailsResponse>(
                 endpoint = "tv/$tmdbId",
                 query = mapOf("language" to language),
+                onFailure = failure::mark,
             )
             val seasonCount = (details?.numberOfSeasons ?: 0).coerceAtLeast(0)
             if (seasonCount > 0) {
@@ -1486,6 +1502,7 @@ object TmdbMetadataService {
                             seasonNumber to fetchTmdbVideos(
                                 endpoint = "tv/$tmdbId/season/$seasonNumber/videos",
                                 language = language,
+                                failure = failure,
                             )
                         }
                     }.awaitAll()
@@ -1551,7 +1568,7 @@ object TmdbMetadataService {
         )
 
         val result = sortedCategories.flatMap { byCategory[it].orEmpty() }
-        cacheMutex.withLock { trailerCache[cacheKey] = result }
+        if (!failure.isMarked) cacheMutex.withLock { trailerCache[cacheKey] = result }
         return result
     }
 
@@ -1574,15 +1591,16 @@ object TmdbMetadataService {
     private suspend fun fetchTmdbVideos(
         endpoint: String,
         language: String,
+        failure: TmdbFailureMark,
     ): List<TmdbVideoResult> {
         if (language.substringBefore("-").equals("en", ignoreCase = true)) {
-            return fetchTmdbVideosSingle(endpoint, language)
+            return fetchTmdbVideosSingle(endpoint, language, failure)
         }
         // Both in flight at once: the inline focus card's meta deadline is short (5 s), and the
         // second request must not cost a full extra round trip.
         val (preferred, english) = coroutineScope {
-            val preferredDeferred = async { fetchTmdbVideosSingle(endpoint, language) }
-            val englishDeferred = async { fetchTmdbVideosSingle(endpoint, ENGLISH_VIDEO_FALLBACK_LANGUAGE) }
+            val preferredDeferred = async { fetchTmdbVideosSingle(endpoint, language, failure) }
+            val englishDeferred = async { fetchTmdbVideosSingle(endpoint, ENGLISH_VIDEO_FALLBACK_LANGUAGE, failure) }
             preferredDeferred.await() to englishDeferred.await()
         }
         if (english.isEmpty()) return preferred
@@ -1596,6 +1614,7 @@ object TmdbMetadataService {
     private suspend fun fetchTmdbVideosSingle(
         endpoint: String,
         language: String,
+        failure: TmdbFailureMark,
     ): List<TmdbVideoResult> {
         val response = fetch<TmdbVideosResponse>(
             endpoint = endpoint,
@@ -1603,6 +1622,7 @@ object TmdbMetadataService {
                 "language" to language,
                 "include_video_language" to includeVideoLanguages(language),
             ),
+            onFailure = failure::mark,
         )
         return response?.results.orEmpty()
     }
