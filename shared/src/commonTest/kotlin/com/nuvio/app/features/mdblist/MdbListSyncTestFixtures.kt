@@ -62,7 +62,11 @@ internal class MdbListTestSyncRemote : MdbListSyncRemote {
     override suspend fun journal(since: String) = MdbListPage<MdbListJournalRecord>(emptyList()).also { calls += "journal" }
 }
 
-internal class MdbListSyncTestHarness(coroutineScope: CoroutineScope) {
+/**
+ * [stored] writes what is on disk before the repository exists. Its collector starts with it and loads
+ * once, so on a real dispatcher a [seed] made afterwards can come too late and never be read.
+ */
+internal class MdbListSyncTestHarness(coroutineScope: CoroutineScope, stored: MdbListSyncTestHarness.() -> Unit = {}) {
     val http = MdbListTestHarness().apply {
         now = mdbListTimestamp(MDBLIST_TEST_TIME)
         connected(expiresIn = 30L * 24 * 60 * 60 * 1_000)
@@ -71,6 +75,11 @@ internal class MdbListSyncTestHarness(coroutineScope: CoroutineScope) {
     val activeProfile = MutableStateFlow(1)
     val storage = MdbListTestSyncStorage()
     val remote = MdbListTestSyncRemote()
+
+    init {
+        stored()
+    }
+
     val repository = MdbListSyncRepository(
         storage, http.store, http.api, activeProfile, coroutineScope, { http.now },
         coroutineScope.coroutineContext[ContinuationInterceptor] as CoroutineDispatcher

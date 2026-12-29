@@ -78,8 +78,9 @@ class MdbListPullFailConsumersTest {
         WatchProgressSourceCoordinator.clearLocalState()
         WatchedRepository.clearLocalState()
         cleanWatchedStorage()
-        mdb = MdbListSyncTestHarness(mdbScope)
-        mdb.seed(mdb.snapshot().copy(isInitialized = false, checkedAtEpochMs = mdb.http.now - 60_000L))
+        mdb = MdbListSyncTestHarness(mdbScope) {
+            seed(snapshot().copy(isInitialized = false, checkedAtEpochMs = http.now - 60_000L))
+        }
         runBlocking {
             mdb.awaitCollectorPublished("the case 3 fixture") { mdb.repository.currentSnapshot()?.watched?.size ?: 0 }
         }
