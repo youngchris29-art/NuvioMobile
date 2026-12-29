@@ -367,6 +367,23 @@ class WatchedActionsCaptureTest {
         }
     }
 
+    /** The same for a row that lacks a number: the video id of either id of the title names the episode. */
+    @Test
+    fun unmarkingClearsARowThatLacksANumber() {
+        for ((parent, other) in listOf("show" to listingId, listingId to "show")) {
+            for ((season, episode) in listOf(1 to null, null to 1, null to null)) {
+                val what = "row ($parent, $other:1:1, $season, $episode)"
+                val row = sweepEntry("$other:1:1", parentMetaId = parent, type = "series", season = season, episode = episode)
+                refA = OwnerFixture.enter(slot = 1, entries = listOf(row), rows = listOf(OwnerFixture.row(1), OwnerFixture.row(2)))
+                assertTrue(startOverReads(episode1, "show:1:1") != null, "Start Over does not read the $what")
+                assertEquals(null, startOverReads(episode2, "show:1:2"), "episode 2 reads the $what")
+
+                WatchingActions.toggleEpisodeWatched(meta, episode1, isCurrentlyWatched = true, ref = refA, ids = ids)
+                assertFalse(hasProgress(parent), "the $what is left")
+            }
+        }
+    }
+
     /** The two episode-list toggles, for each episode; an episode outside the list keeps its marks. */
     @Test
     fun unmarkingAListClearsBothIdsOfItsEpisodesOnly() {

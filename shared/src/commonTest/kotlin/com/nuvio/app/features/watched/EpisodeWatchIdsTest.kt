@@ -83,6 +83,18 @@ class EpisodeWatchIdsTest {
         assertEquals(sameEpisode, both.episodeRows(sameEpisode, null, null, "opaque"))
     }
 
+    /** A row that lacks a number may carry the video id built from the title's other id. */
+    @Test
+    fun aRowLackingANumberIsNamedByTheVideoIdOfEitherId() {
+        for ((parent, other) in listOf("tt456" to "tmdb:123", "tmdb:123" to "tt456")) {
+            val own = listOf(1 to null, null to 2, null to null).map { (season, episode) -> row(parent, "$other:1:2", season, episode) }
+            val others = listOf(row(parent, "$other:1:3", episode = null), row(parent, "$other:1:2", season = null, episode = 3), row(parent, "tt999:1:2", episode = null))
+            assertEquals(own, both.episodeRows(others + own, 1, 2, null), parent)
+        }
+        // An unproven id names nothing.
+        assertEquals(emptyList(), resolvedOnly.episodeRows(listOf(row("tt456", "tmdb:123:1:2", episode = null)), 1, 2, null))
+    }
+
     /** A row's video id names the episode only while no number on the row says otherwise. */
     @Test
     fun aRowsOneKnownNumberHasToAgree() {

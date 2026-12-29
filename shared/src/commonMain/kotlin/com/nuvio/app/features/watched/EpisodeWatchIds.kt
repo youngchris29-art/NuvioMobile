@@ -26,17 +26,20 @@ data class EpisodeWatchIds(val resolvedId: String, val provenListingId: String?)
      * One episode's progress among [rows], under each id in turn. The one rule for it: the badge and Start
      * Over read by it and an unmark clears by it, so none of them sees a row the others miss. No number on a
      * row may contradict the episode's. A row with both numbers then counts whatever its video id; a row that
-     * lacks one counts only when its video id names the episode. An episode without both numbers goes by
-     * [videoId], and by nothing when the numbers on that id's rows, across the title, are several episodes'.
+     * lacks one counts only when its video id names the episode, as built from either id. An episode without
+     * both numbers goes by [videoId], and by nothing when the numbers on that id's rows, across the title,
+     * are several episodes'.
      */
     internal fun episodeRows(rows: List<WatchProgressEntry>, season: Int?, episode: Int?, videoId: String?): List<WatchProgressEntry> {
         val numbered = season != null && episode != null
+        // The rule reads the id only; the type plays no part in a playback id.
+        val playbackIds = contentIds.map { id ->
+            buildPlaybackVideoId(WatchingContentRef(type = "", id = id), season, episode, fallbackVideoId = videoId)
+        }
         val found = contentIds.flatMap { id ->
-            // The rule reads the id only; the type plays no part in a playback id.
-            val playbackId = buildPlaybackVideoId(WatchingContentRef(type = "", id = id), season, episode, fallbackVideoId = videoId)
             rows.filter { row ->
                 val complete = row.seasonNumber != null && row.episodeNumber != null
-                row.parentMetaId == id && ((numbered && complete) || row.videoId == playbackId) &&
+                row.parentMetaId == id && ((numbered && complete) || row.videoId in playbackIds) &&
                     agree(season, row.seasonNumber) && agree(episode, row.episodeNumber)
             }
         }
