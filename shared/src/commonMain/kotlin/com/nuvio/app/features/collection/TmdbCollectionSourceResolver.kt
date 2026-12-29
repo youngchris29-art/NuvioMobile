@@ -10,6 +10,7 @@ import com.nuvio.app.features.tmdb.TmdbSettingsRepository
 import com.nuvio.app.features.tmdb.buildTmdbUrl
 import com.nuvio.app.features.tmdb.normalizeTmdbLanguage
 import com.nuvio.app.features.tmdb.tmdbImageUrl
+import com.nuvio.app.features.tmdb.tmdbRequestFailureLogLine
 import com.nuvio.app.features.tmdb.tmdbRequestOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -354,9 +355,7 @@ object TmdbCollectionSourceResolver {
         query: Map<String, String> = emptyMap(),
     ): T? {
         val url = buildTmdbUrl(endpoint = endpoint, apiKey = apiKey, query = query)
-        return tmdbRequestOrNull(
-            onFailure = { error -> log.w(error) { "TMDB source request failed for $endpoint" } },
-        ) {
+        return tmdbRequestOrNull(onFailure = { log.w { tmdbRequestFailureLogLine(endpoint, it) } }) {
             json.decodeFromString<T>(httpGetText(url))
         }
     }
