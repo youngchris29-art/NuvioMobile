@@ -243,6 +243,25 @@ nonisolated final class RemuxSession: @unchecked Sendable {
         control.unlock()
     }
 
+    /// The worker parks here until a reposition / audio-switch request or stop(); false = cancelled.
+    /// Timed waits are lost-wakeup insurance; reposition(), selectAudio() and stop() all signal.
+    /// `afterFailure` is published in the same critical section as the wait, so no request can see a
+    /// sleeping worker as one that is still producing. `failedTarget` is the segment whose seek just
+    /// failed: a target leaves the mailbox only once it is producing, so it would end this park at once
+    /// and spend the failure cap in a tight loop. It is dropped here (a newer target stays), and the
+    /// request waiting for it is answered 503 and comes back as the one that wakes the worker.
+    func parkForRequest(afterFailure: Bool, failedTarget: Int? = nil) -> Bool {
+        control.lock()
+        if let failedTarget, _pendingTarget == failedTarget { _pendingTarget = nil }
+        _parkedAfterFailure = afterFailure
+        while _pendingTarget == nil, _pendingAudio == nil, !isCancelled() {
+            control.wait(until: Date().addingTimeInterval(0.25))
+        }
+        _parkedAfterFailure = false
+        control.unlock()
+        return !isCancelled()
+    }
+
     /// Ask the worker to switch the produced audio rendition to `streamIndex`, restarting production
     /// at `segment` (the segment AVPlayer asked for; nil = the current producing segment). Non-blocking,
     /// latest-wins, safe from any thread. Ignored for the active track or an unplayable one.
@@ -847,20 +866,6 @@ nonisolated final class RemuxSession: @unchecked Sendable {
             if _pendingTarget == seg { _pendingTarget = nil }
             control.unlock()
         }
-        // Park until a reposition / audio-switch request or stop(). nil ⇒ cancelled. Timed waits are
-        // lost-wakeup insurance; reposition(), selectAudio() and stop() all signal. `afterFailure` is
-        // published in the same critical section as the wait, so no request can see a sleeping worker
-        // as one that is still producing.
-        func parkForRequest(afterFailure: Bool) -> Bool {
-            control.lock()
-            _parkedAfterFailure = afterFailure
-            while _pendingTarget == nil, _pendingAudio == nil, !isCancelled() {
-                control.wait(until: Date().addingTimeInterval(0.25))
-            }
-            _parkedAfterFailure = false
-            control.unlock()
-            return !isCancelled()
-        }
         /// BUG-224: a long read-ahead park (a pause holds the worker for minutes) leaves the source
         /// connection idle, and a CDN may have closed it; the next read then fails. When the failure
         /// is that close to a long park (`RemuxReadAhead.idleReopenApplies`), restart at `seg` (its
@@ -988,7 +993,7 @@ nonisolated final class RemuxSession: @unchecked Sendable {
                     }
                     consecutiveErrorParks += 1
                     guard consecutiveErrorParks < 4 else { return fail("reposition failed repeatedly") }
-                    guard parkForRequest(afterFailure: true) else { break runLoop }
+                    guard parkForRequest(afterFailure: true, failedTarget: startSeg) else { break runLoop }
                     if let next = takeReposition() {
                         if next != startSeg { everRepositioned = true }   // holes below are legal from here on
                         startSeg = next

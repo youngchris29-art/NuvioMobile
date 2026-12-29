@@ -336,6 +336,55 @@ final class RemuxReadAheadTests: XCTestCase {
         XCTAssertEqual(s.producingInfo.pending, 40)
     }
 
+    /// A seek to 80 failed: the worker sleeps until 80 is asked for again, not straight back into the
+    /// same seek, and meanwhile nothing counts as on its way.
+    func testSessionFailedSeekWaitsForANewRequest() {
+        let s = session()
+        defer { s.stop(); s.scheduleCleanup() }
+        s.installProducing(40, parkedAfterFailure: false)
+        s.reposition(toSegment: 80)
+        let woken = Flag()
+        let returned = expectation(description: "the new request wakes the park")
+        Thread.detachNewThread {
+            XCTAssertTrue(s.parkForRequest(afterFailure: true, failedTarget: 80))
+            woken.value = true
+            returned.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.6)      // past the park's 0.25 s poll
+        XCTAssertFalse(woken.value, "the failed target ended the park")
+        XCTAssertNil(s.producingInfo.pending)
+        XCTAssertTrue(s.producingInfo.parkedAfterFailure)
+        s.reposition(toSegment: 80)
+        wait(for: [returned], timeout: 1)
+        XCTAssertEqual(s.producingInfo.pending, 80)
+        XCTAssertFalse(s.producingInfo.parkedAfterFailure)
+    }
+
+    /// A newer target that arrived while the failed seek ran is kept and served at once.
+    func testSessionFailedSeekKeepsANewerRequest() {
+        let s = session()
+        defer { s.stop(); s.scheduleCleanup() }
+        s.installProducing(40, parkedAfterFailure: false)
+        s.reposition(toSegment: 80)
+        s.reposition(toSegment: 60)
+        XCTAssertTrue(s.parkForRequest(afterFailure: true, failedTarget: 80))
+        XCTAssertEqual(s.producingInfo.pending, 60)
+    }
+
+    func testSessionStopEndsAParkAfterAFailedSeek() {
+        let s = session()
+        defer { s.scheduleCleanup() }
+        s.reposition(toSegment: 80)
+        let returned = expectation(description: "stop ends the park")
+        Thread.detachNewThread {
+            XCTAssertFalse(s.parkForRequest(afterFailure: true, failedTarget: 80))
+            returned.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        s.stop()
+        wait(for: [returned], timeout: 1)
+    }
+
     // MARK: - Server wiring
 
     /// The loopback server reports every media request (from disk too) and never an I-frame or
