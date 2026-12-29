@@ -431,4 +431,21 @@ class WatchedActionsCaptureTest {
         assertEquals(slotOneMarks, WatchedStorage.loadPayload(1), "slot 1's marks changed")
         assertEquals(slotOneProgress, WatchProgressStorage.loadKey(watchProgressPayloadKey(1)), "slot 1's progress changed")
     }
+
+    /** The header moved on while slot 1 is still loaded: the whole press is refused, so no id is half cleared. */
+    @Test
+    fun aPressAfterTheHeaderMovedChangesNeitherId() {
+        enterWithBothIds()
+        OwnerFixture.profiles = OwnerFixture.profiles.copy(activeProfile = OwnerFixture.row(2))
+        assertEquals(refA, (WatchStateOwner.loadStateForTest() as LoadState.Loaded).ref, "slot 1 is no longer loaded")
+        assertFalse(WatchStateOwner.view.value.shows(WatchStateOwner.displayedActive()), "the header did not move")
+
+        WatchingActions.toggleEpisodeWatched(meta, episode1, isCurrentlyWatched = true, ref = refA, ids = ids)
+
+        assertRefusedAndLogged("toggleEpisode")
+        for (id in listOf("show", listingId)) {
+            assertEquals(setOf<Int?>(1), marksOf(id), "the mark under $id")
+            assertTrue(hasProgress(id), "the progress under $id was cleared")
+        }
+    }
 }
