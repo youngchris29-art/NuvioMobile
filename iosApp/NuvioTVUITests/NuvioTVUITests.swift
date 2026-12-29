@@ -4872,7 +4872,8 @@ final class NuvioTVUITests: XCTestCase {
         XCTAssertTrue(openSettingsCategory(app, named: "Appearance"), "Settings › Appearance pane did not open")
         shot(app, "43a_appearance_before")
 
-        // The push lands on the swatch row (the pane's first focusable row).
+        // The push lands on the swatch row (the pane's first focusable row), on the current theme's
+        // swatch (BUG-258, test109): Crimson on this fixture, so Emerald is to the right.
         let emerald = app.buttons["Emerald"]
         XCTAssertTrue(moveFocus(.right, until: emerald, max: 8), "must be able to reach the Emerald swatch")
         try pressVerified(app, "43_emerald", when: { emerald.exists && emerald.hasFocus })
@@ -4909,7 +4910,8 @@ final class NuvioTVUITests: XCTestCase {
         // Do it from a COLD RELAUNCH rather than walking back (2026-08-25: there was no reliable
         // route back into the horizontal swatch `ScrollView` once focus had left it). A fresh
         // launch has no path and no focus memory: the push lands on the pane's FIRST row — the
-        // swatch row — and Crimson is the leftmost swatch, so walking left always reaches it.
+        // swatch row, on the current theme's swatch (Emerald here, BUG-258) — and Crimson is the
+        // leftmost swatch, so walking left always reaches it.
         let relaunched = launchToHome(forceFreshLaunch: true)
         XCTAssertTrue(openSettingsCategory(relaunched, named: "Appearance"), "Settings › Appearance pane did not open after the relaunch")
         pause(0.5)
@@ -4926,6 +4928,105 @@ final class NuvioTVUITests: XCTestCase {
         XCTAssertTrue(relaunched.buttons["Emerald"].waitForExistence(timeout: 6), "still on the Appearance pane")
         XCTAssertTrue(relaunched.descendants(matching: .any)["settings_pane_appearance"].exists, "the path still holds the Appearance pane after the restore")
         XCTAssertTrue(relaunched.state == .runningForeground)
+    }
+
+    // MARK: - Appearance lands on the selected theme swatch (BUG-258)
+
+    /// `debug_appearance_theme`: "appearance_theme focused=<name or -> selected=<name>", the theme
+    /// row's own `@FocusState` and the stored theme. "" when the probe is not mounted.
+    private func themeProbe(_ app: XCUIApplication) -> String {
+        let probe = app.staticTexts["debug_appearance_theme"]
+        if probe.exists { return probe.label }
+        return probeBlobLabel(app, identifier: "debug_appearance_theme") ?? ""
+    }
+
+    private func focusedThemeSwatch(_ app: XCUIApplication) -> String? {
+        Self.probeToken(themeProbe(app), key: "focused")
+    }
+
+    /// Walks Left/Right along the swatch row, steered by the probe, until `target` holds focus.
+    /// Never presses when no swatch is focused.
+    private func walkThemeSwatch(_ app: XCUIApplication, to target: String) -> Bool {
+        // `ThemePickerRow.options`' order.
+        let order = ["CRIMSON", "OCEAN", "VIOLET", "EMERALD", "AMBER", "ROSE", "WHITE"]
+        guard let wanted = order.firstIndex(of: target) else { return false }
+        for _ in 0..<order.count {
+            guard let focused = focusedThemeSwatch(app), let index = order.firstIndex(of: focused) else { return false }
+            if index == wanted { return true }
+            remote.press(index < wanted ? .right : .left)
+            pause(0.7)
+        }
+        return focusedThemeSwatch(app) == target
+    }
+
+    /// From the theme row: selects Crimson, the fixture's theme. Returns whether it is stored.
+    private func restoreCrimsonTheme(_ app: XCUIApplication) -> Bool {
+        guard walkThemeSwatch(app, to: "CRIMSON") else {
+            XCTFail("could not reach the Crimson swatch to restore the fixture (probe: '\(themeProbe(app))')")
+            return false
+        }
+        guard pressIfVerified(app, "109_crimson_restore", when: { focusedThemeSwatch(app) == "CRIMSON" }) else {
+            return false
+        }
+        pause(3) // the .id() remount
+        return Self.probeToken(themeProbe(app), key: "selected") == "CRIMSON"
+    }
+
+    /// BUG-258: a fresh push of Appearance landed on Crimson whatever the theme was, one Select away
+    /// from changing the profile's synced theme. Focus must enter the row on the selected swatch
+    /// (push, and Up from the row below) and must not be pulled back while walking the swatches.
+    /// Reads the app's own focus state from `debug_appearance_theme`, never accessibility focus.
+    ///
+    /// Restores CRIMSON at the end and on failure (profile-scoped and synced, as test43).
+    func test109AppearanceLandsOnSelectedSwatch() throws {
+        continueAfterFailure = false
+        var needsRestore = false
+        addTeardownBlock { [self] in
+            guard needsRestore else { return }
+            // A fresh launch: whatever pane or cover the failure left open is gone.
+            let app = launchToHome(forceFreshLaunch: true)
+            guard openSettingsCategory(app, named: "Appearance") else {
+                XCTFail("teardown: Settings › Appearance did not open — the fixture may be left on Emerald")
+                return
+            }
+            pause(1.5)
+            XCTAssertTrue(restoreCrimsonTheme(app), "teardown: the fixture's CRIMSON theme was not restored")
+        }
+
+        let app = launchToHome(forceFreshLaunch: true)
+        XCTAssertTrue(openSettingsCategory(app, named: "Appearance"), "Settings › Appearance pane did not open")
+        pause(1.5)
+        XCTAssertTrue(walkThemeSwatch(app, to: "EMERALD"), "must be able to reach the Emerald swatch (probe: '\(themeProbe(app))')")
+        needsRestore = true
+        try pressVerified(app, "109_emerald", when: { focusedThemeSwatch(app) == "EMERALD" })
+        pause(3) // the .id() remount
+
+        // Cold relaunch: no path, no focus memory, no pending swatch.
+        let relaunched = launchToHome(forceFreshLaunch: true)
+        XCTAssertTrue(openSettingsCategory(relaunched, named: "Appearance"), "Settings › Appearance pane did not open after the relaunch")
+        pause(1.5) // the correction is written one turn after the landing
+        shot(relaunched, "109a_landing")
+        let onEmerald = "appearance_theme focused=EMERALD selected=EMERALD"
+        XCTAssertEqual(themeProbe(relaunched), onEmerald, "the push must land on the selected swatch")
+
+        remote.press(.right)
+        pause(1.0)
+        XCTAssertEqual(focusedThemeSwatch(relaunched), "AMBER", "a move between swatches must not be corrected")
+        remote.press(.left)
+        pause(1.0)
+        XCTAssertEqual(themeProbe(relaunched), onEmerald, "Left must walk back to Emerald")
+
+        remote.press(.down)
+        pause(1.0)
+        XCTAssertEqual(focusedThemeSwatch(relaunched), "-", "Down must leave the theme row")
+        remote.press(.up)
+        pause(1.5)
+        shot(relaunched, "109b_up_from_below")
+        XCTAssertEqual(themeProbe(relaunched), onEmerald, "Up from the row below must land on the selected swatch")
+
+        let restored = restoreCrimsonTheme(relaunched)
+        needsRestore = !restored
+        XCTAssertTrue(restored, "the fixture's CRIMSON theme was not restored")
     }
 
     // MARK: - Home Screen "Catalogs" expandable group: regression gate for the blank-pane bug

@@ -496,6 +496,18 @@ struct AppearanceSettingsPane: View {
     }
 }
 
+/// BUG-258: where focus goes when it enters the theme row. A fresh push lets the focus engine take
+/// the first swatch (Crimson), and one Select there changes the profile's synced theme. The swatch
+/// of the current theme is the safe landing: Select on it does nothing. No "first time only" flag on
+/// purpose: it applies to every entry from outside (`old == nil`) and never between two swatches.
+nonisolated enum ThemeSwatchLanding {
+    /// The swatch to move to when focus enters the row from outside; nil = leave it.
+    static func correction(from old: String?, to new: String?, selected: String, names: [String]) -> String? {
+        guard old == nil, let new, new != selected, names.contains(selected) else { return nil }
+        return selected
+    }
+}
+
 /// A row of theme swatches (one per shared `AppTheme`); the selected one wears a ring. Swatch
 /// colors mirror `AppTheme.nativeAccentHex` (and Theme.Palette.applyTheme's table).
 private struct ThemePickerRow: View {
@@ -503,6 +515,7 @@ private struct ThemePickerRow: View {
     @Binding var pendingFocus: String?
     let onSelect: (AppTheme) -> Void
 
+    /// Keyed by `AppTheme.name`, not the localized label, so it compares with the stored theme.
     @FocusState private var focusedSwatch: String?
 
     private static let options: [(theme: AppTheme, label: String, colorHex: UInt32)] = [
@@ -530,7 +543,7 @@ private struct ThemePickerRow: View {
                         )
                     }
                     .buttonStyle(.borderless)
-                    .focused($focusedSwatch, equals: option.label)
+                    .focused($focusedSwatch, equals: option.theme.name)
                 }
             }
             .padding(.vertical, Theme.Spacing.sm)
@@ -541,8 +554,37 @@ private struct ThemePickerRow: View {
             // unrelated later remount (or a fresh entry into Settings) does not grab focus.
             guard let pending = pendingFocus else { return }
             pendingFocus = nil
-            focusedSwatch = Self.options.first { $0.theme.name == pending }?.label
+            focusedSwatch = Self.options.first { $0.theme.name == pending }?.theme.name
         }
+        .onChange(of: focusedSwatch) { old, new in
+            guard let target = ThemeSwatchLanding.correction(
+                from: old, to: new, selected: Self.storedThemeName(),
+                names: Self.options.map { $0.theme.name }
+            ) else { return }
+            // One turn later: a write made inside the same focus update is dropped on the box
+            // (same correction as the Add-ons sidebar). Skipped if focus has moved on since.
+            DispatchQueue.main.async {
+                if focusedSwatch == new { focusedSwatch = target }
+            }
+        }
+        #if DEBUG
+        .overlay(alignment: .topLeading) {
+            // Harness-readable, invisible (same hidden single-Text pattern as
+            // `debug_settings_explainer`): the app's own focus state, not an accessibility read.
+            Text(verbatim: "appearance_theme focused=\(focusedSwatch ?? "-") selected=\(Self.storedThemeName())")
+                .font(.system(size: 4))
+                .opacity(0.011)
+                .accessibilityIdentifier("debug_appearance_theme")
+        }
+        #endif
+    }
+
+    /// Read from the repository, never from `selectedName`: `SettingsViewModel.themeName` starts as
+    /// "CRIMSON" until its watcher delivers, so after a theme change the restored swatch could be
+    /// bounced to Crimson.
+    private static func storedThemeName() -> String {
+        ThemeSettingsRepository.shared.ensureLoaded()
+        return ThemeSettingsRepository.shared.currentThemeName()
     }
 }
 
