@@ -167,8 +167,12 @@ object TraktProgressRepository {
         headersProvider = { TraktAuthRepository.credentialForCurrent() }
     }
 
+    /** Tests: a caller holds the running refresh it is about to await. */
+    @kotlin.concurrent.Volatile internal var joinedRefreshForTest: (() -> Unit)? = null
+
     /** Tests: puts the seams back to the real transport. */
     internal fun resetSeamsForTest() {
+        joinedRefreshForTest = null
         getHook = { url, headers -> httpGetTextWithHeaders(url = url, headers = headers) }
         rawHook = { method, url, headers, body -> httpRequestRaw(method = method, url = url, headers = headers, body = body) }
         resetCurrentCredentialProvider()
@@ -403,7 +407,7 @@ object TraktProgressRepository {
     private suspend fun refreshJoining(body: suspend () -> Unit) {
         ensureLoaded()
         val refresh = refreshJobMutex.withLock {
-            inFlightRefresh?.takeIf { it.isActive } ?: scope.async {
+            inFlightRefresh?.takeIf { it.isActive }?.also { joinedRefreshForTest?.invoke() } ?: scope.async {
                 body()
             }.also { inFlightRefresh = it }
         }

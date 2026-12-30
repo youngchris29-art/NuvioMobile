@@ -21,10 +21,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -108,7 +106,10 @@ class TraktLimitedPullNotServedTest {
     private fun sent(): List<String> = synchronized(lock) { requests.toList() }
     private fun rounds() = sent().count { it.endsWith("/sync/playback/movies") }
 
-    /** A refresh let through before the 429 stands at its history page while [pull] starts, then goes on. */
+    /**
+     * A refresh let through before the 429 stands at its history page until [pull] has joined it, or,
+     * when forced, has ended.
+     */
     private suspend fun CoroutineScope.pullBesideAnAdmittedRefresh(
         force: Boolean = false,
         limited: Boolean = true,
@@ -122,8 +123,11 @@ class TraktLimitedPullNotServedTest {
         historyEntered.await()
         if (limited) traktRequestLimits.record(credential, 429, emptyMap())
         meanwhile()
+        val joined = CompletableDeferred<Unit>()
+        TraktProgressRepository.joinedRefreshForTest = { joined.complete(Unit) }
         val pulled = async(Dispatchers.Default) { pull(force) }
-        withContext(Dispatchers.Default) { delay(300) }
+        if (force) pulled.join() else joined.await()
+        assertEquals(!force, joined.isCompleted, "joined the running refresh")
         hold.complete(Unit)
         return pulled.await().also { first.join() }
     }
