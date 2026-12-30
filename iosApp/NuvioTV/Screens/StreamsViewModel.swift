@@ -447,6 +447,10 @@ final class StreamsViewModel: ObservableObject {
             // A deduplicated request publishes nothing new: judge the value the load left.
             if let now = loadSeams.currentState() {
                 lastRawState = now
+                let token: String? = now.requestToken
+                // The load took the state over or kept it, both under this request's token; any
+                // other token means it was refused, and waiting would never end.
+                guard token == requestStreamToken else { return handleRequest(.refused, id) }
                 rawIsCurrentLoad = true
                 evaluateCompletion(now)
             }
@@ -649,19 +653,24 @@ final class StreamsViewModel: ObservableObject {
     }
 
     /// What the picker shows for `raw` in the request's `phase` (spec 9.2.6's path table): no request
-    /// or a loaded result → the emission as is; settling (the first wait, or before the one reload),
-    /// or another request's emission while this one loads → the loading state, never its empty reason;
+    /// or a loaded result → the emission as is; settling (the first wait, or before the one reload)
+    /// → the loading state, never its empty reason; another request's emission while this one loads →
+    /// the loading state without its rows, and after a loaded result → nothing (never its rows);
     /// silent → nothing (loading cleared); failed → `StreamFetchFailed`, never `NoAddonsInstalled`.
     nonisolated static func present(_ raw: StreamsUiState, phase: StreamRequestPhase?,
                                     requestToken: String?) -> StreamsUiState {
         switch phase {
-        case nil, .finished(.loaded)?:
+        case nil:
             return raw
+        case .finished(.loaded)?:
+            // No token: the state was cleared, and is shown as it is.
+            let token: String? = raw.requestToken
+            return token == nil || token == requestToken ? raw : outcomeView(raw, reason: nil)
         case .settling?, .checking?:
             return loadingView(raw)
         case .loading?:
             let token: String? = raw.requestToken
-            return token == requestToken ? raw : loadingView(raw)
+            return token == requestToken ? raw : loadingView(outcomeView(raw, reason: nil))
         case .finished(.silent)?:
             return outcomeView(raw, reason: nil)
         case .finished(.failed)?:

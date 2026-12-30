@@ -57,6 +57,9 @@ nonisolated enum StreamRequestEvent: Equatable {
     /// The request reached its completion point (picker: the first emission with nothing loading
     /// for this request's token; autoplay: its source list settling or its deadline).
     case completed
+    /// The repository refused the load: it was asked across a profile or account change, whose
+    /// clear stands, so no emission will ever carry this request's token.
+    case refused
     case check(AddonSettledCheckResult)
 }
 
@@ -136,6 +139,9 @@ nonisolated struct StreamRequestTracker<Token> {
             guard let generation = record.generation, let revision = record.revision else { return .ignore }
             record.phase = .checking
             action = .check(generation: generation, revision: revision)
+        case (.loading, .refused):
+            record.phase = .finished(.silent)
+            action = .finish(.silent)
         case (.checking, .check(.ready)):
             record.phase = .finished(.loaded)
             action = .finish(.loaded)

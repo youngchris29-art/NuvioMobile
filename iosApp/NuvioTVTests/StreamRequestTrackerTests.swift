@@ -9,7 +9,7 @@ final class StreamRequestTrackerTests: XCTestCase {
 
     private static let allEvents: [StreamRequestEvent] = [
         .settle(.settled(generation: 7, revision: 3)), .settle(.identityChanged), .settle(.timedOut),
-        .settle(.cancelled), .completed, .check(.ready), .check(.changed), .check(.identityChanged),
+        .settle(.cancelled), .completed, .refused, .check(.ready), .check(.changed), .check(.identityChanged),
     ]
 
     /// A tracker whose current request is in `phase` (reached through real transitions).
@@ -70,6 +70,7 @@ final class StreamRequestTrackerTests: XCTestCase {
         case (.loading, .completed):
             // The tracker() fixture settles at (2, 1).
             return (.check(generation: 2, revision: 1), .checking)
+        case (.loading, .refused): return (.finish(.silent), .finished(.silent))
         case (.checking, .check(.ready)): return (.finish(.loaded), .finished(.loaded))
         case (.checking, .check(.identityChanged)): return (.finish(.silent), .finished(.silent))
         case (.checking, .check(.changed)):

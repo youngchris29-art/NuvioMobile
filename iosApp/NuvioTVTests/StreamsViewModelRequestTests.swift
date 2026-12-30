@@ -818,4 +818,92 @@ final class StreamsViewModelRequestTests: XCTestCase {
             sink.cancel()
         }
     }
+
+    // MARK: - A list that belongs to another request, and a load the repository refused
+
+    private static let other = "series::tt9:1:1::1::1::true"
+
+    /// Another request's rows never show under this title while its own load runs, whether that
+    /// emission is still loading or already finished; the loading state stays up.
+    /// Break: `present` keeps the raw state's groups while loading → the other title's rows show.
+    func testAnotherRequestsRowsNeverShowWhileLoading() async {
+        for foreignIsLoading in [true, false] {
+            owner = AddonRequestTestOwner()
+            let vm = makeViewModel()
+            vm.beginRequestForTesting()
+            await settle(vm)
+            vm.receive(state(token: Self.other, streams: ["Foreign"], loading: foreignIsLoading))
+            XCTAssertEqual(streamNames(vm), [], "foreignIsLoading=\(foreignIsLoading)")
+            XCTAssertEqual(vm.sourceChips.count, 0, "nor its source chips")
+            XCTAssertTrue(vm.isLoading)
+            XCTAssertNil(vm.emptyReason)
+            vm.receive(state(streams: ["A"]))
+            XCTAssertEqual(streamNames(vm), ["A"], "its own list replaces it")
+        }
+    }
+
+    /// Nor after this request's own result: an empty list, no reason. A cleared state (no token)
+    /// is still shown as it is. Break: `present` returns the raw state for a loaded request → the
+    /// other title's rows show.
+    func testAnotherRequestsRowsNeverShowAfterTheResult() async {
+        let vm = makeViewModel()
+        vm.beginRequestForTesting()
+        await settle(vm)
+        vm.receive(state(streams: ["A"]))
+        XCTAssertEqual(vm.request.phase, .finished(.loaded))
+        vm.receive(state(token: Self.other, streams: ["Foreign"]))
+        XCTAssertEqual(streamNames(vm), [])
+        XCTAssertFalse(vm.isLoading)
+        XCTAssertNil(vm.emptyReason)
+        vm.receive(state(token: Self.other, reason: .noaddonsinstalled))
+        XCTAssertNil(vm.emptyReason, "nor its reason")
+        vm.receive(state(streams: ["A"]))
+        XCTAssertEqual(streamNames(vm), ["A"])
+        vm.receive(state(token: nil))
+        XCTAssertEqual(streamNames(vm), [])
+        XCTAssertFalse(vm.isLoading)
+    }
+
+    /// Rows stay while a request settles, whatever token they carry: switching between automatic
+    /// and manual choice changes the token of the same title, and its rows must not blink.
+    func testRowsUnderAnotherTokenStayWhileSettling() async {
+        let vm = makeViewModel()
+        vm.receive(state(token: Self.other, streams: ["A"]))
+        vm.beginRequestForTesting()
+        XCTAssertEqual(streamNames(vm), ["A"])
+        XCTAssertTrue(vm.isLoading)
+    }
+
+    /// The repository refused the load (asked across a profile or account change): its state is the
+    /// one the change cleared, so no emission with this request's token will come. The request ends
+    /// silently instead of loading for ever. Break: ignore the token after the load → the spinner stays.
+    func testARefusedLoadEndsSilentlyWithoutASpinner() async {
+        for left in [state(token: nil), state(token: Self.other, streams: ["Foreign"], loading: true)] {
+            owner = AddonRequestTestOwner()
+            loads = []
+            let vm = makeViewModel()
+            vm.loadSeams.currentState = { left }
+            vm.beginRequestForTesting()
+            XCTAssertTrue(vm.isLoading)
+            await settle(vm)
+            XCTAssertEqual(loads, [false])
+            XCTAssertEqual(vm.request.phase, .finished(.silent))
+            XCTAssertFalse(vm.isLoading, "no endless spinner")
+            XCTAssertNil(vm.emptyReason, "nothing is reported")
+            XCTAssertEqual(streamNames(vm), [])
+            XCTAssertEqual(owner.checks.count, 0)
+            XCTAssertEqual(owner.pendingSettles, 0, "no reload")
+        }
+    }
+
+    /// The load took the state over and is still searching: its own token, so nothing is refused.
+    func testALoadThatIsStillSearchingIsNotRefused() async {
+        let vm = makeViewModel()
+        let placeholders = state(streams: ["A"], loading: true)
+        vm.loadSeams.currentState = { placeholders }
+        vm.beginRequestForTesting()
+        await settle(vm)
+        XCTAssertEqual(vm.request.phase, .loading)
+        XCTAssertTrue(vm.isLoading)
+    }
 }
