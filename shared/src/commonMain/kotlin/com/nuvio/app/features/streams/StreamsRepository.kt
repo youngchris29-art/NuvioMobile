@@ -23,24 +23,13 @@ object StreamsRepository {
     private val log = Logger.withTag("StreamsRepo")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + uncaughtCoroutineLogger("StreamsRepository"))
     /**
-     * W4 (review r1): the state and the generation of the load that owns it, swapped as one value.
-     * Every new load, [cancelLoading] and [clear] take it over; a load writes only with the
-     * generation it took, so a superseded load can never commit (see [GenerationalStreamsState]).
+     * W4 (review r1): the state, the load that owns it and that load's generation, swapped as one
+     * value. Every new load, [cancelLoading] and [clear] take it over; a load writes, and continues
+     * itself, only with the generation it took, so a superseded load can neither commit nor come
+     * back (see [GenerationalStreamsState]).
      */
     private val state = GenerationalStreamsState()
     val uiState: StateFlow<StreamsUiState> = state.view
-
-    private var activeJob: Job? = null
-    private var activeRequestKey: String? = null
-
-    /**
-     * W4 (review r1): the session search the current state comes from, and the BUG-74 id it was
-     * built with; null while the state is not a session's (embedded streams, an empty outcome, a
-     * remap in progress). A repeated request is skipped only while the store still serves exactly
-     * this search, so its identity (profile, add-ons, debrid account) and expiry rule apply.
-     */
-    private var activeSearchKey: StreamSearchKey? = null
-    private var activeImdbVideoId: String? = null
 
     fun requestToken(
         type: String,
@@ -79,8 +68,9 @@ object StreamsRepository {
      * [imdbVideoId] is BUG-74's resolved alternate id: non-null only on the second pass, after the
      * suspend TMDB lookup below has turned a `tmdb:` request into the `tt` one that most stream
      * addons are keyed on. Addons are then matched against whichever of the two they accept.
+     * [reentry] is the generation of the load that continues itself here; null for a caller's request.
      */
-    private fun load(type: String, videoId: String, parentMetaId: String?, season: Int?, episode: Int?, manualSelection: Boolean, forceRefresh: Boolean, imdbVideoId: String? = null, remapAttempted: Boolean = false, searchGeneration: Long? = null, worldRetries: Int = 0) {
+    private fun load(type: String, videoId: String, parentMetaId: String?, season: Int?, episode: Int?, manualSelection: Boolean, forceRefresh: Boolean, imdbVideoId: String? = null, remapAttempted: Boolean = false, searchGeneration: Long? = null, worldRetries: Int = 0, reentry: Long? = null) {
         // Review r10 findings: the store generation before any other input; the BUG-74 second pass
         // keeps the first pass's, so a wipe during the lookup still refuses it.
         val pluginGeneration = searchGeneration ?: StreamSearchSessions.pluginGeneration()
@@ -94,26 +84,25 @@ object StreamsRepository {
             manualSelection = manualSelection,
         )
         val requestKey = "$requestToken::pluginsGrouped=${pluginUiState.groupStreamsByRepository}"
-        val currentState = state.value
-        if (
-            !forceRefresh &&
-            activeRequestKey == requestKey &&
-            (currentState.groups.isNotEmpty() || currentState.emptyStateReason != null || currentState.isAnyLoading) &&
-            isStillServed(type, videoId, season, episode, pluginUiState)
-        ) {
-            log.d { "Skipping stream reload for unchanged request type=$type id=$videoId" }
+        val generation = state.claim(
+            claim = reentry?.let(StreamClaim::Reentry) ?: StreamClaim.Request(environment.profileTransition),
+            requestKey = requestKey,
+            forceRefresh = forceRefresh,
+            observe = { load -> load.isStillServed(type, videoId, season, episode, pluginUiState) },
+            // Stream picker A, P0.1: the per-add-on chip survives a refresh of the same title (tvOS
+            // only, see StreamFilterRetention) and resets on a new one. Every state published below
+            // keeps the current one, and the fan-out drops it if the add-on is no longer asked.
+            fresh = { current ->
+                StreamsUiState(
+                    requestToken = requestToken,
+                    selectedFilter = StreamFilterRetention.carriedFilter(current, requestToken),
+                )
+            },
+        )
+        if (generation == null) {
+            log.d { "Stream load not started (unchanged request, or superseded) type=$type id=$videoId" }
             return
         }
-
-        activeRequestKey = requestKey
-        activeSearchKey = null
-        activeImdbVideoId = null
-        activeJob?.cancel()
-        // Stream picker A, P0.1: the per-add-on chip survives a refresh of the same title (tvOS
-        // only, see StreamFilterRetention) and resets on a new one. Every fresh state built below
-        // carries it, and the fan-out drops it if the add-on is no longer asked.
-        val carriedFilter = StreamFilterRetention.carriedFilter(currentState, requestToken)
-        val generation = state.takeOver(StreamsUiState(requestToken = requestToken, selectedFilter = carriedFilter))
 
         PlayerSettingsRepository.ensureLoaded()
         val playerSettings = PlayerSettingsRepository.uiState.value
@@ -140,9 +129,8 @@ object StreamsRepository {
         val isDirectAutoPlayFlow = isAutoPlayEnabled || bingeGroupDirectFlow
 
         if (isDirectAutoPlayFlow) {
-            state.setIfCurrent(generation, StreamsUiState(
+            state.publish(generation, StreamsUiState(
                 requestToken = requestToken,
-                selectedFilter = carriedFilter,
                 isDirectAutoPlayFlow = true,
                 showDirectAutoPlayOverlay = true,
             ))
@@ -161,11 +149,10 @@ object StreamsRepository {
                 groups = listOf(group),
                 rules = streamBadgeRules,
             ).firstOrNull() ?: group
-            state.setIfCurrent(generation, StreamsUiState(
+            state.publish(generation, StreamsUiState(
                 requestToken = requestToken,
                 groups = listOf(presentedGroup),
                 activeAddonIds = setOf("embedded"),
-                selectedFilter = StreamFilterRetention.validated(carriedFilter, listOf(presentedGroup)),
                 // Embedded streams come from the (installed) meta addon, so they classify as an
                 // installed-addon source for the auto-play scope (Codex r2 on the 58864ec1 port).
                 installedAddonIds = setOf("embedded"),
@@ -178,9 +165,8 @@ object StreamsRepository {
         val pluginProviderGroups = StreamSearchRequests.pluginProviderGroups(type, pluginUiState)
 
         if (installedAddons.isEmpty() && pluginProviderGroups.isEmpty()) {
-            state.setIfCurrent(generation, StreamsUiState(
+            state.publish(generation, StreamsUiState(
                 requestToken = requestToken,
-                selectedFilter = carriedFilter,
                 isAnyLoading = false,
                 emptyStateReason = StreamsEmptyStateReason.NoAddonsInstalled,
             ))
@@ -211,16 +197,11 @@ object StreamsRepository {
             tmdbId != null &&
             StreamVideoIdRemap.wouldReachMoreAddons(videoId, typeStreamIdPrefixes)
         ) {
-            state.setIfCurrent(generation, StreamsUiState(requestToken = requestToken, selectedFilter = carriedFilter, isAnyLoading = true))
-            // LAZY + assign + start, not a bare `activeJob = scope.launch {}`: the body must not be
-            // able to run before the field holds it. It nulls that same field below, and a plain
-            // launch could interleave the two so `activeJob` ended up pointing at this finished
-            // remap instead of the real fetch — leaving `clear()` cancelling a corpse.
+            state.publish(generation, StreamsUiState(requestToken = requestToken, isAnyLoading = true))
+            // LAZY + attach + start, not a bare launch: the body must not be able to run before the
+            // state holds the job, or `clear()` could miss it.
             val remapJob = scope.launch(start = CoroutineStart.LAZY) {
                 val imdbId = StreamSearchEnvironment.imdbIdFor(tmdbId, type)
-                // Cancellation is the supersede guard: `clear()` and any newer `load()` both cancel
-                // `activeJob`, which is this job until the lines below, so a request replaced while
-                // resolving dies at the suspension above and never re-enters.
                 val remapped = imdbId?.let { StreamVideoIdRemap.withImdbId(videoId, it) }
                 if (remapped != null) {
                     log.d { "Remapped tmdb id for streams: $videoId -> $remapped" }
@@ -232,16 +213,10 @@ object StreamsRepository {
                 // Re-enter either way. On failure `imdbVideoId` stays null and the second pass
                 // matches exactly as the first did, so whatever addons DID accept the tmdb id are
                 // still fetched — the resolution failing must not cost the user a working source.
-                // Release both guards first: `activeRequestKey` so the reload isn't skipped as
-                // "unchanged", `activeJob` so the reload's own `activeJob?.cancel()` can't cancel
-                // the coroutine making the call. `videoId` stays the ORIGINAL — the second pass
-                // needs both ids. parentMetaId passes through untouched; it keys the binge-group
-                // cache, not an addon request.
-                // W4: and a lookup that returned after a newer load (or clear) took over must not
-                // re-enter over it; cancellation alone misses a lookup that ignores it.
-                if (state.generation != generation) return@launch
-                activeRequestKey = null
-                activeJob = null
+                // `videoId` stays the ORIGINAL — the second pass needs both ids. parentMetaId passes
+                // through untouched; it keys the binge-group cache, not an addon request.
+                // W4: a lookup that returned after a newer load (or clear) took over is refused by
+                // its claim; cancellation alone misses a lookup that ignores it.
                 load(
                     type = type,
                     videoId = videoId,
@@ -253,17 +228,17 @@ object StreamsRepository {
                     imdbVideoId = remapped,
                     remapAttempted = true,
                     searchGeneration = pluginGeneration,
+                    worldRetries = worldRetries,
+                    reentry = generation,
                 )
             }
-            activeJob = remapJob
-            remapJob.start()
+            if (state.attach(generation, remapJob)) remapJob.start()
             return
         }
 
         if (streamAddons.isEmpty() && pluginProviderGroups.isEmpty()) {
-            state.setIfCurrent(generation, StreamsUiState(
+            state.publish(generation, StreamsUiState(
                 requestToken = requestToken,
-                selectedFilter = carriedFilter,
                 isAnyLoading = false,
                 // BUG-74: a `tmdb:` id that reached here either had no IMDb equivalent or found no
                 // addon willing to take either form. Either way the id — not the user's addon
@@ -295,11 +270,10 @@ object StreamsRepository {
             )
         }, installedAddonOrder)
         val isInitiallyLoading = initialGroups.any { it.isLoading }
-        state.setIfCurrent(generation, StreamsUiState(
+        state.publish(generation, StreamsUiState(
             requestToken = requestToken,
             groups = initialGroups,
             activeAddonIds = initialGroups.map { it.addonId }.toSet(),
-            selectedFilter = StreamFilterRetention.validated(carriedFilter, initialGroups),
             installedAddonIds = streamAddons.map { it.addonId }.toSet(),
             isAnyLoading = isInitiallyLoading,
             emptyStateReason = null,
@@ -319,10 +293,7 @@ object StreamsRepository {
             environment = environment,
         )
         val searchProfileId = StreamSearchEnvironment.profileId()
-        activeSearchKey = searchTargets.key(searchProfileId)
-        activeImdbVideoId = imdbVideoId
-
-        activeJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val installedAddonNames = installedAddonOrder.toSet()
             val installedAddonIds = streamAddons.map { it.addonId }.toSet()
             var autoSelectTriggered = false
@@ -460,12 +431,9 @@ object StreamsRepository {
             }
             // Review r10 findings: built for another profile or account, so nothing ran. The load is
             // rebuilt in the current world (after a profile change in progress has finished) instead
-            // of settling on an empty list, unless a newer load or a clear took over.
+            // of settling on an empty list; its claim is refused if a newer load or a clear took over.
             if (rebuild && worldRetries < STREAM_SEARCH_MAX_WORLD_RETRIES) {
                 ActiveProfileProvider.transition.first { !it.changing }
-                if (state.generation != generation) return@launch
-                activeRequestKey = null
-                activeJob = null
                 load(
                     type = type,
                     videoId = videoId,
@@ -477,6 +445,7 @@ object StreamsRepository {
                     imdbVideoId = imdbVideoId,
                     remapAttempted = remapAttempted,
                     worldRetries = worldRetries + 1,
+                    reentry = generation,
                 )
                 return@launch
             }
@@ -513,6 +482,7 @@ object StreamsRepository {
             }
             timeoutJob?.cancel()
         }
+        if (state.attach(generation, job, searchTargets.key(searchProfileId), imdbVideoId)) job.start()
     }
 
     /**
@@ -521,9 +491,9 @@ object StreamsRepository {
      * are asked with, plugin groups, debrid account) and held (running, or finished and within its
      * reuse time). States that are no session's keep the old rule.
      */
-    private fun isStillServed(type: String, videoId: String, season: Int?, episode: Int?, pluginUiState: PluginsUiState): Boolean {
-        val key = activeSearchKey ?: return true
-        return StreamSearchRequests.currentKey(type, videoId, season, episode, activeImdbVideoId, pluginUiState) == key &&
+    private fun StreamLoadRecord.isStillServed(type: String, videoId: String, season: Int?, episode: Int?, pluginUiState: PluginsUiState): Boolean {
+        val key = searchKey ?: return true
+        return StreamSearchRequests.currentKey(type, videoId, season, episode, imdbVideoId, pluginUiState) == key &&
             StreamSearchSessions.isHeld(key)
     }
 
@@ -532,8 +502,7 @@ object StreamsRepository {
     }
 
     fun consumeAutoPlay() {
-        activeRequestKey = null
-        state.update {
+        state.forgetRequest {
             it.copy(
                 autoPlayStream = null,
                 autoPlayCandidates = emptyList(),
@@ -564,13 +533,9 @@ object StreamsRepository {
     }
 
     fun cancelLoading() {
-        activeJob?.cancel()
-        activeJob = null
         // W4 (review r1): the state stops following its search here, so the next identical load
         // replays the search (cheap while it is held) instead of keeping this settled snapshot.
-        activeRequestKey = null
-        activeSearchKey = null
-        state.takeOver { current ->
+        state.release { current ->
             if (!current.isAnyLoading && current.groups.none { it.isLoading }) {
                 current
             } else {
@@ -591,12 +556,7 @@ object StreamsRepository {
     }
 
     fun clear() {
-        state.takeOver(StreamsUiState())
-        activeJob?.cancel()
-        activeJob = null
-        activeRequestKey = null
-        activeSearchKey = null
-        activeImdbVideoId = null
+        state.release { StreamsUiState() }
     }
 
     fun setOverlayVisible(visible: Boolean, message: String? = null) {

@@ -9,9 +9,10 @@ import com.nuvio.app.features.streams.AddonStreamGroup
 import com.nuvio.app.features.streams.StreamAutoPlaySelector
 import com.nuvio.app.features.streams.StreamBadgePresentation
 import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
+import com.nuvio.app.features.streams.StreamClaim
 import com.nuvio.app.features.streams.StreamDiagnostics
+import com.nuvio.app.features.streams.StreamLoadRecord
 import com.nuvio.app.features.streams.GenerationalStreamsState
-import com.nuvio.app.features.streams.StreamSearchKey
 import com.nuvio.app.features.plugins.PluginsUiState
 import com.nuvio.app.features.streams.StreamSearchAccumulator
 import com.nuvio.app.features.streams.StreamSearchEnvironment
@@ -46,36 +47,16 @@ object PlayerStreamsRepository {
     private val log = Logger.withTag("PlayerStreamsRepo")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + uncaughtCoroutineLogger("PlayerStreamsRepository"))
 
-    /**
-     * One state flow and the load feeding it. W4 (review r1): the state carries the generation of
-     * the load that owns it inside its compared value ([GenerationalStreamsState]), so a superseded
-     * load can never commit; [searchKey] / [imdbVideoId] name the session search the state comes
-     * from (null when it is no session's), for the store-backed repeat check.
-     */
-    private class Slot {
-        val state = GenerationalStreamsState()
-        var job: Job? = null
-        var requestKey: String? = null
-        var searchKey: StreamSearchKey? = null
-        var imdbVideoId: String? = null
-
-        fun reset() {
-            state.takeOver(StreamsUiState())
-            job?.cancel()
-            job = null
-            requestKey = null
-            searchKey = null
-            imdbVideoId = null
-        }
-    }
+    // One slot per panel: its state and the load feeding it. W4 (review r1): both sit in one compared
+    // value ([GenerationalStreamsState]), so a superseded load can neither commit nor take over.
 
     // source panel
-    private val sourceSlot = Slot()
-    val sourceState: StateFlow<StreamsUiState> = sourceSlot.state.view
+    private val sourceSlot = GenerationalStreamsState()
+    val sourceState: StateFlow<StreamsUiState> = sourceSlot.view
 
     // episode streams panel
-    private val episodeSlot = Slot()
-    val episodeStreamsState: StateFlow<StreamsUiState> = episodeSlot.state.view
+    private val episodeSlot = GenerationalStreamsState()
+    val episodeStreamsState: StateFlow<StreamsUiState> = episodeSlot.view
 
     fun loadSources(
         type: String,
@@ -98,20 +79,20 @@ object PlayerStreamsRepository {
     }
 
     fun selectSourceFilter(addonId: String?) {
-        sourceSlot.state.update { it.copy(selectedFilter = addonId) }
+        sourceSlot.update { it.copy(selectedFilter = addonId) }
     }
 
     fun selectEpisodeStreamsFilter(addonId: String?) {
-        episodeSlot.state.update { it.copy(selectedFilter = addonId) }
+        episodeSlot.update { it.copy(selectedFilter = addonId) }
     }
 
     /** Stops this consumer only: the shared search goes on, and the next load of the episode replays it. */
     fun clearEpisodeStreams() {
-        episodeSlot.reset()
+        episodeSlot.release { StreamsUiState() }
     }
 
     fun clearAll() {
-        sourceSlot.reset()
+        sourceSlot.release { StreamsUiState() }
         clearEpisodeStreams()
     }
 
@@ -119,23 +100,25 @@ object PlayerStreamsRepository {
     internal fun liveJobs(): List<Job> = scope.coroutineContext.job.children.toList()
 
     /** See StreamsRepository.isStillServed: the store's identity and expiry rule, nothing weaker. */
-    private fun Slot.isStillServed(type: String, videoId: String, season: Int?, episode: Int?, pluginUiState: PluginsUiState): Boolean {
+    private fun StreamLoadRecord.isStillServed(type: String, videoId: String, season: Int?, episode: Int?, pluginUiState: PluginsUiState): Boolean {
         val key = searchKey ?: return true
         return StreamSearchRequests.currentKey(type, videoId, season, episode, imdbVideoId, pluginUiState) == key &&
             StreamSearchSessions.isHeld(key)
     }
 
+    /** [reentry] is the generation of the load that continues itself here; null for a caller's own request. */
     private fun fetchStreams(
         type: String,
         videoId: String,
         season: Int?,
         episode: Int?,
         forceRefresh: Boolean,
-        slot: Slot,
+        slot: GenerationalStreamsState,
         imdbVideoId: String? = null,
         remapAttempted: Boolean = false,
         searchGeneration: Long? = null,
         worldRetries: Int = 0,
+        reentry: Long? = null,
     ) {
         // Review r10 findings: the store generation before any other input; the BUG-74 second pass
         // keeps the first pass's, so a wipe during the lookup still refuses it.
@@ -143,21 +126,13 @@ object PlayerStreamsRepository {
         val environment = StreamSearchEnvironment.stamp()                // review r10: before anything else
         val pluginUiState = StreamSearchRequests.pluginUiState()
         val requestKey = "$type::$videoId::$season::$episode::pluginsGrouped=${pluginUiState.groupStreamsByRepository}"
-        val current = slot.state.value
-        if (
-            !forceRefresh &&
-            slot.requestKey == requestKey &&
-            (current.groups.isNotEmpty() || current.emptyStateReason != null || current.isAnyLoading) &&
-            slot.isStillServed(type, videoId, season, episode, pluginUiState)
-        ) {
-            return
-        }
-
-        slot.requestKey = requestKey
-        slot.searchKey = null
-        slot.imdbVideoId = null
-        slot.job?.cancel()
-        val generation = slot.state.takeOver(StreamsUiState())
+        val generation = slot.claim(
+            claim = reentry?.let(StreamClaim::Reentry) ?: StreamClaim.Request(environment.profileTransition),
+            requestKey = requestKey,
+            forceRefresh = forceRefresh,
+            observe = { load -> load.isStillServed(type, videoId, season, episode, pluginUiState) },
+            fresh = { StreamsUiState() },
+        ) ?: return
 
         val streamBadgeRules = StreamBadgeSettingsRepository.snapshot()
         val embeddedStreams = MetaDetailsRepository.findEmbeddedStreams(videoId)
@@ -173,7 +148,7 @@ object PlayerStreamsRepository {
                 groups = listOf(group),
                 rules = streamBadgeRules,
             ).firstOrNull() ?: group
-            slot.state.setIfCurrent(generation, StreamsUiState(
+            slot.publish(generation, StreamsUiState(
                 groups = listOf(presentedGroup),
                 activeAddonIds = setOf("embedded"),
                 // Embedded streams come from the (installed) meta addon, so they classify as an
@@ -191,7 +166,7 @@ object PlayerStreamsRepository {
         val pluginProviderGroups = StreamSearchRequests.pluginProviderGroups(type, pluginUiState)
 
         if (installedAddons.isEmpty() && pluginProviderGroups.isEmpty()) {
-            slot.state.setIfCurrent(generation, StreamsUiState(
+            slot.publish(generation, StreamsUiState(
                 isAnyLoading = false,
                 emptyStateReason = StreamsEmptyStateReason.NoAddonsInstalled,
             ))
@@ -212,7 +187,7 @@ object PlayerStreamsRepository {
             tmdbId != null &&
             StreamVideoIdRemap.wouldReachMoreAddons(videoId, typeStreamIdPrefixes)
         ) {
-            slot.state.setIfCurrent(generation, StreamsUiState(isAnyLoading = true))
+            slot.publish(generation, StreamsUiState(isAnyLoading = true))
             val remapJob = scope.launch(start = CoroutineStart.LAZY) {
                 val imdbId = StreamSearchEnvironment.imdbIdFor(tmdbId, type)
                 val remapped = imdbId?.let { StreamVideoIdRemap.withImdbId(videoId, it) }
@@ -223,15 +198,9 @@ object PlayerStreamsRepository {
                     log.w { "No IMDb id for tmdb:$tmdbId ($type) — tt-only stream addons stay unreachable" }
                     StreamDiagnostics.log("player remap FAILED $videoId → no imdb id on tmdb")
                 }
-                // W4: a lookup that returned after a newer load or a clear took this flow over
-                // must not re-enter over it.
-                if (slot.state.generation != generation) return@launch
                 // Re-enter either way, so a failed resolution never costs the user an addon that
-                // did accept the original id. Release the request key so the re-entry is not
-                // skipped, and the job so it does not cancel THIS coroutine (StreamsRepository
-                // nulls `activeJob` before its own re-entry for the same reason).
-                slot.requestKey = null
-                slot.job = null
+                // did accept the original id. W4: a lookup that returned after a newer load or a
+                // clear took this flow over is refused by its claim.
                 fetchStreams(
                     type = type,
                     videoId = videoId,
@@ -242,15 +211,16 @@ object PlayerStreamsRepository {
                     imdbVideoId = remapped,
                     remapAttempted = true,
                     searchGeneration = pluginGeneration,
+                    worldRetries = worldRetries,
+                    reentry = generation,
                 )
             }
-            slot.job = remapJob
-            remapJob.start()
+            if (slot.attach(generation, remapJob)) remapJob.start()
             return
         }
 
         if (streamAddons.isEmpty() && pluginProviderGroups.isEmpty()) {
-            slot.state.setIfCurrent(generation, StreamsUiState(
+            slot.publish(generation, StreamsUiState(
                 isAnyLoading = false,
                 emptyStateReason = if (tmdbId != null) {
                     StreamsEmptyStateReason.IncompatibleContentId
@@ -278,7 +248,7 @@ object PlayerStreamsRepository {
             )
         }, installedAddonOrder)
         val isInitiallyLoading = initialGroups.any { it.isLoading }
-        slot.state.setIfCurrent(generation, StreamsUiState(
+        slot.publish(generation, StreamsUiState(
             groups = initialGroups,
             activeAddonIds = initialGroups.map { it.addonId }.toSet(),
             installedAddonIds = streamAddons.map { it.addonId }.toSet(),
@@ -297,15 +267,12 @@ object PlayerStreamsRepository {
             environment = environment,
         )
         val searchProfileId = StreamSearchEnvironment.profileId()
-        slot.searchKey = searchTargets.key(searchProfileId)
-        slot.imdbVideoId = imdbVideoId
-
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val installedAddonIds = streamAddons.map { it.addonId }.toSet()
             val installedAddonNames = installedAddonOrder.toSet()
 
             fun updateIfCurrent(transform: (StreamsUiState) -> StreamsUiState) {
-                slot.state.updateIfCurrent(generation, transform)
+                slot.updateIfCurrent(generation, transform)
             }
 
             // W4 (upstream 8fba6c71e / 4c414a5f4): the fan-out and the debrid cache check run once
@@ -327,9 +294,6 @@ object PlayerStreamsRepository {
             // the current world instead of settling on an empty list (see StreamsRepository).
             if (rebuild && worldRetries < STREAM_SEARCH_MAX_WORLD_RETRIES) {
                 ActiveProfileProvider.transition.first { !it.changing }
-                if (slot.state.generation != generation) return@launch
-                slot.requestKey = null
-                slot.job = null
                 fetchStreams(
                     type = type,
                     videoId = videoId,
@@ -340,6 +304,7 @@ object PlayerStreamsRepository {
                     imdbVideoId = imdbVideoId,
                     remapAttempted = remapAttempted,
                     worldRetries = worldRetries + 1,
+                    reentry = generation,
                 )
                 return@launch
             }
@@ -349,7 +314,7 @@ object PlayerStreamsRepository {
 
             launch {
                 DirectDebridStreamPreparer.prepare(
-                    streams = slot.state.value.groups
+                    streams = slot.value.groups
                         .filter { it.addonId in installedAddonIds }
                         .flatMap { it.streams },
                     season = season,
@@ -370,7 +335,7 @@ object PlayerStreamsRepository {
                 }
             }
         }
-        slot.job = job
+        if (slot.attach(generation, job, searchTargets.key(searchProfileId), imdbVideoId)) job.start()
     }
 }
 

@@ -104,7 +104,7 @@ class StreamSearchWorldTest {
     )
 
     /** A non-empty add-on that matches the request, so every builder reaches the store with a built environment. */
-    private val addons: List<ManagedAddon> = listOf(SearchFixtures.managedAddon("a"))
+    private var addons: List<ManagedAddon> = listOf(SearchFixtures.managedAddon("a"))
 
     @BeforeTest
     fun setUp() {
@@ -155,6 +155,30 @@ class StreamSearchWorldTest {
     @Test
     fun theInPlayerListRebuildsALoadAtMostThreeTimes() = runTest {
         PlayerStreamsRepository.loadEpisodeStreams(type = "series", videoId = EPISODE, season = 1, episode = 1)
+        val terminal = awaitTerminal(PlayerStreamsRepository.episodeStreamsState)
+        assertEquals(4, attempts(), "one attempt and three rebuilds, no fifth")
+        assertNothingRan(terminal)
+    }
+
+    /** The id lookup's second pass is the same load: it does not start its own count. */
+    private fun requireTheLookup() {
+        addons = listOf(SearchFixtures.managedAddon("a", idPrefixes = listOf("tt")))
+        StreamSearchEnvironment.imdbIdFor = { tmdbId, _ -> "tt$tmdbId" }
+    }
+
+    @Test
+    fun thePickerRebuildsALookedUpLoadAtMostThreeTimes() = runTest {
+        requireTheLookup()
+        StreamsRepository.load(type = "series", videoId = "tmdb:1:1:1", season = 1, episode = 1)
+        val terminal = awaitTerminal(StreamsRepository.uiState)
+        assertEquals(4, attempts(), "one attempt and three rebuilds, no fifth")
+        assertNothingRan(terminal)
+    }
+
+    @Test
+    fun theInPlayerListRebuildsALookedUpLoadAtMostThreeTimes() = runTest {
+        requireTheLookup()
+        PlayerStreamsRepository.loadEpisodeStreams(type = "series", videoId = "tmdb:1:1:1", season = 1, episode = 1)
         val terminal = awaitTerminal(PlayerStreamsRepository.episodeStreamsState)
         assertEquals(4, attempts(), "one attempt and three rebuilds, no fifth")
         assertNothingRan(terminal)
