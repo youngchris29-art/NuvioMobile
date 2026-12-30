@@ -32,6 +32,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -375,9 +376,11 @@ class StreamReentryRaceTest {
         surface.load(TITLE_1)
         awaitIdle()
         assertEquals(1, store.startedCount)
+        val settled = surface.state.value
         surface.load(TITLE_1)
         awaitIdle()
         assertEquals(1, store.startedCount, "a held search: the repeat is skipped")
+        assertSame(settled, surface.state.value, "not taken over and joined again")
         atNextClockRead = { store.dropPluginSessions() }            // inside isHeld, before it answers
         surface.load(TITLE_1)
         awaitIdle()
