@@ -634,6 +634,63 @@ class TitleFormatProbeTest {
         assertEquals(fetchesBefore + 1, rig.fetcher.fetched.size, "a partial picker answer must not be a cache hit")
     }
 
+    /** A picker search that ended early: [streams] arrived from one source, another never answered. */
+    private fun interruptedPickerState(vararg streams: StreamItem): StreamsUiState {
+        val pending = AddonStreamGroup(addonName = "late", addonId = "addon:late", streams = emptyList(), interrupted = true)
+        if (streams.isEmpty()) return StreamsUiState(requestToken = token(manual = true), groups = listOf(pending))
+        return pickerState(token(manual = true), *streams).let { it.copy(groups = it.groups + pending) }
+    }
+
+    @Test
+    fun anInterruptedEmptyPickerSearchChangesNothing() = runTest {
+        val rig = rig("a1")
+        rig.fetcher.behavior = { awaitCancellation() }
+        rig.engine.start(movie)
+        runCurrent()
+        val before = rig.engine.state(movie)
+
+        rig.picker.value = interruptedPickerState()
+        runCurrent()
+        assertEquals(before, rig.engine.state(movie))
+    }
+
+    @Test
+    fun anInterruptedEmptyPickerSearchIsNotCached() = runTest {
+        val rig = rig("a1")
+        rig.fetcher.behavior = { awaitCancellation() }
+        rig.engine.start(movie)
+        runCurrent()
+        rig.engine.cancel(movie)
+        runCurrent()
+
+        rig.picker.value = interruptedPickerState()
+        runCurrent()
+        rig.fetcher.behavior = { listOf(stream("a1", fourKDv)) }
+        rig.engine.start(movie)
+        settle()
+        assertEquals(2, rig.fetcher.fetched.size, "an interrupted search must not read as \"no formats\"")
+        assertEquals(listOf(UHD_4K, DOLBY_VISION), rig.badges())
+    }
+
+    @Test
+    fun anInterruptedPartialPickerAnswerShowsButIsNotCached() = runTest {
+        val rig = rig("a1")
+        rig.fetcher.behavior = { awaitCancellation() }
+        rig.engine.start(movie)
+        runCurrent()
+        rig.engine.cancel(movie)
+        runCurrent()
+
+        rig.picker.value = interruptedPickerState(stream("picker", fourKDv))
+        runCurrent()
+        assertEquals(listOf(UHD_4K, DOLBY_VISION), rig.badges())
+
+        rig.engine.start(movie)
+        runCurrent()
+        assertEquals(2, rig.fetcher.fetched.size, "an interrupted answer must not be a cache hit")
+        assertEquals(listOf(UHD_4K, DOLBY_VISION), rig.badges())
+    }
+
     @Test
     fun aPickerThatSettledBeforeStartIsFolded() = runTest {
         val rig = rig("a1")

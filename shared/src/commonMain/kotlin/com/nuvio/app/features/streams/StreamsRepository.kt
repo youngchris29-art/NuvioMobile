@@ -539,9 +539,7 @@ object StreamsRepository {
             if (!current.isAnyLoading && current.groups.none { it.isLoading }) {
                 current
             } else {
-                val updatedGroups = current.groups.map { group ->
-                    if (group.isLoading) group.copy(isLoading = false) else group
-                }
+                val updatedGroups = current.groups.map { it.settledUnanswered() }
                 current.copy(
                     groups = updatedGroups,
                     isAnyLoading = false,

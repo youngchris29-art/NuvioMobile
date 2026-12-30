@@ -711,10 +711,14 @@ private fun StreamLoadCompletion.hasUnknownDebridState(): Boolean =
     this is StreamLoadCompletion.Addon &&
         group.streams.any { it.debridCacheStatus?.state == StreamDebridCacheState.UNKNOWN }
 
-/** Ends the loading state of sources a dropped search never reported (upstream). */
+/** This source as its search left it: one still loading never answered. */
+internal fun AddonStreamGroup.settledUnanswered(): AddonStreamGroup =
+    if (isLoading) copy(isLoading = false, interrupted = true) else this
+
+/** Ends the loading state of sources a dropped search never reported (upstream), and marks them. */
 internal fun StreamsUiState.withoutPendingGroups(): StreamsUiState {
     if (groups.none { it.isLoading } && !isAnyLoading) return this
-    val settled = groups.map { group -> if (group.isLoading) group.copy(isLoading = false) else group }
+    val settled = groups.map { it.settledUnanswered() }
     return copy(
         groups = settled,
         isAnyLoading = false,

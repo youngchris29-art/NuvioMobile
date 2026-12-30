@@ -357,6 +357,8 @@ data class AddonStreamGroup(
      * setting off shows exactly these). Lets the picker say why an add-on's list is empty.
      */
     val cachedOnlyHiddenCount: Int = 0,
+    /** The search ended before this source answered, so an empty list here is not its answer. */
+    val interrupted: Boolean = false,
 ) {
     // Keeps the five-argument form the tvOS tests and bridge code construct with: Kotlin/Native
     // exports no default values to Swift.
@@ -383,6 +385,9 @@ enum class StreamsEmptyStateReason {
     IncompatibleContentId,
     NoStreamsFound,
     StreamFetchFailed,
+
+    /** No stream arrived, and the search ended before every source had answered. */
+    SearchInterrupted,
 }
 
 data class StreamsUiState(

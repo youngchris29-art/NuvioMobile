@@ -189,6 +189,8 @@ fun List<AddonStreamGroup>.toEmptyStateReason(anyLoading: Boolean): StreamsEmpty
     if (anyLoading || any { it.streams.isNotEmpty() }) {
         return null
     }
+    // A source that never answered may have had streams: nothing else can be said of the search.
+    if (any { it.interrupted }) return StreamsEmptyStateReason.SearchInterrupted
 
     return if (isNotEmpty() && all { !it.error.isNullOrBlank() }) {
         StreamsEmptyStateReason.StreamFetchFailed

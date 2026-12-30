@@ -1263,7 +1263,9 @@ private fun EmptyStateBlock(
             message = stringResource(Res.string.streams_empty_no_stream_addon_message)
         }
 
-        StreamsEmptyStateReason.StreamFetchFailed -> {
+        // tvOS has its own text for an interrupted search; the closest one here is the failed load.
+        StreamsEmptyStateReason.StreamFetchFailed,
+        StreamsEmptyStateReason.SearchInterrupted -> {
             title = stringResource(Res.string.streams_empty_load_failed_title)
             message = stringResource(Res.string.streams_empty_load_failed_message)
         }

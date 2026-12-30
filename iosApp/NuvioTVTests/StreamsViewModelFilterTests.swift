@@ -25,10 +25,11 @@ final class StreamsViewModelFilterTests: XCTestCase {
         AddonStreamGroup(addonName: name, addonId: id, streams: streams, isLoading: loading, error: error)
     }
 
-    private func state(_ groups: [AddonStreamGroup], filter: String?, loading: Bool) -> StreamsUiState {
+    private func state(_ groups: [AddonStreamGroup], filter: String?, loading: Bool,
+                       reason: StreamsEmptyStateReason? = nil) -> StreamsUiState {
         StreamsUiState(
             requestToken: "t", groups: groups, activeAddonIds: [], installedAddonIds: [],
-            selectedFilter: filter, isAnyLoading: loading, emptyStateReason: nil, autoPlayStream: nil,
+            selectedFilter: filter, isAnyLoading: loading, emptyStateReason: reason, autoPlayStream: nil,
             autoPlayCandidates: [], isDirectAutoPlayFlow: false, showDirectAutoPlayOverlay: false,
             overlayMessage: nil
         )
@@ -99,10 +100,79 @@ final class StreamsViewModelFilterTests: XCTestCase {
         XCTAssertNil(vm.emptyReasonHint)
     }
 
+    // MARK: - A search that ended before every source answered
+
+    private static let interruptedText = "The source search didn\u{2019}t finish. Refresh to try again."
+
+    /// A source the search never heard from.
+    private func interrupted(_ name: String, id: String, hidden: Int32 = 0) -> AddonStreamGroup {
+        AddonStreamGroup(addonName: name, addonId: id, streams: [], isLoading: false, error: nil,
+                         cachedOnlyHiddenCount: hidden, interrupted: true)
+    }
+
+    private func emptyTexts(_ groups: [AddonStreamGroup], filter: String?,
+                            reason: StreamsEmptyStateReason? = nil) -> [String?] {
+        let vm = StreamsViewModel(type: "movie", videoId: "tt1")
+        vm.apply(state(groups, filter: filter, loading: false, reason: reason))
+        return [vm.emptyReason, vm.emptyReasonHint]
+    }
+
+    /// Each chip speaks for its own source, whatever the reason of the whole search says.
+    func testEachChipOfAnInterruptedSearchSpeaksForItsOwnSource() {
+        let groups = [group("Quiet", id: "quiet", streams: []),
+                      interrupted("Late", id: "late"),
+                      group("AIO", id: "aio", streams: [], error: "HTTP 502")]
+        let reason = StreamsEmptyStateReason.searchinterrupted
+        XCTAssertEqual(emptyTexts(groups, filter: "quiet", reason: reason), ["Quiet returned no playable sources.", nil])
+        XCTAssertEqual(emptyTexts(groups, filter: "late", reason: reason), [Self.interruptedText, nil])
+        XCTAssertEqual(emptyTexts(groups, filter: "aio", reason: reason), ["AIO couldn\u{2019}t be reached.", "HTTP 502"])
+        XCTAssertEqual(emptyTexts(groups, filter: nil, reason: reason), [Self.interruptedText, nil])
+    }
+
+    /// No reason for the whole search (streams arrived), yet the selected source never answered.
+    func testAnInterruptedChipSaysSoWhileOtherSourcesHaveStreams() {
+        let groups = fanOut() + [interrupted("Late", id: "late")]
+        XCTAssertEqual(emptyTexts(groups, filter: "late"), [Self.interruptedText, nil])
+        XCTAssertEqual(emptyTexts(groups, filter: nil), [nil, nil], "the other sources' rows are listed")
+        let vm = StreamsViewModel(type: "movie", videoId: "tt1")
+        vm.apply(state(groups, filter: nil, loading: false))
+        XCTAssertEqual(vm.sourceChips.map(\.interrupted), [false, false, false, true])
+    }
+
+    /// The rows above the new text keep their place: hidden links, then streams that cannot play.
+    func testHiddenAndUnplayableStreamsComeBeforeTheInterruptedText() {
+        let hidden = [interrupted("Late", id: "late", hidden: 3)]
+        XCTAssertEqual(emptyTexts(hidden, filter: "late").first, "3 uncached sources hidden by Cached Sources Only.")
+        XCTAssertEqual(emptyTexts(hidden, filter: nil, reason: .searchinterrupted).first,
+                       "3 uncached sources hidden by Cached Sources Only.")
+
+        let torrentOnly = group("Comet", id: "comet", streams: [stream("C", infoHash: "feedface", addonId: "comet")])
+        let finished = emptyTexts([torrentOnly], filter: nil)
+        XCTAssertNotNil(finished[0])
+        XCTAssertEqual(emptyTexts([torrentOnly, interrupted("Late", id: "late")], filter: nil), finished)
+    }
+
+    func testEveryOtherReasonKeepsItsText() {
+        let empty = [group("Quiet", id: "quiet", streams: [])]
+        XCTAssertEqual(emptyTexts(empty, filter: nil, reason: .nostreamsfound), ["No streams found for this title.", nil])
+        XCTAssertEqual(emptyTexts(empty, filter: nil, reason: .streamfetchfailed), ["Stream lookup failed.", nil])
+        XCTAssertEqual(emptyTexts([], filter: nil, reason: .noaddonsinstalled),
+                       ["No addons installed.", "Add one in the Add-ons tab."])
+    }
+
+    func testTheInterruptedTextIsTranslated() throws {
+        for language in ["de", "es", "fr", "it", "vi"] {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(path: path))
+            XCTAssertNotEqual(bundle.localizedString(forKey: Self.interruptedText, value: nil, table: nil),
+                              Self.interruptedText, language)
+        }
+    }
+
     func testCachedOnlyHidingEverythingExplainsItself() {
         let hidden = AddonStreamGroup(
             addonName: "AIO", addonId: "addon:aio", streams: [], isLoading: false, error: nil,
-            cachedOnlyHiddenCount: 3
+            cachedOnlyHiddenCount: 3, interrupted: false
         )
         let vm = StreamsViewModel(type: "movie", videoId: "tt1")
         vm.apply(state([hidden], filter: nil, loading: false))

@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
@@ -224,6 +225,64 @@ class StreamsSessionSharingTest {
         await(StreamsRepository.uiState, settled)
 
         assertEquals(2, store.startedCount)
+    }
+
+    /** Drops the search [load] started once both add-ons are asked and neither has answered. */
+    private suspend fun droppedBeforeAnyAnswer(flow: StateFlow<StreamsUiState>, load: () -> Unit): StreamsUiState {
+        val asked = fetcher.addonFetches.size
+        fetcher.hold("a")
+        fetcher.hold("b")
+        load()
+        withContext(Dispatchers.Default) {
+            withTimeout(10_000) { while (fetcher.addonFetches.size < asked + 2) delay(5) }
+        }
+        store.clear()
+        return await(flow, settled)
+    }
+
+    @Test
+    fun r12ASearchDroppedBeforeAnyAnswerDidNotFinish() = runTest {
+        val picker = droppedBeforeAnyAnswer(StreamsRepository.uiState) {
+            StreamsRepository.load(type = "series", videoId = EPISODE, season = 1, episode = 1)
+        }
+        val player = droppedBeforeAnyAnswer(PlayerStreamsRepository.episodeStreamsState) {
+            PlayerStreamsRepository.loadEpisodeStreams(type = "series", videoId = EPISODE, season = 1, episode = 1)
+        }
+        for (dropped in listOf(picker, player)) {
+            assertEquals(StreamsEmptyStateReason.SearchInterrupted, dropped.emptyStateReason)
+            assertEquals(listOf(true, true), dropped.groups.map { it.interrupted })
+        }
+    }
+
+    @Test
+    fun r13ASearchDroppedAfterAStreamMarksOnlyTheSourceThatDidNotAnswer() = runTest {
+        fetcher.hold("b")
+        StreamsRepository.load(type = "series", videoId = EPISODE, season = 1, episode = 1)
+        await(StreamsRepository.uiState) { state -> state.labels() == listOf("a-$EPISODE") }
+        store.clear()
+
+        val dropped = await(StreamsRepository.uiState, settled)
+        assertEquals(null, dropped.emptyStateReason, "there is a stream to show")
+        assertEquals(listOf(false, true), dropped.groups.map { it.interrupted })
+
+        // The next search answers, so nothing of the dropped one stays marked.
+        StreamsRepository.load(type = "series", videoId = EPISODE, season = 1, episode = 1)
+        val again = await(StreamsRepository.uiState) { state -> state.labels().size == 2 }
+        assertEquals(listOf(false, false), again.groups.map { it.interrupted })
+    }
+
+    @Test
+    fun r14ACancelledPickerMarksTheSourcesThatDidNotAnswer() = runTest {
+        fetcher.answer = { Result.success(emptyList()) }
+        fetcher.hold("b")
+        StreamsRepository.load(type = "series", videoId = EPISODE, season = 1, episode = 1)
+        await(StreamsRepository.uiState) { state -> state.groups.any { !it.isLoading } }
+        StreamsRepository.cancelLoading()
+
+        val cancelled = StreamsRepository.uiState.value
+        assertFalse(cancelled.isAnyLoading)
+        assertEquals(listOf(false, true), cancelled.groups.map { it.interrupted })
+        assertEquals(StreamsEmptyStateReason.SearchInterrupted, cancelled.emptyStateReason)
     }
 
     private companion object {

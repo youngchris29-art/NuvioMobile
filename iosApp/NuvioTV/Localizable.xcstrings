@@ -55136,6 +55136,40 @@
         }
       }
     },
+    "The source search didn’t finish. Refresh to try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Quellensuche wurde nicht abgeschlossen. Aktualisiere, um es erneut zu versuchen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La búsqueda de fuentes no terminó. Actualiza para volver a intentarlo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La recherche de sources n’a pas abouti. Actualisez pour réessayer."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La ricerca delle sorgenti non è stata completata. Aggiorna per riprovare."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tìm kiếm nguồn chưa hoàn tất. Hãy làm mới để thử lại."
+          }
+        }
+      }
+    },
     "The tvOS version installed on this Apple TV.": {
       "localizations": {
         "de": {

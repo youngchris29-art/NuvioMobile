@@ -749,7 +749,8 @@ final class StreamsViewModel: ObservableObject {
                 name: entry.group.addonName,
                 count: entry.playable.count,
                 isLoading: entry.group.isLoading,
-                error: { let e: String? = entry.group.error; return (e ?? "").isEmpty ? nil : e }()
+                error: { let e: String? = entry.group.error; return (e ?? "").isEmpty ? nil : e }(),
+                interrupted: entry.group.interrupted
             )
         }
         if chips != sourceChips { sourceChips = chips }
@@ -1018,12 +1019,18 @@ final class StreamsViewModel: ObservableObject {
     }
 
     /// P2: the empty state for one selected add-on: its failure (the shared `error` as the hint),
-    /// or simply nothing playable from it.
+    /// a search that ended before it answered, or simply nothing playable from it.
     static func describeFilteredSource(_ chip: SourceChip) -> (String, String?) {
         if let error = chip.error, !error.isEmpty {
             return (String(localized: "\(chip.name) couldn\u{2019}t be reached."), error)
         }
+        if chip.interrupted { return (searchInterruptedText, nil) }
         return (String(localized: "\(chip.name) returned no playable sources."), nil)
+    }
+
+    /// The search ended before a source answered, so "no sources" would be a guess.
+    private static var searchInterruptedText: String {
+        String(localized: "The source search didn\u{2019}t finish. Refresh to try again.")
     }
 
     /// BUG-74: `NoCompatibleAddons` used to assert "only a metadata catalog (Cinemeta) is set up",
@@ -1046,6 +1053,8 @@ final class StreamsViewModel: ObservableObject {
             return (String(localized: "No streams found for this title."), nil)
         case "StreamFetchFailed":
             return (String(localized: "Stream lookup failed."), nil)
+        case "SearchInterrupted":
+            return (searchInterruptedText, nil)
         default:
             return (String(localized: "No playable streams. Install a streaming addon, or connect a debrid account in Settings \u{2192} Services \u{2192} Debrid to play torrent results."), nil)
         }

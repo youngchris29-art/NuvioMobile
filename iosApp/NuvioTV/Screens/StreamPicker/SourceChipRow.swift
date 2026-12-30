@@ -12,6 +12,8 @@ nonisolated struct SourceChip: Equatable, Identifiable {
     let isLoading: Bool
     /// The shared group's `error` (P0.2): the add-on answered with a failure. nil otherwise.
     let error: String?
+    /// The search ended before this add-on answered.
+    var interrupted = false
 
     var hasError: Bool { !(error ?? "").isEmpty }
 }

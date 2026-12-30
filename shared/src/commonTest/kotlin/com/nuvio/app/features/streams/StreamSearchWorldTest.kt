@@ -160,6 +160,24 @@ class StreamSearchWorldTest {
         assertNothingRan(terminal)
     }
 
+    /** Nobody was asked, so neither list may say that nothing was found. */
+    private fun assertItSaysTheSearchDidNotFinish(terminal: StreamsUiState) {
+        assertEquals(StreamsEmptyStateReason.SearchInterrupted, terminal.emptyStateReason)
+        assertTrue(terminal.groups.all { it.interrupted }, "no source answered")
+    }
+
+    @Test
+    fun thePickerSaysTheSearchDidNotFinishAfterTheFourthRefusal() = runTest {
+        StreamsRepository.load(type = "series", videoId = EPISODE, season = 1, episode = 1)
+        assertItSaysTheSearchDidNotFinish(awaitTerminal(StreamsRepository.uiState))
+    }
+
+    @Test
+    fun theInPlayerListSaysTheSearchDidNotFinishAfterTheFourthRefusal() = runTest {
+        PlayerStreamsRepository.loadEpisodeStreams(type = "series", videoId = EPISODE, season = 1, episode = 1)
+        assertItSaysTheSearchDidNotFinish(awaitTerminal(PlayerStreamsRepository.episodeStreamsState))
+    }
+
     /** The id lookup's second pass is the same load: it does not start its own count. */
     private fun requireTheLookup() {
         addons = listOf(SearchFixtures.managedAddon("a", idPrefixes = listOf("tt")))
