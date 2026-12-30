@@ -1350,20 +1350,34 @@ final class PlayerTransportUITests: XCTestCase {
         XCTAssertEqual(ledger(app)["mctl"], "2", "a third controller appeared: \(ledgerText(app))")
     }
 
-    /// M4: Play then Pause during the fresh start: it ends paused at held.
+    /// M4: Play then Pause during the fresh start: it ends paused where the Pause left it. The film plays between
+    /// the two presses, and a press takes about a quarter of a second itself, so the distance from held is
+    /// judged against the measured time between them, not a fixed one.
     func testMpvPlayThenPauseDuringStartEndsPaused() throws {
         let app = try launch(extra: cycle(atSec: 8, awaySec: 3))
         XCTAssertNotNil(waitFreshAppears(app), "the fresh controller never appeared: \(probeText(app))")
+        let playAt = ProcessInfo.processInfo.systemUptime
         remote.press(.playPause)
         Thread.sleep(forTimeInterval: 0.25)
+        let pauseAt = ProcessInfo.processInfo.systemUptime
         remote.press(.playPause)
+        let gap = pauseAt - playAt
         XCTAssertTrue(waitReturn(app, timeout: 40), "the fresh controller never settled: \(probeText(app)) \(ledgerText(app))")
-        let p = probe(app)
-        print("[ReturnLeg] M4 \(probeText(app))")
-        let held = try XCTUnwrap(heldSec(p), "no held position: \(probeText(app))")
-        XCTAssertEqual(p["paused"], "1", "Play then Pause did not end paused: \(probeText(app))")
-        XCTAssertEqual(posOf(p), held, accuracy: 0.5, "not at held: \(probeText(app))")
-        assertStaysPaused(app, at: held, "M4")
+        let settledText = probeText(app)
+        let settled = probe(app)
+        Thread.sleep(forTimeInterval: 2.0)
+        let later = probe(app)
+        let first = posOf(settled), second = posOf(later)
+        let held = try XCTUnwrap(heldSec(settled), "no held position: \(settledText)")
+        // Both readings are in every message, so a failure can be read from the gate summary alone.
+        let facts = String(format: "gap=%.2f held=%.2f first=%.1f second=%.1f", gap, held, first, second)
+        print("[ReturnLeg] M4 \(facts) \(settledText)")
+        XCTAssertLessThanOrEqual(gap, 1.5, "the two presses came too far apart to judge the player: \(facts)")
+        XCTAssertEqual(settled["paused"], "1", "Play then Pause did not end paused: \(facts) \(settledText)")
+        XCTAssertGreaterThanOrEqual(first, held - 0.5, "paused before held: \(facts)")
+        XCTAssertLessThanOrEqual(first, held + gap + 0.25, "played on after the Pause: \(facts)")
+        XCTAssertEqual(later["paused"], "1", "did not stay paused: \(facts)")
+        XCTAssertEqual(second, first, accuracy: 0.15, "the position moved while paused: \(facts)")
     }
 
     /// M5: the cycle runs right after the load is issued (`loadIssued`), 40 s away, on an auto-play launch with
