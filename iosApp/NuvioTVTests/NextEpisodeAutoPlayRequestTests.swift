@@ -13,8 +13,8 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
         var loads: [String] = []
         var clears = 0
         var callbacks: [(StreamsUiState) -> Void] = []
-        /// What the shared streams flow holds, for a watcher that replays it.
-        var flow: StreamsUiState?
+        /// The shared streams flow, for an engine made with `replaysTheFlow`; nil: plain spies.
+        var flow: SharedFlow?
         var played: [PlaybackContext] = []
         var choices: [UUID] = []
         var abandoned: [UUID] = []
@@ -22,6 +22,51 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
         var ends: [ViewerChoiceEnd] = []
         /// The source list's deadline, released by the test.
         var deadlines: [CheckedContinuation<Void, Never>] = []
+    }
+
+    /// `PlayerStreamsRepository`'s episode slot as the engine sees it: a load of the request it
+    /// already holds keeps what it has, another request starts empty and loading, a clear drops
+    /// everything, and a new watcher is given the current state at once.
+    @MainActor
+    private final class SharedFlow {
+        private(set) var key: String?
+        private(set) var state: StreamsUiState
+        private let empty: StreamsUiState
+        private let loading: StreamsUiState
+        private var watcher: ((StreamsUiState) -> Void)?
+
+        init(empty: StreamsUiState, loading: StreamsUiState) {
+            self.empty = empty
+            self.loading = loading
+            state = empty
+        }
+
+        func load(_ request: String) {
+            guard request != key else { return }
+            key = request
+            publish(loading)
+        }
+
+        func clear() {
+            key = nil
+            publish(empty)
+        }
+
+        func watch(_ callback: @escaping (StreamsUiState) -> Void) {
+            watcher = callback
+            callback(state)
+        }
+
+        /// The sources of `request` answer; an answer to anything else is dropped.
+        func answer(_ request: String, _ value: StreamsUiState) {
+            guard request == key else { return }
+            publish(value)
+        }
+
+        private func publish(_ value: StreamsUiState) {
+            state = value
+            watcher?(value)
+        }
     }
 
     private var owner: AddonRequestTestOwner!
@@ -42,11 +87,11 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
                                             watchStreams: { callback in recorder.callbacks.append(callback); return nil })
         hooks.addonRequest = owner.seams
         if replaysTheFlow {
-            hooks.watchStreams = { callback in
-                recorder.callbacks.append(callback)
-                if let now = recorder.flow { callback(now) }
-                return nil
-            }
+            let flow = SharedFlow(empty: state(), loading: state(loading: true))
+            recorder.flow = flow
+            hooks.loadStreams = { _, videoId, _, _ in recorder.loads.append(videoId); flow.load(videoId) }
+            hooks.clearStreams = { recorder.clears += 1; flow.clear() }
+            hooks.watchStreams = { callback in flow.watch(callback); return nil }
         }
         if let resolveDebrid { hooks.resolveDebrid = resolveDebrid }
         if resolvesThroughDebrid { hooks.resolvesThroughDebrid = { _ in true } }
@@ -287,30 +332,30 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
         engine.stop()
     }
 
-    /// The search starts without the last list and takes the current one from the flow, which replays
-    /// it to a new watcher: a preload that had finished, and one still loading (nothing yet, then
-    /// the rows).
+    /// The search starts without the last list and takes the preload's from the flow: one that had
+    /// finished, and one still loading (joined: nothing yet, then the rows).
+    /// Break: clear the flow before the search loads, or search under another id → nothing plays.
     func testASearchPicksFromTheReplayedPreload() async {
         for finished in [true, false] {
             owner = AddonRequestTestOwner()
             recorder = Recorder()
             let engine = makeEngine(replaysTheFlow: true)
             await preload(engine)
-            recorder.flow = finished ? rows(["A"], loading: false) : rows([String](), loading: true)
-            jump(engine)                                   // plays as soon as a source is ready
-            await settleSearch(engine)
+            if finished { recorder.flow?.answer("tt1:1:2", rows(["A"], loading: false)) }
+            await searchAtTheThreshold(engine)
             if !finished {
                 XCTAssertEqual(engine.phase, .searching, "joined: nothing to pick from yet")
-                emit(rows(["A"], loading: false))
+                recorder.flow?.answer("tt1:1:2", rows(["A"], loading: false))
             }
-            await waitForPlay()
+            await playNowAndWait(engine)
             XCTAssertEqual(recorder.played.map(\.url.lastPathComponent), ["A.mkv"], "finished=\(finished)")
+            assertTheSearchKeptThePreload("finished=\(finished)")
             engine.stop()
         }
     }
 
-    /// A pick that fails to resolve walks on over the list the search started from, the replayed
-    /// one. Break: forget the list after the watcher is installed → nothing further is played.
+    /// A pick that fails to resolve walks on over the list the search started from, the preload's.
+    /// Break: forget the list after the watcher is installed → nothing further is played.
     func testAFailedPickWalksOnOverTheReplayedPreload() async {
         var resolved: [String] = []
         let engine = makeEngine(replaysTheFlow: true, resolvesThroughDebrid: true, resolveDebrid: { stream, _, _ in
@@ -318,14 +363,20 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
             throw ResolveFailed()
         })
         await preload(engine)
-        recorder.flow = rows([torrentRow("A"), torrentRow("C"), row("B")], loading: true)
-        jump(engine)
-        await settleSearch(engine)
+        recorder.flow?.answer("tt1:1:2", rows([torrentRow("A"), torrentRow("C"), row("B")], loading: true))
+        await searchAtTheThreshold(engine)
         engine.selectForTesting(torrentRow("A"))
-        await waitForPlay()
+        await playNowAndWait(engine)
         XCTAssertEqual(resolved.first, "A")
         XCTAssertEqual(recorder.played.map(\.url.lastPathComponent), ["B.mkv"])
+        assertTheSearchKeptThePreload()
         engine.stop()
+    }
+
+    /// The preload and the search asked for the same episode, and nothing emptied the flow between.
+    private func assertTheSearchKeptThePreload(_ message: String = "", line: UInt = #line) {
+        XCTAssertEqual(recorder.loads, ["tt1:1:2", "tt1:1:2"], message, line: line)
+        XCTAssertEqual(recorder.clears, 0, message, line: line)
     }
 
     private func preload(_ engine: NextEpisodeEngine) async {
@@ -336,7 +387,16 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
         await task?.value
     }
 
-    private func waitForPlay() async {
+    /// The automatic search near the end of the episode; a jump would drop the preload's list.
+    private func searchAtTheThreshold(_ engine: NextEpisodeEngine) async {
+        engine.onProgress(positionSec: 2399, durationSec: 2400)
+        XCTAssertEqual(engine.phase, .searching)
+        await settleSearch(engine)
+    }
+
+    private func playNowAndWait(_ engine: NextEpisodeEngine) async {
+        await drainMainActor()
+        XCTAssertTrue(engine.playNow(), "a source was picked")
         for _ in 0..<200 where recorder.played.isEmpty { try? await Task.sleep(nanoseconds: 10_000_000) }
     }
 
