@@ -28,12 +28,13 @@ internal class TraktRequestLimits(internal var nowEpochMs: () -> Long = TraktPla
     /** Records a 420 or 429 against the credential that SENT the request. Other statuses do nothing. */
     fun record(credential: TraktCredential, status: Int, headers: Map<String, String>) {
         if (status != 420 && status != 429) return
-        val now = nowEpochMs()
         val retryAfter = headers.entries.firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }?.value
-        val until = now + retryAfterDelayMillis(retryAfter, now, fallbackDelayMs = DEFAULT_WAIT_MS)
-            .coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
         val key = Key(credential.slot, credential.account, credential.accountSlug)
         synchronized(lock) {
+            // Read inside the lock: an older time would take another record's window for a clock moved back.
+            val now = nowEpochMs()
+            val until = now + retryAfterDelayMillis(retryAfter, now, fallbackDelayMs = DEFAULT_WAIT_MS)
+                .coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
             windows.entries.removeAll { !it.value.covers(now) }
             val current = windows[key]
             if (current == null || current.until < until) windows[key] = Window(now, until)
@@ -42,9 +43,9 @@ internal class TraktRequestLimits(internal var nowEpochMs: () -> Long = TraktPla
 
     /** An unknown Trakt user on either side may be the limited one. */
     fun isLimited(credential: TraktCredential): Boolean {
-        val now = nowEpochMs()
         val slug = credential.accountSlug
         return synchronized(lock) {
+            val now = nowEpochMs()
             windows.any { (key, window) ->
                 key.slot == credential.slot &&
                     key.account == credential.account &&
