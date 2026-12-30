@@ -83,7 +83,8 @@ internal class GenerationalStreamsState(initial: StreamsUiState = StreamsUiState
                 sameRequest = current.load.requestKey == requestKey,
                 hasContent = current.state.groups.isNotEmpty() || current.state.emptyStateReason != null ||
                     current.state.isAnyLoading,
-                served = served,
+                // Cut short, so not the search held under the same key now (one that replaced it).
+                served = served && !current.state.groups.searchOutcome(current.state.isAnyLoading).isUnfinished,
             )
             val answer = observed?.takeIf { it.generation == current.generation && it.load == current.load }
             if (answer == null && decide(served = true) != decide(served = false)) {

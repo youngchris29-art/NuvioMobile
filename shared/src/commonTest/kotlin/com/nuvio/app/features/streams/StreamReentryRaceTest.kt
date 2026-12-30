@@ -272,6 +272,46 @@ class StreamReentryRaceTest {
     @Test
     fun anEpisodeListLoadBegunBeforeAProfileChangePublishesNothingAfterIt() = aLoadBegunBeforeAChangePublishesNothing(episodeList)
 
+    // MARK: between the takeover and the placeholders
+
+    /**
+     * A load that continues itself is still loading: an empty state that is not would read as a
+     * finished search (Up Next ends on it). [builderRead] is the re-entry's own builder, after its claim.
+     */
+    private suspend fun assertStillLoadingAt(builderRead: Int, surface: Surface, videoId: String) {
+        var between: StreamsUiState? = null
+        atAddonRead = builderRead to { between = surface.state.value }
+        surface.load(videoId)
+        awaitIdle()
+        assertEquals(emptyList(), between?.groups, "taken over, no placeholders yet")
+        assertEquals(true, between?.isAnyLoading)
+        assertEquals(listOf("a-", "b-"), surface.state.value.labels().map { it.take(2) }, "and it ended on its sources")
+    }
+
+    @Test
+    fun aRebuildingPickerIsStillLoading() = runTest {
+        refuseTheFirstSearch()
+        assertStillLoadingAt(builderRead = 5, picker, TITLE_1)
+    }
+
+    @Test
+    fun aRebuildingEpisodeListIsStillLoading() = runTest {
+        refuseTheFirstSearch()
+        assertStillLoadingAt(builderRead = 5, episodeList, TITLE_1)
+    }
+
+    @Test
+    fun aPickerWhoseLookupReturnedIsStillLoading() = runTest {
+        requireTheLookup()
+        assertStillLoadingAt(builderRead = 4, picker, TMDB_TITLE)
+    }
+
+    @Test
+    fun anEpisodeListWhoseLookupReturnedIsStillLoading() = runTest {
+        requireTheLookup()
+        assertStillLoadingAt(builderRead = 4, episodeList, TMDB_TITLE)
+    }
+
     // MARK: the chip
 
     private fun aChipPickedDuringTheSetUpStays(surface: Surface) = runTest {

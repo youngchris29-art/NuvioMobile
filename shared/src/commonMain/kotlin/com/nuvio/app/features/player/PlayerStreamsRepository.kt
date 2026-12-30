@@ -131,7 +131,7 @@ object PlayerStreamsRepository {
             requestKey = requestKey,
             forceRefresh = forceRefresh,
             observe = { load -> load.isStillServed(type, videoId, season, episode, pluginUiState) },
-            fresh = { StreamsUiState() },
+            fresh = { StreamsUiState(isAnyLoading = reentry != null) },     // a restarted search never looks finished
         ) ?: return
 
         val streamBadgeRules = StreamBadgeSettingsRepository.snapshot()

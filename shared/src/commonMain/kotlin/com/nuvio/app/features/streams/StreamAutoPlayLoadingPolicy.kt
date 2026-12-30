@@ -7,8 +7,14 @@ package com.nuvio.app.features.streams
 fun List<AddonStreamGroup>.areAutoPlaySourcesLoaded(
     source: StreamAutoPlaySource,
     installedAddonIds: Set<String>,
-): Boolean = none { group ->
-    group.isLoading && when (source) {
+): Boolean = inAutoPlayScope(source, installedAddonIds).none { it.isLoading }
+
+/** The groups auto-play may pick from. */
+internal fun List<AddonStreamGroup>.inAutoPlayScope(
+    source: StreamAutoPlaySource,
+    installedAddonIds: Set<String>,
+): List<AddonStreamGroup> = filter { group ->
+    when (source) {
         StreamAutoPlaySource.ALL_SOURCES -> true
         StreamAutoPlaySource.INSTALLED_ADDONS_ONLY -> group.addonId in installedAddonIds
         StreamAutoPlaySource.ENABLED_PLUGINS_ONLY -> group.addonId !in installedAddonIds

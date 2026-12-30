@@ -1,3 +1,4 @@
+import SharedCore
 import SwiftUI
 
 /// One source chip's facts: the add-on of a shared `AddonStreamGroup`, its listable count, and
@@ -16,6 +17,13 @@ nonisolated struct SourceChip: Equatable, Identifiable {
     var interrupted = false
 
     var hasError: Bool { !(error ?? "").isEmpty }
+
+    /// Shared's answer for this one source, over its listable streams.
+    var outcome: StreamSearchOutcome {
+        StreamSearchOutcomeKt.streamSearchOutcome(searching: false, sources: [
+            StreamSourceState(isLoading: isLoading, hasResults: count > 0, interrupted: interrupted),
+        ])
+    }
 }
 
 /// Stream picker A, P2 (`docs/stream-picker-addons-plan-2026-10-25.md` §2): the source chips above
@@ -187,9 +195,12 @@ struct SourceChipRow: View {
     /// "Comet, 6 sources" / "Comet, loading" / "Comet, failed" / "Comet, Search didn’t finish": the middle dot of `label(for:)` is
     /// not for VoiceOver.
     nonisolated static func accessibilityLabel(for chip: SourceChip) -> String {
-        if chip.isLoading { return String(localized: "\(chip.name), loading") }
-        if chip.hasError && chip.count == 0 { return String(localized: "\(chip.name), failed") }
-        if chip.interrupted && chip.count == 0 { return "\(chip.name), \(StreamPickerInfoPanel.searchUnfinishedText)" }
+        switch chip.outcome {
+        case .loading: return String(localized: "\(chip.name), loading")
+        case .unfinished: return "\(chip.name), \(StreamPickerInfoPanel.searchUnfinishedText)"
+        case .empty where chip.hasError: return String(localized: "\(chip.name), failed")
+        default: break
+        }
         if chip.count == 1 { return String(localized: "\(chip.name), 1 source") }
         return String(localized: "\(chip.name), \(chip.count) sources")
     }
@@ -199,8 +210,11 @@ struct SourceChipRow: View {
         // P5 review r1 Q2: no count while loading, and none on a failed chip with nothing listable
         // (it reads "failed" to VoiceOver and sits on the error tint for the linger); "Comet · 0"
         // stays for an add-on that answered with nothing, so not for one that never answered.
-        guard !chip.isLoading, !((chip.hasError || chip.interrupted) && chip.count == 0) else { return chip.name }
-        return "\(chip.name) \u{00B7} \(chip.count)"
+        switch chip.outcome {
+        case .loading, .unfinished: return chip.name
+        case .empty where chip.hasError: return chip.name
+        default: return "\(chip.name) \u{00B7} \(chip.count)"
+        }
     }
 
     /// `nonisolated`: compared inside the nonisolated `step`, so the conformance must not inherit

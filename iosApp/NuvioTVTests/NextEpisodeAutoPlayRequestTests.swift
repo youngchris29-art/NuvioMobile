@@ -124,8 +124,12 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
     }
 
     private func state(loading: Bool = false, reason: StreamsEmptyStateReason? = nil) -> StreamsUiState {
-        StreamsUiState(
-            requestToken: "t", groups: [], activeAddonIds: [], installedAddonIds: [], selectedFilter: nil,
+        // The interrupted reason only ever comes with the source that never answered.
+        let groups = reason == .searchinterrupted
+            ? [AddonStreamGroup(addonName: "Late", addonId: "addon:y", streams: [], isLoading: false, error: nil,
+                                cachedOnlyHiddenCount: 0, interrupted: true)] : []
+        return StreamsUiState(
+            requestToken: "t", groups: groups, activeAddonIds: [], installedAddonIds: [], selectedFilter: nil,
             isAnyLoading: loading, emptyStateReason: reason, autoPlayStream: nil, autoPlayCandidates: [],
             isDirectAutoPlayFlow: false, showDirectAutoPlayOverlay: false, overlayMessage: nil)
     }
@@ -320,6 +324,41 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
             XCTAssertTrue(recorder.played.isEmpty)
             engine.stop()
         }
+    }
+
+    /// A source that answered with nothing auto-play can take (a YouTube video) leaves the list
+    /// without a reason; one that never answered still decides the card.
+    /// Break: read the reason alone → "no stream" while a source was never heard.
+    func testARowThatCannotAutoPlayDoesNotHideAnUnansweredSource() async {
+        for interrupted in [true, false] {
+            owner = AddonRequestTestOwner()
+            recorder = Recorder()
+            let engine = makeEngine()
+            jump(engine)
+            await settleSearch(engine)
+            emit(state(loading: true))
+            emit(rows([youTubeRow("V")], loading: false, secondInterrupted: interrupted))
+            XCTAssertEqual(engine.phase, interrupted ? .searchUnfinished : .noStream, "interrupted=\(interrupted)")
+            XCTAssertTrue(recorder.played.isEmpty)
+            engine.stop()
+        }
+    }
+
+    /// The walk's end reads the latest list: a source still loading at the pick never answered.
+    func testAFailedWalkReadsWhatArrivedAfterThePick() async {
+        let engine = makeEngine(replaysTheFlow: true, resolvesThroughDebrid: true, resolveDebrid: { _, _, _ in throw ResolveFailed() })
+        await preload(engine)
+        recorder.flow?.answer(Self.preloadRequest, rows([torrentRow("A")], loading: true))
+        await searchAtTheThreshold(engine)
+        engine.selectForTesting(torrentRow("A"))
+        recorder.flow?.answer(Self.preloadRequest, rows([torrentRow("A")], loading: false, secondInterrupted: true))
+        await drainMainActor()
+        XCTAssertTrue(engine.playNow(), "a source was picked")
+        for _ in 0..<200 where engine.phase != .noStream && engine.phase != .searchUnfinished {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(engine.phase, .searchUnfinished)
+        engine.stop()
     }
 
     /// What an interrupted search left is not the next search's reason: that one ends (its add-on
@@ -542,6 +581,17 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
             clientResolve: nil, debridCacheStatus: nil, externalSubtitles: [], badges: [], debridResolved: false)
     }
 
+    /// A YouTube video: listed, never auto-played.
+    private func youTubeRow(_ name: String) -> StreamItem {
+        StreamItem(
+            name: name, title: nil, description: "\(name).release", url: nil,
+            infoHash: nil, fileIdx: nil, externalUrl: nil, ytId: "abcdefghijk", sources: [],
+            sourceName: nil, addonName: "Add-on", addonId: "addon:x", addonLogo: nil, streamType: nil,
+            behaviorHints: StreamBehaviorHints(bingeGroup: nil, notWebReady: false, videoHash: nil, videoSize: nil,
+                                               filename: nil, proxyHeaders: nil, audioDelayMs: nil),
+            clientResolve: nil, debridCacheStatus: nil, externalSubtitles: [], badges: [], debridResolved: false)
+    }
+
     /// A row without a link of its own: it needs a resolve.
     private func torrentRow(_ name: String) -> StreamItem {
         StreamItem(
@@ -555,11 +605,16 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
 
     private func rows(_ names: [String], loading: Bool) -> StreamsUiState { rows(names.map(row), loading: loading) }
 
-    private func rows(_ streams: [StreamItem], loading: Bool) -> StreamsUiState {
-        StreamsUiState(
+    /// `secondInterrupted`: next to a second source, one that never answered (true) or had nothing.
+    private func rows(_ streams: [StreamItem], loading: Bool, secondInterrupted: Bool? = nil) -> StreamsUiState {
+        let second = secondInterrupted.map {
+            AddonStreamGroup(addonName: "Late", addonId: "addon:y", streams: [], isLoading: false, error: nil,
+                             cachedOnlyHiddenCount: 0, interrupted: $0)
+        }
+        return StreamsUiState(
             requestToken: "t",
             groups: [AddonStreamGroup(addonName: "Add-on", addonId: "addon:x", streams: streams,
-                                      isLoading: loading, error: nil)],
+                                      isLoading: loading, error: nil)] + [second].compactMap { $0 },
             activeAddonIds: [], installedAddonIds: [], selectedFilter: nil, isAnyLoading: loading,
             emptyStateReason: nil, autoPlayStream: nil, autoPlayCandidates: [], isDirectAutoPlayFlow: false,
             showDirectAutoPlayOverlay: false, overlayMessage: nil)

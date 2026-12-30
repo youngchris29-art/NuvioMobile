@@ -2522,7 +2522,9 @@ final class NextEpisodeEngine: ObservableObject {
             searchEnded()
             return
         }
-        let unfinished = latestStreamsState?.emptyStateReason == .searchinterrupted
+        let unfinished = latestStreamsState.map { last in
+            last.autoPlaySearchIsUnfinished(source: settings.map(effectiveAutoPlaySource) ?? .allSources)
+        } ?? false
         print("[UpNext] no stream found\(unfinished ? " — the search did not finish" : "")")
         abandonViewerChoice("no stream found", onlyUpNext: true)
         phase = unfinished ? .searchUnfinished : .noStream
@@ -2697,6 +2699,8 @@ final class NextEpisodeEngine: ObservableObject {
                     let groups = (self.pickStreamsState ?? selectionState)?.groups.count ?? 0
                     print("[UpNext] no further source (\(walk.attempts)/\(maxFurther) tried, groups=\(groups))")
                     self.endResolveWalk()
+                    // What arrived after the pick counts for the card too.
+                    self.latestStreamsState = self.pickStreamsState ?? self.latestStreamsState
                     self.endPickWatch()
                     self.selectedStream = nil          // reopen finishWithoutStream's guard
                     self.finishWithoutStream()

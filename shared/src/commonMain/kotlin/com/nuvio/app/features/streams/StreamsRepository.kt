@@ -96,6 +96,7 @@ object StreamsRepository {
                 StreamsUiState(
                     requestToken = requestToken,
                     selectedFilter = StreamFilterRetention.carriedFilter(current, requestToken),
+                    isAnyLoading = reentry != null,         // a restarted search never looks finished
                 )
             },
         )

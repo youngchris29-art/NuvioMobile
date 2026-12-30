@@ -1025,7 +1025,7 @@ final class StreamsViewModel: ObservableObject {
         if let error = chip.error, !error.isEmpty {
             return (String(localized: "\(chip.name) couldn\u{2019}t be reached."), error)
         }
-        if chip.interrupted { return (searchInterruptedText, nil) }
+        if chip.outcome == .unfinished { return (searchInterruptedText, nil) }
         return (String(localized: "\(chip.name) returned no playable sources."), nil)
     }
 
@@ -1089,4 +1089,11 @@ nonisolated struct StreamFanOutProgress: Equatable {
     var hasOutcome = false
     /// The search ended before every add-on had answered.
     var interrupted = false
+
+    /// Shared's answer for the whole fan-out, over its listable streams.
+    var outcome: StreamSearchOutcome {
+        StreamSearchOutcomeKt.streamSearchOutcome(searching: isLoading || !hasOutcome, sources: [
+            StreamSourceState(isLoading: false, hasResults: sources > 0, interrupted: interrupted),
+        ])
+    }
 }

@@ -285,6 +285,42 @@ class StreamsSessionSharingTest {
         assertEquals(StreamsEmptyStateReason.SearchInterrupted, cancelled.emptyStateReason)
     }
 
+    /**
+     * [first]'s search is replaced by [other]'s forced one under the same key, which stays held. The
+     * state [first] was left with is not that search's: its next identical load joins it.
+     */
+    private suspend fun aRepeatJoinsTheReplacement(first: StateFlow<StreamsUiState>, load: () -> Unit, other: StateFlow<StreamsUiState>, replace: () -> Unit) {
+        fetcher.hold("b")
+        load()
+        await(first) { state -> state.labels() == listOf("a-$EPISODE") }
+        replace()
+        await(other, settled)
+        assertEquals(listOf(false, true), await(first, settled).groups.map { it.interrupted })
+
+        load()
+        val joined = await(first) { state -> state.labels().size == 2 && !state.isAnyLoading }
+        assertEquals(listOf(false, false), joined.groups.map { it.interrupted })
+        assertEquals(2, store.startedCount, "joined, not searched a third time")
+        assertEquals(2, fetcher.fetchCount("a"))
+    }
+
+    private val loadPicker = { StreamsRepository.load(type = "series", videoId = EPISODE, season = 1, episode = 1) }
+    private val loadPlayer = { PlayerStreamsRepository.loadEpisodeStreams(type = "series", videoId = EPISODE, season = 1, episode = 1) }
+
+    @Test
+    fun r15ThePlayerListJoinsTheSearchThatReplacedItsOwn() = runTest {
+        aRepeatJoinsTheReplacement(PlayerStreamsRepository.episodeStreamsState, loadPlayer, StreamsRepository.uiState) {
+            StreamsRepository.reload(type = "series", videoId = EPISODE, season = 1, episode = 1)
+        }
+    }
+
+    @Test
+    fun r16ThePickerJoinsTheSearchThatReplacedItsOwn() = runTest {
+        aRepeatJoinsTheReplacement(StreamsRepository.uiState, loadPicker, PlayerStreamsRepository.episodeStreamsState) {
+            PlayerStreamsRepository.loadEpisodeStreams(type = "series", videoId = EPISODE, season = 1, episode = 1, forceRefresh = true)
+        }
+    }
+
     private companion object {
         const val EPISODE = "tt1:1:1"
     }

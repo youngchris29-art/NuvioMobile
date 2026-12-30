@@ -477,7 +477,8 @@ internal class TitleFormatProbeEngine(
             return
         }
         // An interrupted search is a partial answer: a source that was never heard from may have more.
-        val settled = !state.isAnyLoading && state.groups.none { it.interrupted }
+        val outcome = state.groups.searchOutcome(state.isAnyLoading)
+        val settled = outcome != StreamSearchOutcome.Loading && !outcome.isUnfinished
         val badges = TitleFormatBadges.aggregateStreams(
             state.groups.flatMap { it.streams }.filter { StreamListability.isListable(it, entry.canResolve) },
         )

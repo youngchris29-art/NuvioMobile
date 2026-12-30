@@ -165,12 +165,13 @@ struct StreamPickerInfoPanel: View {
     /// reason beside the list says why), unless an add-on never answered: then the search is what
     /// did not finish.
     nonisolated static func progressText(_ progress: StreamFanOutProgress) -> String {
-        if !progress.hasOutcome || progress.isLoading {
+        switch progress.outcome {
+        case .loading:
             guard progress.expected > 0, progress.isLoading else { return String(localized: "Finding streams\u{2026}") }
             return String(localized: "Finding streams\u{2026} \(progress.answered) of \(progress.expected)")
-        }
-        guard progress.sources > 0 else {
-            return progress.interrupted ? searchUnfinishedText : String(localized: "No sources")
+        case .unfinished: return searchUnfinishedText
+        case .empty: return String(localized: "No sources")
+        default: break
         }
         let sources = progress.sources == 1
             ? String(localized: "1 source")
