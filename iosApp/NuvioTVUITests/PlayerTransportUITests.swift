@@ -1374,7 +1374,8 @@ final class PlayerTransportUITests: XCTestCase {
         print("[ReturnLeg] M4 \(facts) \(settledText)")
         XCTAssertLessThanOrEqual(gap, 1.5, "the two presses came too far apart to judge the player: \(facts)")
         XCTAssertEqual(settled["paused"], "1", "Play then Pause did not end paused: \(facts) \(settledText)")
-        XCTAssertGreaterThanOrEqual(first, held - 0.5, "paused before held: \(facts)")
+        // At least 0.23 s in 82 measured runs. Without it, two ignored presses would pass: the film starts paused at held.
+        XCTAssertGreaterThan(first, held + 0.1, "the film never moved, so Play did not take: \(facts)")
         XCTAssertLessThanOrEqual(first, held + gap + 0.25, "played on after the Pause: \(facts)")
         XCTAssertEqual(later["paused"], "1", "did not stay paused: \(facts)")
         XCTAssertEqual(second, first, accuracy: 0.15, "the position moved while paused: \(facts)")
