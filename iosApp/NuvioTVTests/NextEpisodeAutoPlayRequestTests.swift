@@ -13,6 +13,8 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
         var loads: [String] = []
         var clears = 0
         var callbacks: [(StreamsUiState) -> Void] = []
+        /// What the shared streams flow holds, for a watcher that replays it.
+        var flow: StreamsUiState?
         var played: [PlaybackContext] = []
         var choices: [UUID] = []
         var abandoned: [UUID] = []
@@ -30,7 +32,7 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
         recorder = Recorder()
     }
 
-    private func makeEngine(controlledDeadline: Bool = false, resolvesThroughDebrid: Bool = false,
+    private func makeEngine(controlledDeadline: Bool = false, replaysTheFlow: Bool = false, resolvesThroughDebrid: Bool = false,
                             resolveDebrid: (@MainActor (StreamItem, KotlinInt?, KotlinInt?) async throws -> DirectDebridPlayableResult)? = nil)
         -> NextEpisodeEngine {
         let recorder = recorder!
@@ -39,6 +41,13 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
                                             clearStreams: { recorder.clears += 1 },
                                             watchStreams: { callback in recorder.callbacks.append(callback); return nil })
         hooks.addonRequest = owner.seams
+        if replaysTheFlow {
+            hooks.watchStreams = { callback in
+                recorder.callbacks.append(callback)
+                if let now = recorder.flow { callback(now) }
+                return nil
+            }
+        }
         if let resolveDebrid { hooks.resolveDebrid = resolveDebrid }
         if resolvesThroughDebrid { hooks.resolvesThroughDebrid = { _ in true } }
         hooks.rememberFailedLink = { _, _, _, _ in }
@@ -278,6 +287,61 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
         engine.stop()
     }
 
+    /// The search starts without the last list and takes the current one from the flow, which replays
+    /// it to a new watcher: a preload that had finished, and one still loading (nothing yet, then
+    /// the rows).
+    func testASearchPicksFromTheReplayedPreload() async {
+        for finished in [true, false] {
+            owner = AddonRequestTestOwner()
+            recorder = Recorder()
+            let engine = makeEngine(replaysTheFlow: true)
+            await preload(engine)
+            recorder.flow = finished ? rows(["A"], loading: false) : rows([String](), loading: true)
+            jump(engine)                                   // plays as soon as a source is ready
+            await settleSearch(engine)
+            if !finished {
+                XCTAssertEqual(engine.phase, .searching, "joined: nothing to pick from yet")
+                emit(rows(["A"], loading: false))
+            }
+            await waitForPlay()
+            XCTAssertEqual(recorder.played.map(\.url.lastPathComponent), ["A.mkv"], "finished=\(finished)")
+            engine.stop()
+        }
+    }
+
+    /// A pick that fails to resolve walks on over the list the search started from, the replayed
+    /// one. Break: forget the list after the watcher is installed → nothing further is played.
+    func testAFailedPickWalksOnOverTheReplayedPreload() async {
+        var resolved: [String] = []
+        let engine = makeEngine(replaysTheFlow: true, resolvesThroughDebrid: true, resolveDebrid: { stream, _, _ in
+            resolved.append(stream.name ?? "")
+            throw ResolveFailed()
+        })
+        await preload(engine)
+        recorder.flow = rows([torrentRow("A"), torrentRow("C"), row("B")], loading: true)
+        jump(engine)
+        await settleSearch(engine)
+        engine.selectForTesting(torrentRow("A"))
+        await waitForPlay()
+        XCTAssertEqual(resolved.first, "A")
+        XCTAssertEqual(recorder.played.map(\.url.lastPathComponent), ["B.mkv"])
+        engine.stop()
+    }
+
+    private func preload(_ engine: NextEpisodeEngine) async {
+        NextEpisodeEngine.consecutiveAutoPlays = 0
+        engine.preloadForTesting()
+        let task = engine.preloadRequestTaskForTesting
+        owner.settle()
+        await task?.value
+    }
+
+    private func waitForPlay() async {
+        for _ in 0..<200 where recorder.played.isEmpty { try? await Task.sleep(nanoseconds: 10_000_000) }
+    }
+
+    private struct ResolveFailed: Error {}
+
     /// The card behaves as the "no stream" one: a caption without a spinner, no action, and Menu
     /// dismisses it.
     func testTheUnfinishedCardIsADeadEndLikeNoStream() async {
@@ -411,10 +475,23 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
             clientResolve: nil, debridCacheStatus: nil, externalSubtitles: [], badges: [], debridResolved: false)
     }
 
-    private func rows(_ names: [String], loading: Bool) -> StreamsUiState {
+    /// A row without a link of its own: it needs a resolve.
+    private func torrentRow(_ name: String) -> StreamItem {
+        StreamItem(
+            name: name, title: nil, description: "\(name).release", url: nil,
+            infoHash: String(repeating: "a", count: 40), fileIdx: nil, externalUrl: nil, ytId: nil, sources: [],
+            sourceName: nil, addonName: "Add-on", addonId: "addon:x", addonLogo: nil, streamType: nil,
+            behaviorHints: StreamBehaviorHints(bingeGroup: nil, notWebReady: false, videoHash: nil, videoSize: nil,
+                                               filename: nil, proxyHeaders: nil, audioDelayMs: nil),
+            clientResolve: nil, debridCacheStatus: nil, externalSubtitles: [], badges: [], debridResolved: false)
+    }
+
+    private func rows(_ names: [String], loading: Bool) -> StreamsUiState { rows(names.map(row), loading: loading) }
+
+    private func rows(_ streams: [StreamItem], loading: Bool) -> StreamsUiState {
         StreamsUiState(
             requestToken: "t",
-            groups: [AddonStreamGroup(addonName: "Add-on", addonId: "addon:x", streams: names.map(row),
+            groups: [AddonStreamGroup(addonName: "Add-on", addonId: "addon:x", streams: streams,
                                       isLoading: loading, error: nil)],
             activeAddonIds: [], installedAddonIds: [], selectedFilter: nil, isAnyLoading: loading,
             emptyStateReason: nil, autoPlayStream: nil, autoPlayCandidates: [], isDirectAutoPlayFlow: false,
