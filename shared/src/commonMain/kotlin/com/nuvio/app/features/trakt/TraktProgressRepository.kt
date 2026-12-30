@@ -203,6 +203,7 @@ object TraktProgressRepository {
                 resetCacheStateLocked()
             }
         }
+        traktRequestLimits.clearForTest()
     }
 
     /** The request id, read under [publishLock] (a field read: no suspension, no other lock). */
@@ -514,22 +515,24 @@ object TraktProgressRepository {
         }
     }
 
-    private suspend fun refreshIfActivityChanged(captured: Long) {
-        val headers = currentCredentialOrNull()?.headers ?: return
-        if (hasActivityChanged(headers, captured) || !_uiState.value.hasLoadedRemoteProgress) {
+    internal suspend fun refreshIfActivityChanged(captured: Long) {
+        val credential = currentCredentialOrNull() ?: return
+        // Keeps the poll itself quiet inside a rate limit.
+        if (traktRequestLimits.isLimited(credential)) return
+        if (hasActivityChanged(credential, captured) || !_uiState.value.hasLoadedRemoteProgress) {
             refreshNow()
         }
     }
 
-    private suspend fun hasActivityChanged(headers: Map<String, String>, captured: Long): Boolean {
+    private suspend fun hasActivityChanged(credential: TraktCredential, captured: Long): Boolean {
         val activities = runCatching {
             val endpoint = "$BASE_URL/sync/last_activities"
-            val payload = transportGet(
-                url = endpoint,
-                headers = headers,
-            )
+            // Raw: the status and Retry-After of a failure are needed.
+            val response = transportRaw(method = "GET", url = endpoint, headers = credential.headers, body = "")
+            traktRequestLimits.record(credential, response.status, response.headers)
+            requireTraktProgressPageSuccess(response.status, url = "sync/last_activities")
             json.decodeFromString<TraktLastActivitiesResponse>(
-                payload,
+                response.body,
             )
         }.onFailure { error ->
             if (error is CancellationException) throw error
@@ -567,6 +570,21 @@ object TraktProgressRepository {
             }
         }
         return changed
+    }
+
+    private fun publishFailedRefresh(requestId: Long) {
+        publishIf(requestId, "refresh") {
+            // Keep the current snapshot, and let the next poll retry instead of treating
+            // this activity change as already fetched (upstream NuvioTV befc72857).
+            lastKnownActivityFingerprint = null
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                errorMessage = resourceString(
+                    "Failed to load Trakt progress",
+                    StringKey.trakt_progress_load_failed,
+                ),
+            )
+        }
     }
 
     private fun resetRefreshInterval() {
@@ -615,13 +633,19 @@ object TraktProgressRepository {
 
     /** One refresh with the [credential] it was given (null: signed out, the snapshot resets). */
     private suspend fun refreshNowInternal(requestId: Long, credential: TraktCredential?) {
-        val headers = credential?.headers
-        if (headers == null) {
+        if (credential == null) {
             publishIf(requestId, "refresh") {
                 remoteEntriesSnapshot = emptyList()
                 optimisticProgress.value = emptyMap()
                 _uiState.value = TraktProgressUiState()
             }
+            return
+        }
+        val headers = credential.headers
+
+        // Failed, not untouched: an owed pull must not count this as served.
+        if (traktRequestLimits.isLimited(credential)) {
+            publishFailedRefresh(requestId)
             return
         }
 
@@ -637,18 +661,7 @@ object TraktProgressRepository {
         }.getOrNull()
 
         if (playbackEntries == null) {
-            publishIf(requestId, "refresh") {
-                // Keep the current snapshot, and let the next poll retry instead of treating
-                // this activity change as already fetched (upstream NuvioTV befc72857).
-                lastKnownActivityFingerprint = null
-                _uiState.value = _uiState.value.copy(
-                    isLoading = false,
-                    errorMessage = resourceString(
-                        "Failed to load Trakt progress",
-                        StringKey.trakt_progress_load_failed,
-                    ),
-                )
-            }
+            publishFailedRefresh(requestId)
             return
         }
 
@@ -673,7 +686,7 @@ object TraktProgressRepository {
         var hiddenIds: Set<String>? = null
         val completedEntries = runCatching {
             coroutineScope {
-                val history = async { fetchHistoryEntries(headers) }
+                val history = async { fetchHistoryEntries(credential) }
                 val watchedShowSeeds = async { fetchWatchedShowSeedEntries(headers, requestId) }
                 val hiddenShows = async { fetchHiddenShowIds(headers) }
 
@@ -1063,9 +1076,10 @@ object TraktProgressRepository {
         merged
     }
 
-    private suspend fun fetchHistoryEntries(headers: Map<String, String>): List<WatchProgressEntry> = withContext(Dispatchers.Default) {
+    private suspend fun fetchHistoryEntries(credential: TraktCredential): List<WatchProgressEntry> = withContext(Dispatchers.Default) {
+        val headers = credential.headers
         val (episodeHistory, movieHistory) = coroutineScope {
-            val episodeHistory = async { fetchRecentEpisodeHistoryEntries(headers) }
+            val episodeHistory = async { fetchRecentEpisodeHistoryEntries(credential) }
             val movieHistory = async { fetchRecentMovieHistoryEntries(headers) }
             episodeHistory.await() to movieHistory.await()
         }
@@ -1074,7 +1088,7 @@ object TraktProgressRepository {
     }
 
     private suspend fun fetchRecentEpisodeHistoryEntries(
-        headers: Map<String, String>,
+        credential: TraktCredential,
     ): List<WatchProgressEntry> {
         val cutoffMs = recentWatchCutoffMs()
         val maxPages = if (isAllHistoryWindow()) HISTORY_MAX_PAGES_ALL else HISTORY_MAX_PAGES
@@ -1090,9 +1104,10 @@ object TraktProgressRepository {
             val response = transportRaw(
                 method = "GET",
                 url = url,
-                headers = headers,
+                headers = credential.headers,
                 body = "",
             )
+            traktRequestLimits.record(credential, response.status, response.headers)
             // A failed page fails the whole history fetch: treating it as the end of
             // history would drop recently watched shows from Continue Watching
             // (upstream NuvioTV befc72857).

@@ -336,7 +336,7 @@ class TraktRefusedHeadersProgressTest {
             val job = checkNotNull(currentCoroutineContext()[Job])
             val captured = assertNotNull(repo.admit("activity"))
 
-            callPrivateSuspend("refreshIfActivityChanged", captured)
+            repo.refreshIfActivityChanged(captured)
 
             assertTrue(job.isActive)
             assertEquals(before, repo.uiState.value)
