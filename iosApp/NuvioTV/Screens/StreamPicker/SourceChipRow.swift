@@ -193,12 +193,12 @@ struct SourceChipRow: View {
         return String(localized: "\(chip.name), \(chip.count) sources")
     }
 
-    /// "Comet · 6"; the count is left out while the add-on is still loading.
+    /// "Comet · 6"; the count is left out while the add-on is still loading, and when it never answered.
     nonisolated static func label(for chip: SourceChip) -> String {
         // P5 review r1 Q2: no count while loading, and none on a failed chip with nothing listable
         // (it reads "failed" to VoiceOver and sits on the error tint for the linger); "Comet · 0"
-        // stays for an add-on that answered with nothing.
-        guard !chip.isLoading, !(chip.hasError && chip.count == 0) else { return chip.name }
+        // stays for an add-on that answered with nothing, so not for one that never answered.
+        guard !chip.isLoading, !((chip.hasError || chip.interrupted) && chip.count == 0) else { return chip.name }
         return "\(chip.name) \u{00B7} \(chip.count)"
     }
 

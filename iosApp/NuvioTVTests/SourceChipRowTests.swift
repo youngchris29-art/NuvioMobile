@@ -47,6 +47,16 @@ final class SourceChipRowTests: XCTestCase {
         XCTAssertEqual(SourceChipRow.label(for: done), "Comet \u{00B7} 6")
     }
 
+    /// "· 0" is an answer; a source the search never heard from gave none.
+    func testAnUnansweredChipHasNoCount() {
+        let unanswered = SourceChip(id: "a", name: "Comet", count: 0, isLoading: false, error: nil, interrupted: true)
+        let partial = SourceChip(id: "a", name: "Comet", count: 2, isLoading: false, error: nil, interrupted: true)
+        let empty = SourceChip(id: "a", name: "Comet", count: 0, isLoading: false, error: nil)
+        XCTAssertEqual(SourceChipRow.label(for: unanswered), "Comet")
+        XCTAssertEqual(SourceChipRow.label(for: partial), "Comet \u{00B7} 2")
+        XCTAssertEqual(SourceChipRow.label(for: empty), "Comet \u{00B7} 0")
+    }
+
     func testAccessibilityLabelsSpellTheState() {
         let loading = SourceChip(id: "a", name: "Comet", count: 0, isLoading: true, error: nil)
         let failed = SourceChip(id: "a", name: "Comet", count: 0, isLoading: false, error: "HTTP 502")
