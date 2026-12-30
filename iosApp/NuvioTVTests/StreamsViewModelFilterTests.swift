@@ -137,6 +137,9 @@ final class StreamsViewModelFilterTests: XCTestCase {
         let vm = StreamsViewModel(type: "movie", videoId: "tt1")
         vm.apply(state(groups, filter: nil, loading: false))
         XCTAssertEqual(vm.sourceChips.map(\.interrupted), [false, false, false, true])
+        XCTAssertTrue(vm.fanOut.interrupted)
+        vm.apply(state(fanOut(), filter: nil, loading: false))
+        XCTAssertFalse(vm.fanOut.interrupted, "every source answered")
     }
 
     /// The rows above the new text keep their place: hidden links, then streams that cannot play.

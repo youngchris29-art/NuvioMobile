@@ -184,11 +184,12 @@ struct SourceChipRow: View {
         withAnimation(.easeOut(duration: 0.2)) { position.scrollTo(x: x) }
     }
 
-    /// "Comet, 6 sources" / "Comet, loading" / "Comet, failed": the middle dot of `label(for:)` is
+    /// "Comet, 6 sources" / "Comet, loading" / "Comet, failed" / "Comet, Search didn’t finish": the middle dot of `label(for:)` is
     /// not for VoiceOver.
     nonisolated static func accessibilityLabel(for chip: SourceChip) -> String {
         if chip.isLoading { return String(localized: "\(chip.name), loading") }
         if chip.hasError && chip.count == 0 { return String(localized: "\(chip.name), failed") }
+        if chip.interrupted && chip.count == 0 { return "\(chip.name), \(StreamPickerInfoPanel.searchUnfinishedText)" }
         if chip.count == 1 { return String(localized: "\(chip.name), 1 source") }
         return String(localized: "\(chip.name), \(chip.count) sources")
     }

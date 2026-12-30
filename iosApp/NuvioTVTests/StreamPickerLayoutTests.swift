@@ -149,6 +149,27 @@ final class StreamPickerLayoutTests: XCTestCase {
         )
     }
 
+    /// Nothing listed and an add-on never answered: "No sources" would be a guess. With sources from
+    /// others the count stands.
+    func testProgressLineOfAnUnfinishedSearch() {
+        XCTAssertEqual(
+            StreamPickerInfoPanel.progressText(StreamFanOutProgress(answered: 2, expected: 2, sources: 0, addonsWithSources: 0, isLoading: false, hasOutcome: true, interrupted: true)),
+            "Search didn\u{2019}t finish"
+        )
+        XCTAssertEqual(
+            StreamPickerInfoPanel.progressText(StreamFanOutProgress(answered: 2, expected: 2, sources: 12, addonsWithSources: 1, isLoading: false, hasOutcome: true, interrupted: true)),
+            "12 sources from 1 add-on"
+        )
+    }
+
+    func testTheUnfinishedSearchTextIsTranslated() throws {
+        for locale in ["de", "es", "fr", "it", "vi"] {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: locale, ofType: "lproj"), locale)
+            let value = try XCTUnwrap(Bundle(path: path)).localizedString(forKey: "Search didn\u{2019}t finish", value: "\u{1}", table: nil)
+            XCTAssertFalse(value == "\u{1}" || value == "Search didn\u{2019}t finish", locale)
+        }
+    }
+
     func testProgressLineWhenDone() {
         // Counts the add-ons that returned sources, not every add-on asked.
         XCTAssertEqual(

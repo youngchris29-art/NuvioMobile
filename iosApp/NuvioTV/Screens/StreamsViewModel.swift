@@ -803,7 +803,8 @@ final class StreamsViewModel: ObservableObject {
             sources: chips.reduce(0) { $0 + $1.count },
             addonsWithSources: chips.filter { $0.count > 0 }.count,
             isLoading: loading,
-            hasOutcome: !state.groups.isEmpty || state.emptyStateReason != nil
+            hasOutcome: !state.groups.isEmpty || state.emptyStateReason != nil,
+            interrupted: chips.contains { $0.interrupted }
         )
         if progress != fanOut { fanOut = progress }
         let first = nextSections.first?.rows.first?.key
@@ -1086,4 +1087,6 @@ nonisolated struct StreamFanOutProgress: Equatable {
     /// The shared repository has said something for this request (groups or an empty-state
     /// reason). False before the first emission, when nothing is known yet (review r1 P3).
     var hasOutcome = false
+    /// The search ended before every add-on had answered.
+    var interrupted = false
 }

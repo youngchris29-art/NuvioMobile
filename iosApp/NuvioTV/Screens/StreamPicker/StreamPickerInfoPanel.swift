@@ -156,16 +156,22 @@ struct StreamPickerInfoPanel: View {
         return parts.isEmpty ? nil : parts.joined(separator: separator)
     }
 
+    /// A search that ended before an add-on answered; the chip row's VoiceOver says it too.
+    nonisolated static var searchUnfinishedText: String { String(localized: "Search didn\u{2019}t finish") }
+
     /// Before the first emission and while loading: "Finding streams…", with "3 of 4" once the
     /// fan-out knows its size. Done: "155 sources from 3 add-ons" (the add-ons that returned
     /// sources; singular forms kept), or "No sources" when nothing is listable (the empty-state
-    /// reason beside the list says why).
+    /// reason beside the list says why), unless an add-on never answered: then the search is what
+    /// did not finish.
     nonisolated static func progressText(_ progress: StreamFanOutProgress) -> String {
         if !progress.hasOutcome || progress.isLoading {
             guard progress.expected > 0, progress.isLoading else { return String(localized: "Finding streams\u{2026}") }
             return String(localized: "Finding streams\u{2026} \(progress.answered) of \(progress.expected)")
         }
-        guard progress.sources > 0 else { return String(localized: "No sources") }
+        guard progress.sources > 0 else {
+            return progress.interrupted ? searchUnfinishedText : String(localized: "No sources")
+        }
         let sources = progress.sources == 1
             ? String(localized: "1 source")
             : String(localized: "\(progress.sources) sources")

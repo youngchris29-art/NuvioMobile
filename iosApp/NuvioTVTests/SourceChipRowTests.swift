@@ -55,6 +55,9 @@ final class SourceChipRowTests: XCTestCase {
         XCTAssertEqual(SourceChipRow.label(for: unanswered), "Comet")
         XCTAssertEqual(SourceChipRow.label(for: partial), "Comet \u{00B7} 2")
         XCTAssertEqual(SourceChipRow.label(for: empty), "Comet \u{00B7} 0")
+        XCTAssertEqual(SourceChipRow.accessibilityLabel(for: unanswered), "Comet, Search didn\u{2019}t finish")
+        XCTAssertEqual(SourceChipRow.accessibilityLabel(for: partial), "Comet, 2 sources")
+        XCTAssertEqual(SourceChipRow.accessibilityLabel(for: empty), "Comet, 0 sources")
     }
 
     func testAccessibilityLabelsSpellTheState() {
