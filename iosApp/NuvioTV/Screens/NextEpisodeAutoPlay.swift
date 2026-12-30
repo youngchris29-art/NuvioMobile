@@ -2087,20 +2087,22 @@ final class NextEpisodeEngine: ObservableObject {
 
     private func attemptBingeGroupOnlySelection(groups: [AddonStreamGroup], settings: PlayerSettingsUiState) {
         guard settings.streamAutoPlayPreferBingeGroup, context.bingeGroup != nil else { return }
+        let ordered = Self.endingAddonFirst(groups, endingAddonId: context.providerAddonId,
+                                            preferBingeGroup: settings.streamAutoPlayPreferBingeGroup)
         // Upstream 953938c72: the same binge group AND the next episode's filename first (the most
         // precise match), then the binge group alone.
-        if let match = bingeGroupFilenameMatch(groups: groups, settings: settings) {
+        if let match = bingeGroupFilenameMatch(groups: ordered, settings: settings) {
             print("[UpNext] binge group + filename match")
             didSelect(match)
             return
         }
         // Upstream d2cc0fb8a: then the same torrent (season packs carry no per-episode filename).
-        if let match = bingeGroupInfoHashMatch(groups: groups, settings: settings) {
+        if let match = bingeGroupInfoHashMatch(groups: ordered, settings: settings) {
             print("[UpNext] binge group + infoHash match")
             didSelect(match)
             return
         }
-        if let match = select(from: groups, settings: settings, bingeGroupOnly: true,
+        if let match = select(from: ordered, settings: settings, bingeGroupOnly: true,
                               installedAddonIds: latestStreamsState?.installedAddonIds ?? []) {
             didSelect(match)
         }
@@ -2114,29 +2116,31 @@ final class NextEpisodeEngine: ObservableObject {
                                   installedAddonIds: Set<String>? = nil, timedOut: Bool = false) {
         guard selectedStream == nil, !cancelled else { return }
         let installed = installedAddonIds ?? latestStreamsState?.installedAddonIds ?? []
+        let ordered = Self.endingAddonFirst(groups, endingAddonId: context.providerAddonId,
+                                            preferBingeGroup: settings.streamAutoPlayPreferBingeGroup)
         // Upstream 953938c72: binge group + filename beats everything. In upstream every
         // emission (the last one included) runs this before the settle; here the settle path
         // skips `attemptBingeGroupOnlySelection`, so it runs first here too.
         if settings.streamAutoPlayPreferBingeGroup, context.bingeGroup != nil,
-           let match = bingeGroupFilenameMatch(groups: groups, settings: settings) {
+           let match = bingeGroupFilenameMatch(groups: ordered, settings: settings) {
             print("[UpNext] binge group + filename match")
             didSelect(match)
             return
         }
         if settings.streamAutoPlayPreferBingeGroup, context.bingeGroup != nil,
-           let match = bingeGroupInfoHashMatch(groups: groups, settings: settings) {
+           let match = bingeGroupInfoHashMatch(groups: ordered, settings: settings) {
             print("[UpNext] binge group + infoHash match")
             didSelect(match)
             return
         }
-        if timedOut, let match = filenameOnlyMatch(groups: groups, settings: settings) {
+        if timedOut, let match = filenameOnlyMatch(groups: ordered, settings: settings) {
             print("[UpNext] filename match (any binge group) at timeout")
             didSelect(match)
             return
         }
-        if let match = select(from: groups, settings: settings, bingeGroupOnly: false, installedAddonIds: installed) {
+        if let match = select(from: ordered, settings: settings, bingeGroupOnly: false, installedAddonIds: installed) {
             didSelect(match)
-        } else if let match = filenameOnlyMatch(groups: groups, settings: settings) {
+        } else if let match = filenameOnlyMatch(groups: ordered, settings: settings) {
             print("[UpNext] filename match (any binge group) after the selector found nothing")
             didSelect(match)
         } else if loadFinished {
@@ -2265,6 +2269,14 @@ final class NextEpisodeEngine: ObservableObject {
         guard autoPlayInEffect(settings), let expected = expectedNextFilename() else { return nil }
         return FilenameEpisodeMatcher.shared.findMatch(
             streams: selectableStreams(groups, settings: settings), expectedFilename: expected, bingeGroup: nil)
+    }
+
+    /// With Prefer Binge Group on, the groups of the add-on that supplied the ending episode go
+    /// first, so it wins ties at each rung of the first pick. Both halves keep their order.
+    nonisolated static func endingAddonFirst(_ groups: [AddonStreamGroup], endingAddonId: String?,
+                                             preferBingeGroup: Bool) -> [AddonStreamGroup] {
+        guard preferBingeGroup, let id = endingAddonId, !id.isEmpty else { return groups }
+        return groups.filter { $0.addonId == id } + groups.filter { $0.addonId != id }
     }
 
     /// W4: Up Next's effective auto selection as plain values, the scope both its first pick

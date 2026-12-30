@@ -71,13 +71,17 @@ func drainMainActor(_ rounds: Int = 8) async {
 /// Shared fixtures for the W3a engine request tests.
 @MainActor
 enum NextEpisodeRequestFixtures {
-    static func context() -> PlaybackContext {
-        PlaybackContext(
+    static func context(providerAddonId: String? = nil, bingeGroup: String? = nil,
+                        listedStream: StreamItem? = nil) -> PlaybackContext {
+        var context = PlaybackContext(
             url: URL(string: "https://cdn.example.com/s1e1.mkv")!, title: "S1E1", contentType: "series",
             parentMetaId: "tt1", videoId: "tt1:1:1",
-            season: 1, episode: 1, poster: nil, background: nil, providerName: nil, providerAddonId: nil,
+            season: 1, episode: 1, poster: nil, background: nil, providerName: nil, providerAddonId: providerAddonId,
             streamTitle: nil, streamSubtitle: nil, externalSubtitles: []
         , owner: nil)
+        context.bingeGroup = bingeGroup
+        context.listedStream = listedStream
+        return context
     }
 
     static func episode(_ season: Int32, _ episode: Int32) -> MetaVideo {
