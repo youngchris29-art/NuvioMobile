@@ -130,11 +130,8 @@ object StreamsRepository {
         val isDirectAutoPlayFlow = isAutoPlayEnabled || bingeGroupDirectFlow
 
         if (isDirectAutoPlayFlow) {
-            state.publish(generation, StreamsUiState(
-                requestToken = requestToken,
-                isDirectAutoPlayFlow = true,
-                showDirectAutoPlayOverlay = true,
-            ))
+            // On top of what the claim left: a restarted search stays marked as loading.
+            state.updateIfCurrent(generation) { it.copy(isDirectAutoPlayFlow = true, showDirectAutoPlayOverlay = true) }
         }
 
         val embeddedStreams = MetaDetailsRepository.findEmbeddedStreams(videoId)

@@ -312,6 +312,40 @@ class StreamReentryRaceTest {
         assertStillLoadingAt(builderRead = 4, episodeList, TMDB_TITLE)
     }
 
+    /**
+     * With auto-play on the picker raises its overlay before the placeholders. That write keeps the
+     * load as the claim left it, so the same request made right then is still a repeat.
+     */
+    private suspend fun assertARepeatUnderTheOverlayIsSkipped(builderRead: Int, videoId: String) {
+        PlayerSettingsRepository.setStreamAutoPlayMode(StreamAutoPlayMode.FIRST_STREAM)
+        var before: StreamsUiState? = null
+        var after: StreamsUiState? = null
+        atAddonRead = builderRead to {
+            before = picker.state.value
+            picker.load(videoId)
+            after = picker.state.value
+        }
+        picker.load(videoId)
+        awaitIdle()
+        assertEquals(true, before?.showDirectAutoPlayOverlay, "the overlay is up")
+        assertEquals(emptyList(), before?.groups, "no placeholders yet")
+        assertEquals(true, before?.isAnyLoading)
+        assertEquals(before, after, "the repeat took nothing over")
+        assertEquals(listOf("a-", "b-"), picker.state.value.labels().map { it.take(2) }, "and the load ended on its sources")
+    }
+
+    @Test
+    fun aRepeatWhileAnAutoPlayingPickerRebuildsIsSkipped() = runTest {
+        refuseTheFirstSearch()
+        assertARepeatUnderTheOverlayIsSkipped(builderRead = 5, TITLE_1)
+    }
+
+    @Test
+    fun aRepeatWhenAnAutoPlayingPickersLookupReturnedIsSkipped() = runTest {
+        requireTheLookup()
+        assertARepeatUnderTheOverlayIsSkipped(builderRead = 4, TMDB_TITLE)
+    }
+
     // MARK: the chip
 
     private fun aChipPickedDuringTheSetUpStays(surface: Surface) = runTest {
