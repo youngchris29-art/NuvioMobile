@@ -89,7 +89,12 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
         if replaysTheFlow {
             let flow = SharedFlow(empty: state(), loading: state(loading: true))
             recorder.flow = flow
-            hooks.loadStreams = { _, videoId, _, _ in recorder.loads.append(videoId); flow.load(videoId) }
+            hooks.loadStreams = { type, videoId, season, episode in
+                // All four are the repository's request key.
+                let request = "\(type)|\(videoId)|\(season?.stringValue ?? "-")|\(episode?.stringValue ?? "-")"
+                recorder.loads.append(request)
+                flow.load(request)
+            }
             hooks.clearStreams = { recorder.clears += 1; flow.clear() }
             hooks.watchStreams = { callback in flow.watch(callback); return nil }
         }
@@ -341,11 +346,11 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
             recorder = Recorder()
             let engine = makeEngine(replaysTheFlow: true)
             await preload(engine)
-            if finished { recorder.flow?.answer("tt1:1:2", rows(["A"], loading: false)) }
+            if finished { recorder.flow?.answer(Self.preloadRequest, rows(["A"], loading: false)) }
             await searchAtTheThreshold(engine)
             if !finished {
                 XCTAssertEqual(engine.phase, .searching, "joined: nothing to pick from yet")
-                recorder.flow?.answer("tt1:1:2", rows(["A"], loading: false))
+                recorder.flow?.answer(Self.preloadRequest, rows(["A"], loading: false))
             }
             await playNowAndWait(engine)
             XCTAssertEqual(recorder.played.map(\.url.lastPathComponent), ["A.mkv"], "finished=\(finished)")
@@ -363,7 +368,7 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
             throw ResolveFailed()
         })
         await preload(engine)
-        recorder.flow?.answer("tt1:1:2", rows([torrentRow("A"), torrentRow("C"), row("B")], loading: true))
+        recorder.flow?.answer(Self.preloadRequest, rows([torrentRow("A"), torrentRow("C"), row("B")], loading: true))
         await searchAtTheThreshold(engine)
         engine.selectForTesting(torrentRow("A"))
         await playNowAndWait(engine)
@@ -373,9 +378,11 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
         engine.stop()
     }
 
+    private static let preloadRequest = "series|tt1:1:2|1|2"
+
     /// The preload and the search asked for the same episode, and nothing emptied the flow between.
     private func assertTheSearchKeptThePreload(_ message: String = "", line: UInt = #line) {
-        XCTAssertEqual(recorder.loads, ["tt1:1:2", "tt1:1:2"], message, line: line)
+        XCTAssertEqual(recorder.loads, [Self.preloadRequest, Self.preloadRequest], message, line: line)
         XCTAssertEqual(recorder.clears, 0, message, line: line)
     }
 
