@@ -32,6 +32,7 @@ import com.nuvio.app.features.trakt.TraktScrobbleEngine
 import com.nuvio.app.features.trakt.TraktScrobbleItem
 import com.nuvio.app.features.trakt.TraktScrobbleRepository
 import com.nuvio.app.features.trakt.TraktScrobbleStopOutbox
+import com.nuvio.app.features.trakt.traktRequestLimits
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -861,6 +862,43 @@ class TraktReplayOwnerTest {
             assertEquals(0, replay(1).sent)
             assertNoStop("own open session")
             assertEquals(before, bytes(), "kept for after the session")
+        }
+    }
+
+    // ── The progress refresh after a stop, inside a Trakt rate limit ─────────────────────────
+
+    /** [stop] sends one real stop: its own progress refresh sends nothing in the window, and reads again after it. */
+    private suspend fun assertTheStopsRefreshWaits(stop: suspend (Int) -> Unit) {
+        var now = 1_700_000_000_000L
+        traktRequestLimits.nowEpochMs = { now }
+        try {
+            traktRequestLimits.record(checkNotNull(TraktAuthRepository.credentialFor(ownerA)), 429, emptyMap())
+            stop(1)
+            assertEquals(1, stops().size, "the stop itself still goes out")
+            assertEquals(emptyList(), afterTheLastStop(), "inside the window")
+            now += 300_000L
+            stop(2)
+            assertEquals(2, stops().size)
+            assertTrue("/sync/playback/movies" in afterTheLastStop(), "control, after the window: ${afterTheLastStop()}")
+        } finally {
+            traktRequestLimits.clearForTest()
+        }
+    }
+
+    private fun afterTheLastStop(): List<String> = rig.trakt.requests.map { it.path }.takeLastWhile { it != "/scrobble/stop" }
+
+    @Test
+    fun aLiveStopsProgressRefreshWaitsOutARateLimit() = runBlocking {
+        withTimeout(60_000) { assertTheStopsRefreshWaits { n -> TraktScrobbleRepository.scrobbleStop(ownerA, movie(n), 50f) } }
+    }
+
+    @Test
+    fun aReplayedStopsProgressRefreshWaitsOutARateLimit() = runBlocking {
+        withTimeout(60_000) {
+            assertTheStopsRefreshWaits { n ->
+                queue(1, entry(n, stampA))
+                assertEquals(1, replay().sent)
+            }
         }
     }
 }
