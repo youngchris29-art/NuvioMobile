@@ -158,6 +158,8 @@ extension NextEpisodeEngine.Phase {
             return (String(localized: "Up next · \(title) · playing in \(seconds)s"), "forward.end", false)
         case .stillWatching: return (String(localized: "Still watching?"), "questionmark.circle", false)
         case .noStream: return (String(localized: "No stream found for the next episode."), "exclamationmark.circle", false)
+        case .searchUnfinished:
+            return (String(localized: "The search for the next episode didn\u{2019}t finish."), "exclamationmark.circle", false)
         }
     }
 }

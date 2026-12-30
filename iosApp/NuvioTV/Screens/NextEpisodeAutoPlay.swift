@@ -40,6 +40,8 @@ final class NextEpisodeEngine: ObservableObject {
         case counting(Int)
         case stillWatching
         case noStream
+        /// As `noStream`, but the search ended before every source had answered.
+        case searchUnfinished
     }
 
     /// Consecutive episodes started WITHOUT any remote interaction. Any handled press in the
@@ -1613,6 +1615,7 @@ final class NextEpisodeEngine: ObservableObject {
         takeFlowFromSourceList()
         phase = .searching
         sourceName = nil
+        latestStreamsState = nil      // an earlier search's list says nothing about this one
 
         let videoId = Self.episodeVideoId(metaId: context.parentMetaId, episode: next)
         print("[UpNext] search begin — \(videoId) s\(next.season?.stringValue ?? "?")e\(next.episode?.stringValue ?? "?") preloaded=\(preloaded)")
@@ -2519,9 +2522,10 @@ final class NextEpisodeEngine: ObservableObject {
             searchEnded()
             return
         }
-        print("[UpNext] no stream found")
+        let unfinished = latestStreamsState?.emptyStateReason == .searchinterrupted
+        print("[UpNext] no stream found\(unfinished ? " — the search did not finish" : "")")
         abandonViewerChoice("no stream found", onlyUpNext: true)
-        phase = .noStream
+        phase = unfinished ? .searchUnfinished : .noStream
         searchEnded()
         hideTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 5_000_000_000)

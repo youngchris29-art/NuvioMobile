@@ -612,7 +612,7 @@ enum UpNextAction: String {
         switch phase {
         case .counting, .offlineDeferred: self = .playNext
         case .stillWatching: self = .continueWatching
-        case .hidden, .searching, .noStream: return nil
+        case .hidden, .searching, .noStream, .searchUnfinished: return nil
         }
     }
 

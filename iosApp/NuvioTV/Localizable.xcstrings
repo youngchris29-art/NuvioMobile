@@ -54966,6 +54966,40 @@
         }
       }
     },
+    "The search for the next episode didn’t finish.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suche nach nächster Folge nicht abgeschlossen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La búsqueda del próximo episodio no terminó."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La recherche du prochain épisode n’a pas abouti."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ricerca del prossimo episodio non completata."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tìm kiếm tập tiếp theo chưa hoàn tất."
+          }
+        }
+      }
+    },
     "The server doesn’t advertise a sign-in method this Apple TV supports (email & password or QR sign-in).": {
       "localizations": {
         "de": {

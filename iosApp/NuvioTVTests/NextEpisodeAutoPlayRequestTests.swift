@@ -238,6 +238,86 @@ final class NextEpisodeAutoPlayRequestTests: XCTestCase {
         engine.stop()
     }
 
+    // MARK: - A search that ended before every source answered
+
+    /// The card says so only when the list itself ended on that reason; every other empty ending
+    /// keeps "no stream".
+    func testOnlyAnInterruptedSearchSaysItDidNotFinish() async {
+        let endings: [(StreamsEmptyStateReason, NextEpisodeEngine.Phase)] = [
+            (.searchinterrupted, .searchUnfinished), (.nostreamsfound, .noStream), (.streamfetchfailed, .noStream),
+            (.noaddonsinstalled, .noStream), (.nocompatibleaddons, .noStream), (.incompatiblecontentid, .noStream),
+        ]
+        for (reason, phase) in endings {
+            owner = AddonRequestTestOwner()
+            recorder = Recorder()
+            let engine = makeEngine()
+            jump(engine)
+            await settleSearch(engine)
+            emit(state(loading: true))
+            XCTAssertEqual(engine.phase, .searching)
+            emit(state(reason: reason))
+            XCTAssertEqual(engine.phase, phase, reason.name)
+            XCTAssertEqual(recorder.abandoned, recorder.choices, "\(reason.name): the jump is reported ended")
+            XCTAssertTrue(recorder.played.isEmpty)
+            engine.stop()
+        }
+    }
+
+    /// What an interrupted search left is not the next search's reason: that one ends (its add-on
+    /// list never settles) before it has seen a list of its own.
+    func testTheNextSearchDoesNotInheritTheReason() async {
+        let engine = makeEngine()
+        jump(engine)
+        await settleSearch(engine)
+        emit(state(reason: .searchinterrupted))
+        XCTAssertEqual(engine.phase, .searchUnfinished)
+        jump(engine, episode: 3)
+        XCTAssertEqual(engine.phase, .searching)
+        await settleSearch(engine, .timedOut)
+        XCTAssertEqual(engine.phase, .noStream)
+        engine.stop()
+    }
+
+    /// The card behaves as the "no stream" one: a caption without a spinner, no action, and Menu
+    /// dismisses it.
+    func testTheUnfinishedCardIsADeadEndLikeNoStream() async {
+        let unfinished = NextEpisodeEngine.Phase.searchUnfinished
+        let caption = unfinished.chipCaption(nextTitle: "S1E2")
+        let noStream = NextEpisodeEngine.Phase.noStream.chipCaption(nextTitle: "S1E2")
+        XCTAssertEqual(caption?.text, "The search for the next episode didn\u{2019}t finish.")
+        XCTAssertEqual(noStream?.text, "No stream found for the next episode.")
+        XCTAssertEqual(caption?.symbol, noStream?.symbol)
+        XCTAssertEqual(caption?.progress, false)
+        XCTAssertNil(UpNextAction(phase: unfinished))
+
+        let engine = makeEngine()
+        jump(engine)
+        await settleSearch(engine)
+        emit(state(reason: .searchinterrupted))
+        XCTAssertFalse(engine.playNow(), "nothing to play")
+        XCTAssertTrue(engine.dismissIfVisible())
+        XCTAssertEqual(engine.phase, .hidden)
+        engine.stop()
+    }
+
+    /// Every language has the text, and it fits the one line of the caption capsule (620 pt wide,
+    /// less its padding, the symbol and the gap between them).
+    func testTheUnfinishedTextIsTranslatedAndFitsItsCapsule() throws {
+        let key = "The search for the next episode didn\u{2019}t finish."
+        let size = UIFont.preferredFont(forTextStyle: .caption1).pointSize
+        let font = UIFont.systemFont(ofSize: size, weight: .medium)
+        let room = 620 - 2 * Theme.Spacing.md - Theme.Spacing.xs - 36
+        for language in ["en", "de", "es", "fr", "it", "vi"] {
+            var text = key
+            if language != "en" {
+                let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
+                text = try XCTUnwrap(Bundle(path: path)).localizedString(forKey: key, value: nil, table: nil)
+                XCTAssertNotEqual(text, key, language)
+            }
+            XCTAssertLessThan((text as NSString).size(withAttributes: [.font: font]).width, room, language)
+        }
+    }
+
     /// A drift between settle and the reads: one reload, then the result at the request's own
     /// generation stands (here a genuinely empty list: the no-stream card, never earlier).
     func testDriftReloadsOnceThenTheResultStands() async {
