@@ -33,12 +33,19 @@ internal class TraktRequestLimits(internal var nowEpochMs: () -> Long = TraktPla
         synchronized(lock) {
             // Read inside the lock: an older time would take another record's window for a clock moved back.
             val now = nowEpochMs()
-            val until = now + retryAfterDelayMillis(retryAfter, now, fallbackDelayMs = DEFAULT_WAIT_MS)
-                .coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
+            // The shared parser reads a number too long for a Long as malformed.
+            val wait = if (isOversizedNumber(retryAfter)) MAX_WAIT_MS
+            else retryAfterDelayMillis(retryAfter, now, fallbackDelayMs = DEFAULT_WAIT_MS)
+            val until = now + wait.coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
             windows.entries.removeAll { !it.value.covers(now) }
             val current = windows[key]
             if (current == null || current.until < until) windows[key] = Window(now, until)
         }
+    }
+
+    private fun isOversizedNumber(header: String?): Boolean {
+        val digits = header?.trim().orEmpty()
+        return digits.isNotEmpty() && digits.all { it in '0'..'9' } && digits.toLongOrNull() == null
     }
 
     /** An unknown Trakt user on either side may be the limited one. */

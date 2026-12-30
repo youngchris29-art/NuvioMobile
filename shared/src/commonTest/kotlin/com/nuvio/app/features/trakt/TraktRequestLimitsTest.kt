@@ -58,6 +58,7 @@ class TraktRequestLimitsTest {
     fun theWaitIsAtMostOneHour() {
         assertWindow(3_600_000L, retryAfter("86400"))
         assertWindow(3_600_000L, retryAfter(Long.MAX_VALUE.toString()))
+        assertWindow(3_600_000L, retryAfter("99999999999999999999"))
     }
 
     @Test

@@ -15,6 +15,8 @@ import com.nuvio.app.features.watchstate.OwnedStoreId
 import com.nuvio.app.features.watchstate.OwnerFixture
 import com.nuvio.app.features.watchstate.WatchStateOwner
 import com.nuvio.app.testing.PersistedSignInKeys
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +37,8 @@ import kotlin.test.assertTrue
  * load still owes it. The real provider over fake transport.
  */
 class TraktLimitedPullNotServedTest {
+    // The transport hooks run side by side.
+    private val lock = SynchronizedObject()
     private val requests = mutableListOf<String>()
     private var now = 1_700_000_000_000L
     private val credential = TraktCredentialFixture.credential(accountSlug = "slug-a")
@@ -57,11 +61,11 @@ class TraktLimitedPullNotServedTest {
         TraktProgressRepository.authenticatedProvider = { true }
         TraktProgressRepository.addonMetaFetcher = { _, _ -> null }
         TraktProgressRepository.getHook = { url, _ ->
-            requests += url
+            record(url)
             if (url.endsWith("/sync/playback/movies")) playback(remoteMovie) else "[]"
         }
         TraktProgressRepository.rawHook = { _, url, _, _ ->
-            requests += url
+            record(url)
             var status = 200
             if ("/sync/history/episodes" in url) {
                 historyHold?.let { hold ->
@@ -100,7 +104,9 @@ class TraktLimitedPullNotServedTest {
             """"movie":{"title":"$imdb","year":2020,"ids":{"trakt":1,"imdb":"$imdb"}}}]"""
 
     private fun shown() = TraktProgressRepository.uiState.value.entries.map { it.parentMetaId }
-    private fun rounds() = requests.count { it.endsWith("/sync/playback/movies") }
+    private fun record(url: String) = synchronized(lock) { requests += url }
+    private fun sent(): List<String> = synchronized(lock) { requests.toList() }
+    private fun rounds() = sent().count { it.endsWith("/sync/playback/movies") }
 
     /** A refresh let through before the 429 stands at its history page while [pull] starts, then goes on. */
     private suspend fun CoroutineScope.pullBesideAnAdmittedRefresh(
@@ -158,9 +164,9 @@ class TraktLimitedPullNotServedTest {
         assertTrue(owed(), "the load still owes its pull")
 
         traktRequestLimits.record(credential, 429, emptyMap())
-        requests.clear()
+        synchronized(lock) { requests.clear() }
         assertFalse(pull(), "a limited refresh is not a refresh")
-        assertEquals(emptyList(), requests)
+        assertEquals(emptyList(), sent())
         assertTrue(owed(), "nothing was served")
 
         now += 300_000L
