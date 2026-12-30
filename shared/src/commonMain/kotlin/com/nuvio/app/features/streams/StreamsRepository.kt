@@ -7,7 +7,6 @@ import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.plugins.PluginsUiState
-import com.nuvio.app.features.tmdb.TmdbService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import com.nuvio.app.core.profile.ActiveProfileProvider
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 object StreamsRepository {
@@ -217,7 +217,7 @@ object StreamsRepository {
             // launch could interleave the two so `activeJob` ended up pointing at this finished
             // remap instead of the real fetch — leaving `clear()` cancelling a corpse.
             val remapJob = scope.launch(start = CoroutineStart.LAZY) {
-                val imdbId = TmdbService.tmdbToImdb(tmdbId = tmdbId, mediaType = type)
+                val imdbId = StreamSearchEnvironment.imdbIdFor(tmdbId, type)
                 // Cancellation is the supersede guard: `clear()` and any newer `load()` both cancel
                 // `activeJob`, which is this job until the lines below, so a request replaced while
                 // resolving dies at the suspension above and never re-enters.
@@ -602,5 +602,8 @@ object StreamsRepository {
     fun setOverlayVisible(visible: Boolean, message: String? = null) {
         state.update { it.copy(showDirectAutoPlayOverlay = visible, overlayMessage = message) }
     }
+
+    /** Tests: the jobs of this repository's loads that have not ended yet. */
+    internal fun liveJobs(): List<Job> = scope.coroutineContext.job.children.toList()
 }
 

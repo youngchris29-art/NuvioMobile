@@ -30,6 +30,7 @@ internal object StreamSearchEnvironment {
     // The provider tvOS and the phone install over ProfileRepository at start-up (a direct
     // ProfileRepository import from here would re-introduce the cycle the provider exists to avoid).
     private val defaultProfileId: () -> Int = { ActiveProfileProvider.activeProfileId }
+    private val defaultImdbIdFor: suspend (Int, String) -> String? = { tmdbId, type -> TmdbService.tmdbToImdb(tmdbId = tmdbId, mediaType = type) }
 
     /** The enabled add-ons, in the user's order. */
     var installedAddons: () -> List<ManagedAddon> = defaultInstalledAddons
@@ -39,6 +40,9 @@ internal object StreamSearchEnvironment {
 
     /** The active profile, part of every search key. */
     var profileId: () -> Int = defaultProfileId
+
+    /** BUG-74: the IMDb id of a TMDB id for a type; null when TMDB has none or the lookup failed. */
+    var imdbIdFor: suspend (tmdbId: Int, type: String) -> String? = defaultImdbIdFor
 
     /**
      * Review r10: everything outside the store a search is built from, read FIRST by every builder
@@ -64,6 +68,7 @@ internal object StreamSearchEnvironment {
         installedAddons = defaultInstalledAddons
         debrid = defaultDebrid
         profileId = defaultProfileId
+        imdbIdFor = defaultImdbIdFor
     }
 }
 
@@ -143,7 +148,7 @@ internal object StreamSearchRequests {
         val tmdbId = StreamVideoIdRemap.parseTmdbId(videoId)
         if (tmdbId != null && StreamVideoIdRemap.wouldReachMoreAddons(videoId, typeStreamIdPrefixes(installed, type))) {
             // The repositories' second pass: a failed lookup re-matches with the original id only.
-            val remapped = TmdbService.tmdbToImdb(tmdbId = tmdbId, mediaType = type)
+            val remapped = StreamSearchEnvironment.imdbIdFor(tmdbId, type)
                 ?.let { StreamVideoIdRemap.withImdbId(videoId, it) }
             addons = streamAddonTargets(installed, type, videoId, imdbVideoId = remapped)
         }

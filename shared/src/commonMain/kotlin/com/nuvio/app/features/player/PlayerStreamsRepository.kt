@@ -26,7 +26,6 @@ import com.nuvio.app.features.streams.StreamsUiState
 import com.nuvio.app.features.streams.presentSearchGroup
 import com.nuvio.app.features.streams.streamAddonTargets
 import com.nuvio.app.features.streams.withoutPendingGroups
-import com.nuvio.app.features.tmdb.TmdbService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +33,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 /**
@@ -114,6 +114,9 @@ object PlayerStreamsRepository {
         sourceSlot.reset()
         clearEpisodeStreams()
     }
+
+    /** Tests: the jobs of this repository's loads that have not ended yet. */
+    internal fun liveJobs(): List<Job> = scope.coroutineContext.job.children.toList()
 
     /** See StreamsRepository.isStillServed: the store's identity and expiry rule, nothing weaker. */
     private fun Slot.isStillServed(type: String, videoId: String, season: Int?, episode: Int?, pluginUiState: PluginsUiState): Boolean {
@@ -211,7 +214,7 @@ object PlayerStreamsRepository {
         ) {
             slot.state.setIfCurrent(generation, StreamsUiState(isAnyLoading = true))
             val remapJob = scope.launch(start = CoroutineStart.LAZY) {
-                val imdbId = TmdbService.tmdbToImdb(tmdbId = tmdbId, mediaType = type)
+                val imdbId = StreamSearchEnvironment.imdbIdFor(tmdbId, type)
                 val remapped = imdbId?.let { StreamVideoIdRemap.withImdbId(videoId, it) }
                 if (remapped != null) {
                     log.d { "Remapped tmdb id for player streams: $videoId -> $remapped" }
