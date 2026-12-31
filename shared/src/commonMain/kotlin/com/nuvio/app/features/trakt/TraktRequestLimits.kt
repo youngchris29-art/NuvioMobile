@@ -16,7 +16,9 @@ private const val MAX_WAIT_MS = 60L * 60L * 1000L
  */
 internal class TraktRequestLimits(internal var nowEpochMs: () -> Long = TraktPlatformClock::nowEpochMs) {
     // The Trakt user is part of the key: a late answer for one user must not free another.
-    private data class Key(val slot: Int, val account: AccountKey, val slug: String?)
+    internal data class Key(val slot: Int, val account: AccountKey, val slug: String?) {
+        override fun toString() = "Key(slot=$slot)"
+    }
     private class Window(val recordedAt: Long, val until: Long) {
         // A clock moved back before the record ends the window.
         fun covers(now: Long) = now >= recordedAt && now < until

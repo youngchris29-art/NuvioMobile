@@ -2,6 +2,7 @@ package com.nuvio.app.features.trakt
 
 import com.nuvio.app.core.identity.AccountKey
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -141,5 +142,11 @@ class TraktRequestLimitsTest {
         // The next answer is recorded against the moved clock, not lost to the old entry.
         limits.record(credential(), 429, retryAfter("60"))
         assertTrue(limits.isLimited(credential()))
+    }
+
+    @Test
+    fun theWindowKeyPrintsTheSlotOnly() {
+        val key = TraktRequestLimits.Key(3, AccountKey.Account("user-fake"), "slug-fake")
+        assertEquals("Key(slot=3)", key.toString())
     }
 }

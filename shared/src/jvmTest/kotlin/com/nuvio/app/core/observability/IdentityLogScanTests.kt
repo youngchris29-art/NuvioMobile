@@ -48,7 +48,8 @@ class IdentityHoldersAreCoveredTest {
         "OwnerTxn.kt:OwnerTxn", "PlaybackOwner.kt:PlaybackOwner", "PersistQueue.kt:Close", "PersistQueue.kt:CloseTimeout", "PersistQueue.kt:Open",
         "PersistQueue.kt:PersistRequest", "PersistQueue.kt:ReadThrough", "PersistQueue.kt:Reopen",
         "ProfileRef.kt:Held", "ProfileRef.kt:ListedRow", "ProfileRef.kt:Loaded", "ProfileRef.kt:Profile",
-        "RowsForDisplay.kt:DisplayedIdentity", "TraktAuthRepository.kt:FlowOwner", "WatchStateOwner.kt:LoadTicket",
+        "RowsForDisplay.kt:DisplayedIdentity", "TraktAuthRepository.kt:FlowOwner", "TraktRequestLimits.kt:Key",
+        "WatchStateOwner.kt:LoadTicket",
         "WatchView.kt:WatchView",
     )
 
