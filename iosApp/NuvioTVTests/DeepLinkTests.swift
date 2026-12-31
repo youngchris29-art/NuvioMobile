@@ -195,6 +195,51 @@ final class DeepLinkTests: XCTestCase {
         XCTAssertNil(DeepLink.parse(url("https://title?id=tt0111161&type=movie"), callbackScheme: installScheme))
     }
 
+    // MARK: - DeepLink.resolve (whose link it is)
+
+    private func resume(_ owner: String?, id: String = "tt0903747", type: String = "series") -> URL {
+        url("nuviotv://resume?videoId=\(id):2:3&type=\(type)&title=A%20Name&parentMetaId=\(id)&season=2&episode=3"
+            + (owner.map { "&owner=\($0)" } ?? ""))
+    }
+
+    /// Only a link that names another owner changes: it opens the title's page, never the picker.
+    func testResumeLinkOwnerTable() {
+        for (owner, current, resumes) in [(nil, "t1", true), (nil, nil, true), ("t1", "t1", true),
+                                          ("t1", "t2", false), ("t1", nil, false)] as [(String?, String?, Bool)] {
+            let row = "owner \(owner ?? "-") current \(current ?? "-")"
+            switch DeepLink.resolve(resume(owner), current: current, callbackScheme: installScheme) {
+            case .resume(let type, let videoId, let title, let parentMetaId, let season, let episode)?:
+                XCTAssertTrue(resumes, row)
+                XCTAssertEqual([type, videoId, title, parentMetaId], ["series", "tt0903747:2:3", "A Name", "tt0903747"], row)
+                XCTAssertEqual([season, episode], [2, 3], row)
+            case .title(let preview)?:
+                XCTAssertFalse(resumes, row)
+                XCTAssertEqual([preview.id, preview.type, preview.name], ["tt0903747", "series", "A Name"], row)
+                XCTAssertNil(preview.poster, row)
+            case nil:
+                XCTFail(row)
+            }
+        }
+    }
+
+    func testARefusedResumeKeepsTheTitlesIdAndType() {
+        for (id, type) in [("tt1160419", "movie"), ("tmdb:438631", "movie"), ("kitsu:1", "anime")] {
+            guard case .title(let preview)? = DeepLink.resolve(resume("other", id: id, type: type), current: "mine",
+                                                               callbackScheme: installScheme)
+            else { return XCTFail("\(id): expected the title page") }
+            XCTAssertEqual([preview.id, preview.type], [id, type])
+        }
+    }
+
+    /// A title link shows nothing of the other profile's, so its owner does not matter.
+    func testTitleLinksIgnoreTheOwner() {
+        guard case .title(let preview)? = DeepLink.resolve(url("nuviotv://title?id=tt1&type=movie&name=N&poster=p&owner=t1"), current: "t2",
+                                                           callbackScheme: installScheme)
+        else { return XCTFail("expected the title page") }
+        XCTAssertEqual([preview.id, preview.name, preview.poster], ["tt1", "N", "p"])
+        XCTAssertNil(DeepLink.resolve(url("nuviotv://other?owner=t1"), current: "t2", callbackScheme: installScheme))
+    }
+
     // MARK: - HeldLinkLatch
 
     private let linkA = URL(string: "nuviotv://title?id=tt1&type=movie")!

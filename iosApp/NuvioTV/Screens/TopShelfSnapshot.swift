@@ -1,6 +1,8 @@
 import Combine
+import CryptoKit
 import Foundation
 import SharedCore
+import TVServices
 
 /// Bridge between the app and the Top Shelf extension. The extension can't link SharedCore, so
 /// the app mirrors the active profile's continue-watching rail into a small JSON snapshot in the
@@ -54,6 +56,27 @@ struct TopShelfItemSnapshot: Codable, Equatable {
 struct TopShelfSnapshot: Codable {
     let generatedAtEpochMs: Int64
     let items: [TopShelfItemSnapshot]
+    /// Whose rows these are (`TopShelfOwner.tag`); nil in an empty file and in files from older versions.
+    var owner: String? = nil
+}
+
+/// Whose rows the Top Shelf shows. Pure.
+enum TopShelfOwner {
+    /// A stable pseudonym for the account, slot and profile, never the ids themselves: the file and the
+    /// links leave the app. It is an equality check, not a secret; do not log it. The encoding is fixed
+    /// (`TopShelfUpdaterSessionTests.testOwnerTag`): changing it makes Play on an older file's rows open
+    /// the title page once.
+    static func tag(for key: SessionKey) -> String {
+        let fields: [String?] = [key.account, String(key.slot), key.profileId]
+        let text = fields.reduce("topshelf-owner-v1") { $0 + "|" + ($1.map { "\($0.utf8.count):\($0)" } ?? "-") }
+        return SHA256.hash(data: Data(text.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The account changed at the profile picker: the rows of the one before go. Never with a session
+    /// started, whose own first write replaces them (the clear would stop its watchers).
+    static func clearsOnAccountChange(from old: String, sessionActive: Bool) -> Bool {
+        old != SessionKey.account(nil) && !sessionActive
+    }
 }
 
 /// Lives at the ContentView root (started once a profile is entered). Watches the shared
@@ -70,8 +93,13 @@ final class TopShelfUpdater: ObservableObject, SessionOwned {
     /// Coalesces a burst of emissions (progress save + source + settings) into one write.
     private var pendingWrite: Task<Void, Never>?
     var generation = 0
+    /// The entered profile's `TopShelfOwner.tag`, set before its session starts.
+    var owner: String?
     /// Test seam: reports "snapshot" when a snapshot build starts and "write <n>" per file write.
     var probe: ((String) -> Void)?
+    /// Test seams: the rows to write, and the encoded file.
+    var rows: () -> [TopShelfItemSnapshot] = { TopShelfUpdater.currentRows() }
+    var encoded: ((Data) -> Void)?
 
     /// O1s S2: the session arms it and ends it (empty snapshot, pending write cancelled).
     func sessionStarted(generation: Int) {
@@ -168,6 +196,17 @@ final class TopShelfUpdater: ObservableObject, SessionOwned {
             return
         }
 
+        let items = rows()
+        // Skip the write when the items are unchanged at Top Shelf's resolution: the progress bar
+        // is compared to the whole percent, so a playing title rewrites ~once a minute, not on
+        // every save.
+        let comparable = items.map(Self.roundedForComparison)
+        if comparable == lastWrittenItems { return }
+        lastWrittenItems = comparable
+        write(items: items)
+    }
+
+    private static func currentRows() -> [TopShelfItemSnapshot] {
         // BUG-75: same provider-aware row Home builds (dropped shows and out-of-window entries
         // filtered), scanned short — Top Shelf only ever shows the first 10.
         let entries = WatchProgressRepository.shared.continueWatchingRow(limit: 20)
@@ -175,7 +214,7 @@ final class TopShelfUpdater: ObservableObject, SessionOwned {
         // the Top Shelf's posters too, as it does to the in-app row. A pattern that resolves
         // nothing (blank, screen off, unsupported id) keeps the entry's own poster.
         let posterPattern = CustomPosterUrlRepository.shared.patternForScreen(screen: .continueWatching)
-        let items = entries.prefix(10).map { entry in
+        return entries.prefix(10).map { entry in
             TopShelfItemSnapshot(
                 videoId: entry.videoId,
                 parentMetaId: entry.parentMetaId,
@@ -190,29 +229,24 @@ final class TopShelfUpdater: ObservableObject, SessionOwned {
                 // or position / duration (local playback saves no percentage, so they used to
                 // carry none and the Top Shelf showed no bar for them).
                 progressPercent: entry.progressFraction > 0 ? Double(entry.progressFraction) * 100 : nil,
-                displayPoster: Self.customPoster(entry, pattern: posterPattern)
+                displayPoster: customPoster(entry, pattern: posterPattern)
             )
         }
-        // Skip the write when the items are unchanged at Top Shelf's resolution: the progress bar
-        // is compared to the whole percent, so a playing title rewrites ~once a minute, not on
-        // every save.
-        let comparable = items.map(Self.roundedForComparison)
-        if comparable == lastWrittenItems { return }
-        lastWrittenItems = comparable
-        write(items: Array(items))
     }
 
     private func write(items: [TopShelfItemSnapshot]) {
         probe?("write \(items.count)")
-        guard let url = TopShelf.snapshotURL else { return }
         let snapshot = TopShelfSnapshot(
             generatedAtEpochMs: Int64(Date().timeIntervalSince1970 * 1000),
-            items: items
+            items: items,
+            owner: items.isEmpty ? nil : owner
         )
 
         // Encode on main (cheap, ≤10 tiny items); write atomically so the extension never reads
         // a torn file.
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        encoded?(data)
+        guard let url = TopShelf.snapshotURL else { return }
         let directory = TopShelf.snapshotDirectoryURL
         Self.writeQueue.async { [weak self] in
             do {
@@ -221,6 +255,8 @@ final class TopShelfUpdater: ObservableObject, SessionOwned {
                 }
                 try data.write(to: url, options: .atomic)
                 print("[TopShelf] wrote \(snapshot.items.count) items to \(url.path)")
+                // tvOS may keep showing what it read; this asks it to read again (when is its choice).
+                DispatchQueue.main.async { TVTopShelfContentProvider.topShelfContentDidChange() }
             } catch {
                 print("[TopShelf] write failed: \(error)")
                 // Not written: let the next change retry instead of matching the dedupe.

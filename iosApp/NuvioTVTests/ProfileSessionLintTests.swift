@@ -193,11 +193,22 @@ final class ProfileSessionLintTests: XCTestCase {
     func testTheHeldLinkIsWired() throws {
         let text = try String(contentsOf: Self.sourceRoot.appendingPathComponent("ContentView.swift"), encoding: .utf8)
         func count(_ s: String) -> Int { text.components(separatedBy: s).count - 1 }
-        XCTAssertEqual(count("DeepLink.parse("), 1, "one opener")
+        XCTAssertEqual(count("DeepLink.resolve("), 1, "one opener")
+        XCTAssertEqual(count("DeepLink.parse("), 0, "never without the owner check")
         XCTAssertEqual(count("heldLink.take("), 1)
         XCTAssertEqual(count("heldLink.hold("), 1)
         XCTAssertEqual(count("heldLink.userStartedSignIn()"), 1)
         XCTAssertEqual(count(" openHeldLink()"), 4, "its declaration, arrival, entry and every identity change")
+    }
+
+    /// The shelf's owner tag is set before the session that writes under it starts, and the picker's
+    /// account change reaches the clear.
+    func testTheShelfOwnerIsWired() throws {
+        let text = try String(contentsOf: Self.sourceRoot.appendingPathComponent("ContentView.swift"), encoding: .utf8)
+        let owner = try XCTUnwrap(text.range(of: "topShelf.owner = TopShelfOwner.tag(for: key)"))
+        let start = try XCTUnwrap(text.range(of: "next.start()"))
+        XCTAssertLessThan(owner.lowerBound, start.lowerBound)
+        XCTAssertNotNil(text.range(of: "if TopShelfOwner.clearsOnAccountChange(from: oldKey, sessionActive: session != nil) { topShelf.clearForSignOut() }"))
     }
 
     func testOwnedEntriesAreSessionOwnedObjects() {

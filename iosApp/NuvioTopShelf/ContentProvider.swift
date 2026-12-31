@@ -42,6 +42,8 @@ class ContentProvider: TVTopShelfContentProvider {
     private struct Snapshot: Codable {
         let generatedAtEpochMs: Int64
         let items: [ItemSnapshot]
+        /// Whose rows these are: copied into the play link, where the app compares it. Never logged.
+        let owner: String?
     }
 
     override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
@@ -60,7 +62,7 @@ class ContentProvider: TVTopShelfContentProvider {
             return nil  // falls back to the static Top Shelf image
         }
 
-        let items = snapshot.items.compactMap { topShelfItem(for: $0) }
+        let items = snapshot.items.compactMap { topShelfItem(for: $0, owner: snapshot.owner) }
         guard !items.isEmpty else { return nil }
 
         let section = TVTopShelfItemCollection(items: items)
@@ -68,7 +70,7 @@ class ContentProvider: TVTopShelfContentProvider {
         return TVTopShelfSectionedContent(sections: [section])
     }
 
-    private func topShelfItem(for entry: ItemSnapshot) -> TVTopShelfSectionedItem? {
+    private func topShelfItem(for entry: ItemSnapshot, owner: String?) -> TVTopShelfSectionedItem? {
         let item = TVTopShelfSectionedItem(identifier: entry.videoId)
         item.title = itemTitle(for: entry)
         item.imageShape = .poster
@@ -84,7 +86,7 @@ class ContentProvider: TVTopShelfContentProvider {
         if let display = displayURL(for: entry) {
             item.displayAction = TVTopShelfAction(url: display)
         }
-        if let play = resumeURL(for: entry) {
+        if let play = resumeURL(for: entry, owner: owner) {
             item.playAction = TVTopShelfAction(url: play)
         }
         return item
@@ -110,7 +112,7 @@ class ContentProvider: TVTopShelfContentProvider {
         return components.url
     }
 
-    private func resumeURL(for entry: ItemSnapshot) -> URL? {
+    private func resumeURL(for entry: ItemSnapshot, owner: String?) -> URL? {
         var components = URLComponents()
         components.scheme = Self.urlScheme
         components.host = "resume"
@@ -125,6 +127,9 @@ class ContentProvider: TVTopShelfContentProvider {
         }
         if let episode = entry.episode {
             query.append(URLQueryItem(name: "episode", value: String(episode)))
+        }
+        if let owner {
+            query.append(URLQueryItem(name: "owner", value: owner))
         }
         components.queryItems = query
         return components.url

@@ -168,6 +168,7 @@ struct ContentView: View {
         let next = ProfileSession(key: key, owned: [appTheme, posterStyle, cardDepth, WatchedBadgeIndex.shared,
                                                     AddonHealthStore.shared, topShelf, home])
         session = next
+        topShelf.owner = TopShelfOwner.tag(for: key)
         next.start()
         SessionLog.start(next, via: via)
         #if DEBUG
@@ -334,6 +335,7 @@ struct ContentView: View {
             openHeldLink()
         }
         .onChange(of: identity.accountKey) { oldKey, _ in
+            if TopShelfOwner.clearsOnAccountChange(from: oldKey, sessionActive: session != nil) { topShelf.clearForSignOut() }
             // From one identity to another while signed in; the launch restore (none → the
             // restored account) is not a change of account and must not consume FEAT-65.
             if auth.gate == .main, oldKey != "none" {
@@ -524,7 +526,9 @@ struct ContentView: View {
             !$0.transitioning && !EnteredScopeRule.shouldLeave(entered: enteredIdentity, state: $0,
                                                               localSelectInFlight: identity.localSelectInFlight)
         } ?? false
-        if let url = heldLink.take(for: session?.key, identityOpen: open) { deepLink = DeepLink.parse(url) }
+        if let url = heldLink.take(for: session?.key, identityOpen: open) {
+            deepLink = DeepLink.resolve(url, current: session.map { TopShelfOwner.tag(for: $0.key) })
+        }
     }
 }
 

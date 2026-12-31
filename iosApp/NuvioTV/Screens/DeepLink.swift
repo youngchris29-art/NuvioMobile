@@ -46,29 +46,45 @@ enum DeepLink: Identifiable {
             )
         case "title":
             guard let id = params["id"], !id.isEmpty else { return nil }
-            return .title(preview: MetaPreview(
-                id: id,
-                type: params["type"] ?? "movie",
-                name: params["name"] ?? "",
-                poster: params["poster"],
-                banner: nil,
-                logo: nil,
-                posterShape: PosterShape.poster,
-                description: nil,
-                releaseInfo: nil,
-                rawReleaseDate: nil,
-                popularity: nil,
-                voteCount: nil,
-                imdbRating: nil,
-                genres: [],
-                rawPosterUrl: nil,
-                landscapePoster: nil,
-                rawLandscapePosterUrl: nil,
-                customPosterApplied: false
-            ))
+            return .title(preview: titlePreview(id: id, type: params["type"], name: params["name"], poster: params["poster"]))
         default:
             return nil
         }
+    }
+
+    /// `parse`, then whose link it is: a resume link written for another profile (its `owner` is not
+    /// `current`, the entered profile's `TopShelfOwner.tag`) opens the title's page, with this profile's
+    /// own progress, never that profile's episode. A link without an owner works as before.
+    static func resolve(_ url: URL, current: String?, callbackScheme: String = AppCallbackScheme.value) -> DeepLink? {
+        let link = parse(url, callbackScheme: callbackScheme)
+        guard case .resume(let type, _, let title, let parentMetaId, _, _)? = link,
+              let owner = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.last(where: { $0.name == "owner" })?.value,
+              owner != current
+        else { return link }
+        return .title(preview: titlePreview(id: parentMetaId, type: type, name: title, poster: nil))
+    }
+
+    private static func titlePreview(id: String, type: String?, name: String?, poster: String?) -> MetaPreview {
+        MetaPreview(
+            id: id,
+            type: type ?? "movie",
+            name: name ?? "",
+            poster: poster,
+            banner: nil,
+            logo: nil,
+            posterShape: PosterShape.poster,
+            description: nil,
+            releaseInfo: nil,
+            rawReleaseDate: nil,
+            popularity: nil,
+            voteCount: nil,
+            imdbRating: nil,
+            genres: [],
+            rawPosterUrl: nil,
+            landscapePoster: nil,
+            rawLandscapePosterUrl: nil,
+            customPosterApplied: false
+        )
     }
 }
 
