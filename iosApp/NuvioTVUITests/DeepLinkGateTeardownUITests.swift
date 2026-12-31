@@ -86,8 +86,10 @@ final class DeepLinkGateTeardownUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Continue as Guest"].waitForExistence(timeout: 20), "Welcome never appeared after the sign-out")
         let link = URL(string: "nuviotv://title?id=tt1160419&type=movie&name=Dune")!
         XCUIDevice.shared.system.open(link)
-        pause(1)
+        let held = app.staticTexts["deeplink_held"]
+        XCTAssertTrue(held.waitForExistence(timeout: 10), "the link never reached the app at Welcome")
         rebuildGuest(app)
+        XCTAssertFalse(held.exists, "the sign-in did not drop the waiting link")
         let deepLink = app.descendants(matching: .any)["deeplink_cover"].firstMatch
         DetailEntryRoute.selectChrisTile(self, app, timeout: 10)
         XCTAssertTrue(poll(15) { !tile(app, "Chris").exists }, "the new guest's profile was never entered")

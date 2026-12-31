@@ -21,6 +21,7 @@ final class DeepLinkHeldUITests: XCTestCase {
     private func assertHeldThenOpensOnce(_ app: XCUIApplication) {
         let cover = app.staticTexts["deeplink_cover"]
         XCTAssertTrue(picker(app).waitForExistence(timeout: 90), "the profile picker never appeared")
+        XCTAssertTrue(app.staticTexts["deeplink_held"].waitForExistence(timeout: 10), "the link never reached the app")
         XCTAssertFalse(cover.waitForExistence(timeout: 4), "the link opened before a profile was picked")
         DetailEntryRoute.selectChrisTile(self, app, timeout: 5)
         XCTAssertTrue(cover.waitForExistence(timeout: 30), "the held link never opened")

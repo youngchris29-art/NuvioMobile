@@ -446,6 +446,17 @@ struct ContentView: View {
             .onAppear { identity.surfaceAppeared(.deepLinkCover) }
             .onDisappear { identity.surfaceDisappeared(.deepLinkCover) }
         }
+        #if DEBUG
+        // UI legs of the held link: proves that a link arrived and waits (and that a sign-in dropped it).
+        .overlay(alignment: .topLeading) {
+            if heldLink.url != nil {
+                Text(verbatim: "deeplink_held")
+                    .font(.system(size: 8))
+                    .opacity(0.011)
+                    .accessibilityIdentifier("deeplink_held")
+            }
+        }
+        #endif
         // BUG-267: outside the deep-link cover, so a page opened by a link gets the same values as the shell.
         .environment(\.posterStyle, posterStyle.style)
         .environment(\.cardDepthStyle, cardDepth.style)
