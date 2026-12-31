@@ -194,4 +194,89 @@ final class DeepLinkTests: XCTestCase {
         XCTAssertNil(DeepLink.parse(url("com.someone.else://title?id=tt0111161&type=movie"), callbackScheme: installScheme))
         XCTAssertNil(DeepLink.parse(url("https://title?id=tt0111161&type=movie"), callbackScheme: installScheme))
     }
+
+    // MARK: - HeldLinkLatch
+
+    private let linkA = URL(string: "nuviotv://title?id=tt1&type=movie")!
+    private let linkB = URL(string: "nuviotv://title?id=tt2&type=movie")!
+
+    private func session(_ account: String, slot: Int32 = 1) -> SessionKey {
+        SessionKey(account: account, slot: slot, epoch: 1, profileId: "p")
+    }
+
+    /// An ordinary link: at once in an entered profile, after the pick otherwise, and only once.
+    func testAnOrdinaryLinkOpensInAProfileAndWaitsBeforeOne() {
+        var latch = HeldLinkLatch()
+        latch.hold(linkA, accountKey: "account:a")
+        XCTAssertNil(latch.take(for: nil, identityOpen: true), "nobody entered: it waits")
+        XCTAssertEqual(latch.url, linkA)
+        XCTAssertEqual(latch.take(for: session("account:a", slot: 2), identityOpen: true), linkA, "any profile of the account")
+        XCTAssertNil(latch.take(for: session("account:a"), identityOpen: true), "once")
+        latch.hold(linkA, accountKey: "account:a")
+        latch.hold(linkB, accountKey: "account:a")
+        XCTAssertEqual(latch.take(for: session("account:a"), identityOpen: true), linkB, "the newer link")
+        XCTAssertNil(latch.url)
+    }
+
+    /// A cold launch: the link comes before any account, and a slow restore may show Welcome first.
+    /// Neither the gate nor Welcome is an input, so nothing but a started sign-in can lose the link.
+    func testAColdLaunchLinkOpensForTheRestoredAccount() {
+        var latch = HeldLinkLatch()
+        latch.hold(linkA, accountKey: "none")
+        XCTAssertNil(latch.take(for: nil, identityOpen: true))
+        XCTAssertEqual(latch.take(for: session("guest:g"), identityOpen: true), linkA)
+    }
+
+    /// The hole this closes: held at A's picker, then B signs in and picks a profile.
+    func testALinkNeverOpensInAnotherAccountsSession() {
+        var latch = HeldLinkLatch()
+        latch.hold(linkA, accountKey: "account:a")
+        // No sign-in was seen and every update merged into one: the check at the opening still decides.
+        XCTAssertNil(latch.take(for: session("account:b"), identityOpen: true))
+        XCTAssertNil(latch.url, "dropped, not kept for later")
+        XCTAssertNil(latch.take(for: session("account:a"), identityOpen: true))
+
+        latch.hold(linkA, accountKey: "account:a")
+        XCTAssertNil(latch.take(for: session("guest:a"), identityOpen: true), "a guest and an account are different owners")
+    }
+
+    func testAStartedSignInDropsWhatWaited() {
+        for key in ["none", "account:a", "guest:g"] {
+            var latch = HeldLinkLatch()
+            latch.hold(linkA, accountKey: key)
+            latch.userStartedSignIn()
+            XCTAssertNil(latch.url, key)
+            XCTAssertNil(latch.take(for: session("account:a"), identityOpen: true), key)
+        }
+    }
+
+    /// Welcome's QR code is up (a sign-in started) when a link arrives: it belongs to nobody. Later
+    /// links under the signed-in account work as usual.
+    func testAnUnownedLinkIsNotHeldOnceASignInStarted() {
+        var latch = HeldLinkLatch()
+        latch.hold(linkA, accountKey: "account:a")
+        latch.userStartedSignIn()
+        latch.hold(linkA, accountKey: "none")
+        XCTAssertNil(latch.url)
+        XCTAssertNil(latch.take(for: session("account:b"), identityOpen: true))
+        latch.hold(linkB, accountKey: "account:b")
+        XCTAssertEqual(latch.take(for: session("account:b"), identityOpen: true), linkB)
+        latch.hold(linkA, accountKey: "account:b")
+        latch.hold(linkB, accountKey: "none")
+        XCTAssertNil(latch.url, "an unowned link replaces the held one, and is not held either")
+    }
+
+    /// A link that arrives while the identity is moving waits for the outcome.
+    func testALinkDuringATransitionWaitsForAnOpenIdentity() {
+        var latch = HeldLinkLatch()
+        latch.hold(linkA, accountKey: "account:a")
+        XCTAssertNil(latch.take(for: session("account:a"), identityOpen: false))
+        XCTAssertEqual(latch.url, linkA)
+        XCTAssertEqual(latch.take(for: session("account:a"), identityOpen: true), linkA, "the shell stayed")
+
+        latch.hold(linkA, accountKey: "account:a")
+        XCTAssertNil(latch.take(for: session("account:a"), identityOpen: false))
+        XCTAssertNil(latch.take(for: session("account:b"), identityOpen: true), "it ended in another account")
+        XCTAssertNil(latch.url)
+    }
 }

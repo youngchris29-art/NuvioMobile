@@ -72,6 +72,39 @@ enum DeepLink: Identifiable {
     }
 }
 
+/// A deep link waiting for a profile. It is bound to the account it arrived under and opens at most
+/// once, only in a session of that account: the check runs when it opens, so no order of auth, account
+/// and entry updates can carry it into another account. Pure.
+struct HeldLinkLatch: Equatable {
+    private(set) var url: URL?
+    /// nil: it arrived before any account was known (a cold launch, the session still being restored).
+    private var account: String?
+    private var signInStarted = false
+
+    /// Holds `url`, replacing an earlier link. `accountKey` is `SessionKey.account` of the account
+    /// published now. With no account and a sign-in already started this launch there is nobody the
+    /// link could belong to, so nothing is held.
+    mutating func hold(_ url: URL, accountKey: String) {
+        let unowned = accountKey == SessionKey.account(nil)
+        self.url = unowned && signInStarted ? nil : url
+        account = unowned ? nil : accountKey
+    }
+
+    /// The person started a sign-in (guest, e-mail, sign-up, QR): what waited was not for them.
+    mutating func userStartedSignIn() {
+        signInStarted = true
+        url = nil
+    }
+
+    /// The link to open now, once. Stays held while no session is entered or its identity is not open;
+    /// a session of another account drops it.
+    mutating func take(for session: SessionKey?, identityOpen: Bool) -> URL? {
+        guard let held = url, let session, identityOpen else { return nil }
+        url = nil
+        return account == nil || account == session.account ? held : nil
+    }
+}
+
 /// Full-screen host for a deep-linked Detail page. Owns its own NavigationStack (the tab stacks
 /// aren't reachable from a cover) with the same destinations the tab roots register, so pushes
 /// from Detail (posters, cast, studios) all resolve.

@@ -108,10 +108,11 @@ struct ContentView: View {
     /// Deep link currently presented (Top Shelf → resume / title). Held until the user is past
     /// the auth + profile gates when the app is cold-launched from the Top Shelf.
     @State private var deepLink: DeepLink?
-    @State private var pendingDeepLinkURL: URL?
+    /// A link that may not open yet; `openHeldLink` is the only place that opens one.
+    @State private var heldLink = HeldLinkLatch()
     /// An external player's (Infuse) x-callback return that arrived before the profile gate was
     /// passed; replayed through `ExternalPlaybackReturnRouter` once `entered`, like
-    /// `pendingDeepLinkURL` but never presented as a cover.
+    /// `heldLink` but never presented as a cover.
     @State private var pendingExternalReturnURL: URL?
     #if DEBUG
     /// rc13 (test68): one-shot latch for `-debug.openDeepLink <url>` so the `.task(id: entered)`
@@ -303,7 +304,10 @@ struct ContentView: View {
             // Scope identity W2: before auth starts, so the first publish already finds them.
             identity.onRevoke = { state in applyIdentity(state) }
             ProfileFrameModel.shared.preflight = { frame in sessionPreflight(frame) }
-            auth.onUserStartedSignIn = { autoEnterLatch.apply(.userStartedSignIn) }
+            auth.onUserStartedSignIn = {
+                autoEnterLatch.apply(.userStartedSignIn)
+                heldLink.userStartedSignIn()
+            }
             identity.start()
             auth.start()
             posterStyle.start()
@@ -327,6 +331,7 @@ struct ContentView: View {
         // Scope identity W2: every later identity state, and an account change while signed in.
         .onChange(of: identity.revision) { _, _ in
             if let state = identity.state { applyIdentity(state) }
+            openHeldLink()
         }
         .onChange(of: identity.accountKey) { oldKey, _ in
             // From one identity to another while signed in; the launch restore (none → the
@@ -358,10 +363,7 @@ struct ContentView: View {
         .onChange(of: entered) { _, isEntered in
             identity.isEntered = isEntered && auth.gate == .main
             if isEntered {
-                if let url = pendingDeepLinkURL {
-                    pendingDeepLinkURL = nil
-                    deepLink = DeepLink.parse(url)
-                }
+                openHeldLink()
                 if let url = pendingExternalReturnURL {
                     pendingExternalReturnURL = nil
                     ExternalPlaybackReturnRouter.handle(url)
@@ -382,7 +384,7 @@ struct ContentView: View {
         // rc13 (test68, BUG-117 season-poster shelf-width harness): a UI test has no way to
         // trigger a real `onOpenURL` (there is no Top Shelf/Springboard to click through in the
         // sim), so `-debug.openDeepLink <url>` drives the identical `handleDeepLink(_:)` path a
-        // real deep link takes. Gated on `entered` — same as `pendingDeepLinkURL`'s replay above —
+        // real deep link takes. Gated on `entered` — same as `heldLink`'s replay above —
         // so it never fires ahead of the profile gate, plus a ~1 s settle so it lands after Home's
         // initial catalog fan-out rather than racing it.
         .task(id: entered) {
@@ -509,12 +511,20 @@ struct ContentView: View {
             }
             return
         }
-        if auth.gate == .main, entered {
-            deepLink = DeepLink.parse(url)
-        } else {
-            // Cold launch from the Top Shelf: apply once the profile gate is passed.
-            pendingDeepLinkURL = url
-        }
+        // Always held first: it opens at once in an entered profile, else once one is entered.
+        heldLink.hold(url, accountKey: SessionKey.account(identity.currentState()?.scope.account))
+        openHeldLink()
+    }
+
+    /// Opens the held link when a profile of its account is entered and the identity is open now (read
+    /// from the gate, not from the last delivery). Run on arrival, on entry and on every identity change.
+    private func openHeldLink() {
+        let state = identity.currentState()
+        let open = state.map {
+            !$0.transitioning && !EnteredScopeRule.shouldLeave(entered: enteredIdentity, state: $0,
+                                                              localSelectInFlight: identity.localSelectInFlight)
+        } ?? false
+        if let url = heldLink.take(for: session?.key, identityOpen: open) { deepLink = DeepLink.parse(url) }
     }
 }
 

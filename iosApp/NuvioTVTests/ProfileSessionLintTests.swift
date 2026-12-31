@@ -65,7 +65,7 @@ final class ProfileSessionLintTests: XCTestCase {
         "pendingThemeSwatchFocus": e(.owned, "reset at a new session"),
         "pendingAppearanceRowFocus": e(.owned, "reset at a new session"),
         "deepLink": e(.owned, "nil at session end"),
-        "pendingDeepLinkURL": e(.independent, "a Top Shelf route waiting for the first entry"),
+        "heldLink": e(.independent, "a link waiting for an entry; HeldLinkLatch binds it to its account"),
         "pendingExternalReturnURL": e(.independent, "an external player's return, owned by O1c"),
     ]
 
@@ -186,6 +186,18 @@ final class ProfileSessionLintTests: XCTestCase {
             let place = try XCTUnwrap(text.range(of: line))
             XCTAssertGreaterThan(place.lowerBound, cover.lowerBound, "\(line): inside the cover's presenter, the cover gets the default")
         }
+    }
+
+    /// Every link goes through `HeldLinkLatch`: one function opens it, from the three places that can
+    /// make it ready, and a started sign-in reaches the latch.
+    func testTheHeldLinkIsWired() throws {
+        let text = try String(contentsOf: Self.sourceRoot.appendingPathComponent("ContentView.swift"), encoding: .utf8)
+        func count(_ s: String) -> Int { text.components(separatedBy: s).count - 1 }
+        XCTAssertEqual(count("DeepLink.parse("), 1, "one opener")
+        XCTAssertEqual(count("heldLink.take("), 1)
+        XCTAssertEqual(count("heldLink.hold("), 1)
+        XCTAssertEqual(count("heldLink.userStartedSignIn()"), 1)
+        XCTAssertEqual(count(" openHeldLink()"), 4, "its declaration, arrival, entry and every identity change")
     }
 
     func testOwnedEntriesAreSessionOwnedObjects() {
