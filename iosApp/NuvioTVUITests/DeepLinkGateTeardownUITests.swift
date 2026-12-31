@@ -74,6 +74,28 @@ final class DeepLinkGateTeardownUITests: XCTestCase {
         shot("welcome_after_signout")
     }
 
+    /// A link that arrives at Welcome, before a sign-in the person then starts, is not for the account
+    /// they sign in to: it never opens there. The next link, under that account, does.
+    func testALinkFromBeforeASignInNeverOpensAfterIt() {
+        let app = XCUIApplication()
+        self.app = app
+        app.launchArguments = ["-debug.signOutAfterSec", "2", "-debug.rememberLastProfile", "NO", "-detail_trailer_autoplay", "NO"]
+        app.launch()
+        XCTAssertTrue(tile(app, "Chris").waitForExistence(timeout: 90), "profile picker never appeared — is the guest fixture set up?")
+        DetailEntryRoute.selectChrisTile(self, app, timeout: 5)
+        XCTAssertTrue(app.buttons["Continue as Guest"].waitForExistence(timeout: 20), "Welcome never appeared after the sign-out")
+        let link = URL(string: "nuviotv://title?id=tt1160419&type=movie&name=Dune")!
+        XCUIDevice.shared.system.open(link)
+        pause(1)
+        rebuildGuest(app)
+        let deepLink = app.descendants(matching: .any)["deeplink_cover"].firstMatch
+        DetailEntryRoute.selectChrisTile(self, app, timeout: 10)
+        XCTAssertTrue(poll(15) { !tile(app, "Chris").exists }, "the new guest's profile was never entered")
+        XCTAssertFalse(deepLink.waitForExistence(timeout: 6), "a link from before the sign-in opened after it")
+        XCUIDevice.shared.system.open(link)
+        XCTAssertTrue(deepLink.waitForExistence(timeout: 15), "an ordinary link no longer opens")
+    }
+
     /// Continue as Guest, then create "Chris" (a fresh guest has no profiles).
     private func rebuildGuest(_ app: XCUIApplication) {
         let guest = app.buttons["Continue as Guest"]
