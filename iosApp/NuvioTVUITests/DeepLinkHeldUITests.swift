@@ -49,4 +49,41 @@ final class DeepLinkHeldUITests: XCTestCase {
         XCTAssertTrue(picker(app).exists, "the app was restarted: the link did not reach the running picker")
         assertHeldThenOpensOnce(app)
     }
+
+    // MARK: Play links that name whose row they came from
+
+    private func play(owner: String?) -> URL {
+        URL(string: "nuviotv://resume?videoId=tt1160419&type=movie&title=Dune&parentMetaId=tt1160419" + (owner.map { "&owner=\($0)" } ?? ""))!
+    }
+
+    private func sourcePicker(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'stream_picker' OR identifier BEGINSWITH 'streamPicker'")).firstMatch
+    }
+
+    private func enterChris(_ app: XCUIApplication) {
+        app.launch()
+        DetailEntryRoute.selectChrisTile(self, app, timeout: 90)
+        XCTAssertTrue(picker(app).waitForNonExistence(timeout: 20), "the profile was never entered")
+    }
+
+    /// Play on another profile's Top Shelf row: the title page, never the source picker.
+    func testAnotherProfilesPlayLinkOpensTheTitlePage() {
+        let app = app()
+        enterChris(app)
+        XCUIDevice.shared.system.open(play(owner: "not-this-profile"))
+        XCTAssertTrue(app.staticTexts["deeplink_cover"].waitForExistence(timeout: 20), "the link opened nothing")
+        XCTAssertFalse(sourcePicker(app).waitForExistence(timeout: 4), "another profile's Play link opened the source picker")
+        XCTAssertTrue(app.buttons["detail_action_play"].waitForExistence(timeout: 30), "the link opened no title page")
+    }
+
+    /// The same link while the source picker of an ordinary Play link is open, for the same title.
+    func testAnotherProfilesPlayLinkReplacesAnOpenSourcePicker() {
+        let app = app()
+        enterChris(app)
+        XCUIDevice.shared.system.open(play(owner: nil))
+        XCTAssertTrue(sourcePicker(app).waitForExistence(timeout: 30), "an ordinary Play link opened no source picker")
+        XCUIDevice.shared.system.open(play(owner: "not-this-profile"))
+        XCTAssertTrue(app.buttons["detail_action_play"].waitForExistence(timeout: 30), "the title page did not replace the source picker")
+        XCTAssertTrue(sourcePicker(app).waitForNonExistence(timeout: 10), "the source picker is still there")
+    }
 }
