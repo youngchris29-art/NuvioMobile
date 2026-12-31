@@ -271,12 +271,6 @@ struct ContentView: View {
         }
         // Scope identity W2 (P9): nothing under the cover takes input while it is up.
         .disabled(identity.coverVisible)
-        .environment(\.posterStyle, posterStyle.style)
-        .environment(\.cardDepthStyle, cardDepth.style)
-        // FEAT-64: the watched tick's one index (`WatchedBadgeIndex`), read per card by
-        // `WatchedBadgeReader`. Started with the main shell (below); the repository's own profile
-        // and sign-out resets flow through it.
-        .environment(WatchedBadgeIndex.shared)
         // NOTE — deliberately NO app-root `.tint(Theme.Palette.accent)`. It looks like the obvious
         // way to make stock controls follow the theme, and it was tried (2026-08-25, sim-verified
         // via test43's `43b` capture): on tvOS it repaints the `Menu { Picker }` row's LABEL PILL
@@ -448,6 +442,13 @@ struct ContentView: View {
             .onAppear { identity.surfaceAppeared(.deepLinkCover) }
             .onDisappear { identity.surfaceDisappeared(.deepLinkCover) }
         }
+        // BUG-267: outside the deep-link cover, so a page opened by a link gets the same values as the shell.
+        .environment(\.posterStyle, posterStyle.style)
+        .environment(\.cardDepthStyle, cardDepth.style)
+        // FEAT-64: the watched tick's one index (`WatchedBadgeIndex`), read per card by
+        // `WatchedBadgeReader`. Started with the main shell (below); the repository's own profile
+        // and sign-out resets flow through it.
+        .environment(WatchedBadgeIndex.shared)
         .onChange(of: scenePhase) { _, newPhase in
             // Foreground/background sync lifecycle (mirrors mobile's AppVisibility collector in
             // MainAppContent). SyncManager self-guards: no-op unless signed in with a real account.

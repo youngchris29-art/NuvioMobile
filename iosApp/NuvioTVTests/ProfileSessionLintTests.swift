@@ -175,6 +175,19 @@ final class ProfileSessionLintTests: XCTestCase {
         XCTAssertEqual(stale.sorted(), [], "remove the entry or restore the type")
     }
 
+    /// BUG-267: the appearance values are set once, after the deep-link cover, so the cover's content
+    /// gets them too (`DetailActionSquareUITests.testADeepLinkedDetailHasSquareButtons` reads the effect).
+    func testAppearanceIsSetOutsideTheDeepLinkCover() throws {
+        let text = try String(contentsOf: Self.sourceRoot.appendingPathComponent("ContentView.swift"), encoding: .utf8)
+        let cover = try XCTUnwrap(text.range(of: ".fullScreenCover(item: $deepLink)"))
+        for line in [".environment(\\.posterStyle, posterStyle.style)", ".environment(\\.cardDepthStyle, cardDepth.style)",
+                     ".environment(WatchedBadgeIndex.shared)"] {
+            XCTAssertEqual(text.components(separatedBy: line).count - 1, 1, "\(line): set in one place")
+            let place = try XCTUnwrap(text.range(of: line))
+            XCTAssertGreaterThan(place.lowerBound, cover.lowerBound, "\(line): inside the cover's presenter, the cover gets the default")
+        }
+    }
+
     func testOwnedEntriesAreSessionOwnedObjects() {
         // The owned singletons and ContentView models conform to `SessionOwned` (compile-time).
         let owned: [SessionOwned.Type] = [WatchedBadgeIndex.self, AddonHealthStore.self, AppThemeModel.self,

@@ -53,9 +53,29 @@ final class DetailActionSquareUITests: XCTestCase {
     /// held to square plus the lift; buttons in the same focus state as Play match it to 1 pt.
     func testSquareIconButtonsMatchPlayHeight() throws {
         let app = launchToDetail(extraArguments: ["-debug.posterCornersOverride", "square"])
+        try assertSquareIconButtons(app, "fe82_square")
+    }
+
+    /// BUG-267: a title page opened by a link sits in the root cover, not in the shell, and follows
+    /// Corners like the in-app page. The trailer button must be there (a capsule is widest on it).
+    func testADeepLinkedDetailHasSquareButtons() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-debug.openDeepLink", "nuviotv://title?id=tt1160419&type=movie&name=Dune",
+                                "-detail_layout", "cinematic", "-detail_trailer_autoplay", "NO",
+                                "-debug.rememberLastProfile", "NO", "-debug.posterCornersOverride", "square"]
+        app.launch()
+        let chris = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Chris")).firstMatch
+        XCTAssertTrue(chris.waitForExistence(timeout: 90), "the profile picker never appeared")
+        DetailEntryRoute.selectChrisTile(self, app, timeout: 5)
+        XCTAssertTrue(app.staticTexts["deeplink_cover"].waitForExistence(timeout: 30), "the link never opened its cover")
+        XCTAssertTrue(app.buttons["detail_action_trailer"].waitForExistence(timeout: 30), "the linked film has no trailer button")
+        try assertSquareIconButtons(app, "bug267_square_link")
+    }
+
+    private func assertSquareIconButtons(_ app: XCUIApplication, _ name: String) throws {
         let (play, icons) = frames(app)
         let playFocused = app.buttons["detail_action_play"].hasFocus
-        shot("fe82_square")
+        shot(name)
         let playFrame = try XCTUnwrap(play, "Play button never appeared on Detail")
         XCTAssertFalse(icons.isEmpty, "no icon-only action buttons found")
         for (id, frame, focused) in icons {
