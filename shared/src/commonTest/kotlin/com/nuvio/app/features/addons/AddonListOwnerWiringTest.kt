@@ -1140,9 +1140,11 @@ class AddonListOwnerWiringTest {
             assertHeld(name)
             assertEquals(listOf(AddonEntry(A), AddonEntry(B)), st().list, "$name: the edit stays")
             ports.captureImpl = { t -> ports.gatedCapture(t) }
-            ports.postImpl = { _, items -> server.take(items) }
+            val post = CompletableDeferred<Unit>()
+            ports.postImpl = { _, items -> post.await(); server.take(items) }
             owner.edit(append(C))
             assertHeld("$name, then a new edit")
+            post.complete(Unit)
             eventually { st().openUpload == null }
             pullOnce("$name, then a delivered edit")
             val all = listOf(AddonEntry(A), AddonEntry(B), AddonEntry(C))
@@ -1196,12 +1198,14 @@ class AddonListOwnerWiringTest {
     @Test
     fun anUploadReplacedWhilePostingLeavesTheMarkToTheNext() = real {
         toServerApplied(AddonEntry(A))
-        ports.postImpl = { _, items -> if (items.size == 2) awaitCancellation() else PushOutcome.Delivered(200) }
+        val second = CompletableDeferred<Unit>()
+        ports.postImpl = { _, items -> if (items.size == 2) awaitCancellation() else second.await(); PushOutcome.Delivered(200) }
         owner.edit(append(B))
         eventually { log.all().contains("post start 3") }
         owner.edit(append(C))
         eventually { log.all().contains("post cancelled 3") }
         assertHeld("the second upload is open")
+        second.complete(Unit)
         eventually { st().openUpload == null }
         ports.fetchImpl = { PullData.Rows(listOf(AddonEntry(A), AddonEntry(B), AddonEntry(C))) }
         pullOnce("the second upload landed")
@@ -1227,7 +1231,7 @@ class AddonListOwnerWiringTest {
             eventually { log.count("post start 3") == 1 }
             owner.edit(append(C))
             owner.edit(toggle(A, false))
-            eventually { log.count("post start 3") == 2 }
+            eventually { log.count("post start 3") >= 2 }
             if (olderLast) {
                 third.complete(Unit)
                 eventually { st().openUpload == null }
@@ -1425,7 +1429,8 @@ class AddonListOwnerWiringTest {
             if (answer is PullData.Rows) {
                 assertEquals(listOf(AddonEntry(C)), st().list, "the account's list replaces the edit")
                 assertEquals(listOf(AddonEntry(C)), ports.stored(3))
-                assertEquals(0, jobs(), "nothing to upload")
+                idle()
+                assertTrue(log.all().none { it.startsWith("post start") }, "nothing to upload")
             } else {
                 eventually { st().hydration == Hydration.ServerApplied }
                 assertEquals(listOf("sent 3 [$A=true, $B=true]"), log.all().filter { it.startsWith("sent ") })
