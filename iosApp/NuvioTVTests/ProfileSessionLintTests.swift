@@ -33,7 +33,7 @@ final class ProfileSessionLintTests: XCTestCase {
         "AmbientWashCache": e(.independent, "image-derived, keyed by title"),
         "BadgeImageCache": e(.independent, "image-derived, keyed by badge"),
         "AnimatedGifCache": e(.independent, "NSCache keyed by URL"),
-        "AddonsTabActivity": e(.independent, "a bool for the visible tab"),
+        "AddonsTabActivity": e(.independent, "whether the Add-ons tab is on screen, and the one fetch its opening starts; leaving the profile cancels it"),
         "ViewerInputClock": e(.independent, "input state"),
         "NetworkPathMonitor": e(.independent, "network state"),
         "MenuExitShield": e(.independent, "input state"),

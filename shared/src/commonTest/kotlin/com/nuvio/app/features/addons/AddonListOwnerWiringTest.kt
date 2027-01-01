@@ -1,5 +1,6 @@
 package com.nuvio.app.features.addons
 
+import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.auth.PushCapture
 import com.nuvio.app.core.auth.PushFailure
 import com.nuvio.app.core.auth.PushOutcome
@@ -17,6 +18,7 @@ import com.nuvio.app.core.identity.EventLog
 import com.nuvio.app.core.identity.IdentityBarrier
 import com.nuvio.app.core.identity.IdentityEpoch
 import com.nuvio.app.core.identity.IdentityGate
+import com.nuvio.app.core.identity.IdentityImmediate
 import com.nuvio.app.core.identity.IdentityLocks
 import com.nuvio.app.core.identity.IdentityPhase
 import com.nuvio.app.core.identity.IdentityRuntime
@@ -42,9 +44,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -63,6 +67,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.TimeSource
 
@@ -1044,5 +1049,413 @@ class AddonListOwnerWiringTest {
         assertEquals(SettledCheck.Changed, owner.checkSettled(IdentityGate.currentToken(), after.generation, after.revision), "a reset moves the generation")
         val stale = staleAfterCapture()
         assertEquals(SettledCheck.IdentityChanged, owner.checkSettled(stale, st().generation, st().revision))
+    }
+
+    // ---- wave 6c: a pull that meets an upload (r2 section 11; the numbers are its rows) -------------------
+
+    /** The list the fake server holds: a fetch answers with it, a post replaces it. */
+    private class FakeServer(vararg initial: AddonEntry) {
+        @Volatile var list: List<AddonEntry> = initial.toList()
+        fun take(items: List<AddonPushItem>): PushOutcome {
+            list = items.map { AddonEntry(it.url, it.enabled, it.name.ifBlank { null }) }
+            return PushOutcome.Delivered(200)
+        }
+    }
+
+    private fun freshOwner() {
+        ports.scope.cancel()
+        log = EventLog()
+        ports = FakeOwnerPorts(log)
+        owner = AddonListOwner(ports, AddonRefreshBook(), ui)
+    }
+
+    /** The owner's fetches, pushes and posted retries that have not ended. */
+    private fun jobs(): Int = ports.scope.coroutineContext[Job]!!.children.count()
+    private suspend fun idle() = eventually { jobs() == 0 }
+
+    private fun assertHeld(why: String) {
+        assertNotNull(st().openUpload, why)
+        val fetches = ports.fetches
+        assertNull(owner.beginPull(), "$why: no job to wait for")
+        assertNull(st().server, "$why: nothing reserved")
+        assertEquals(fetches, ports.fetches, "$why: no fetch")
+    }
+
+    private suspend fun pullOnce(why: String) {
+        val fetches = ports.fetches
+        val pull = assertNotNull(owner.beginPull(), "$why: a pull starts")
+        withTimeout(2_000) { pull.join() }
+        assertEquals(fetches + 1, ports.fetches, why)
+    }
+
+    /** r2 test 10: held in the debounce, in the capture and during the post; after the delivery an equal answer writes nothing. */
+    @Test
+    fun aPullIsHeldWhileAnUploadIsOnItsWay() = real {
+        val server = FakeServer(AddonEntry(A))
+        toServerApplied(AddonEntry(A))
+        idle()
+        ports.fetchImpl = { PullData.Rows(server.list) }
+        val capturing = CompletableDeferred<Unit>()
+        val capture = CompletableDeferred<Unit>()
+        val post = CompletableDeferred<Unit>()
+        ports.captureImpl = { t -> capturing.complete(Unit); capture.await(); ports.gatedCapture(t) }
+        ports.postImpl = { _, items -> post.await(); server.take(items) }
+        assertEquals(ListResult.Applied, owner.edit(append(B)))
+        assertHeld("in the debounce")
+        withTimeout(3_000) { capturing.await() }
+        assertHeld("in the capture")
+        capture.complete(Unit)
+        eventually { log.all().contains("post start 3") }
+        assertHeld("during the post")
+        post.complete(Unit)
+        eventually { st().openUpload == null }
+        val before = st()
+        val persists = ports.persists
+        val shown = ui.value
+        val refreshes = log.count("refresh $A")
+        pullOnce("after the delivery")
+        assertEquals(listOf(AddonEntry(A), AddonEntry(B)), st().list)
+        assertEquals(before.revision, st().revision, "an equal answer is no new revision")
+        assertEquals(persists, ports.persists, "nothing written")
+        assertEquals(shown, ui.value)
+        assertEquals(refreshes + 1, log.count("refresh $A"), "an add-on without a manifest is tried again")
+    }
+
+    /** r2 test 11 (6S-A): an upload that did not land keeps the change and holds the pull until a later one lands. */
+    @Test
+    fun anUploadThatDidNotLandHoldsThePullUntilALaterOneDoes() = real {
+        val cases = listOf<Pair<String, () -> Unit>>(
+            "post failed" to { ports.postImpl = { _, _ -> PushOutcome.Failed(PushFailure.Status(503, 0)) } },
+            "post timed out" to { ports.postImpl = { _, _ -> PushOutcome.Failed(PushFailure.TimedOut) } },
+            "capture refused" to { ports.captureImpl = { null } },
+        )
+        for ((name, breakIt) in cases) {
+            freshOwner()
+            val server = FakeServer(AddonEntry(A))
+            toServerApplied(AddonEntry(A))
+            ports.fetchImpl = { PullData.Rows(server.list) }
+            breakIt()
+            owner.edit(append(B))
+            idle()
+            assertHeld(name)
+            assertEquals(listOf(AddonEntry(A), AddonEntry(B)), st().list, "$name: the edit stays")
+            ports.captureImpl = { t -> ports.gatedCapture(t) }
+            ports.postImpl = { _, items -> server.take(items) }
+            owner.edit(append(C))
+            assertHeld("$name, then a new edit")
+            eventually { st().openUpload == null }
+            pullOnce("$name, then a delivered edit")
+            val all = listOf(AddonEntry(A), AddonEntry(B), AddonEntry(C))
+            assertEquals(all, st().list, name)
+            assertEquals(all, server.list, "$name: the later upload carried both")
+        }
+    }
+
+    /**
+     * r2 test 12: one thread edits, one pulls, and the server answers with what it holds. Only an
+     * edit may change the list, so it must equal the editor's own copy after every step. The workers
+     * are not the test's children, so a deadlock ends at the timeout.
+     */
+    @Test
+    fun pullsFromAnotherThreadNeverUndoAnEdit() = real {
+        allowSlow = true // contention
+        val server = FakeServer(AddonEntry(A))
+        toServerApplied(AddonEntry(A))
+        ports.fetchImpl = { delay(1); val answer = server.list; delay(1); PullData.Rows(answer) }
+        ports.postImpl = { _, items -> delay(1); server.take(items) }
+        val done = MutableStateFlow(false)
+        val puller = ports.scope.async { while (!done.value) { owner.beginPull()?.join(); delay(1) } }
+        val editor = ports.scope.async {
+            var mine = st().list
+            repeat(6) { burst ->
+                // Start the burst while a pull is out.
+                eventually { st().server != null }
+                repeat(15) { i ->
+                    val op = ListOp { l -> l.takeLast(4) + AddonEntry("https://e$burst-$i.test/manifest.json") }
+                    mine = op.apply(mine)
+                    assertEquals(ListResult.Applied, owner.edit(op))
+                    assertEquals(mine, st().list, "burst $burst edit $i")
+                    if (i % 3 == 0) delay(1)
+                    assertEquals(mine, st().list, "burst $burst edit $i, a moment later")
+                }
+                eventually(5_000) { st().openUpload == null }
+                assertEquals(mine, st().list, "burst $burst landed")
+                assertEquals(mine, server.list, "burst $burst on the server")
+            }
+            mine
+        }
+        val mine = withTimeout(30_000) { editor.await() }
+        done.value = true
+        withTimeout(2_000) { puller.await() }
+        assertEquals(mine, st().list)
+        assertEquals(mine, ports.stored(3))
+        assertTrue(ports.fetches > 6, "pulls ran between the bursts: ${ports.fetches}")
+    }
+
+    /** r2 test 13: the second edit cuts the first one's post; its own delivery ends the mark. */
+    @Test
+    fun anUploadReplacedWhilePostingLeavesTheMarkToTheNext() = real {
+        toServerApplied(AddonEntry(A))
+        ports.postImpl = { _, items -> if (items.size == 2) awaitCancellation() else PushOutcome.Delivered(200) }
+        owner.edit(append(B))
+        eventually { log.all().contains("post start 3") }
+        owner.edit(append(C))
+        eventually { log.all().contains("post cancelled 3") }
+        assertHeld("the second upload is open")
+        eventually { st().openUpload == null }
+        ports.fetchImpl = { PullData.Rows(listOf(AddonEntry(A), AddonEntry(B), AddonEntry(C))) }
+        pullOnce("the second upload landed")
+        assertEquals(listOf("sent 3 [$A=true, $B=true, $C=true]"), log.all().filter { it.startsWith("sent ") })
+    }
+
+    /**
+     * r2 test 25: three quick edits. The first post cannot be called back and reports late, once
+     * while the third is open and once after it; only the third's result ends the mark.
+     */
+    @Test
+    fun onlyTheThirdOfThreeQuickEditsEndsTheMark() = real {
+        for (olderLast in listOf(false, true)) {
+            freshOwner()
+            toServerApplied(AddonEntry(A))
+            val first = CompletableDeferred<Unit>()
+            val third = CompletableDeferred<Unit>()
+            ports.postImpl = { _, items ->
+                if (items.size == 2) withContext(NonCancellable) { first.await() } else third.await()
+                PushOutcome.Delivered(200)
+            }
+            owner.edit(append(B))
+            eventually { log.count("post start 3") == 1 }
+            owner.edit(append(C))
+            owner.edit(toggle(A, false))
+            eventually { log.count("post start 3") == 2 }
+            if (olderLast) {
+                third.complete(Unit)
+                eventually { st().openUpload == null }
+                val after = st()
+                first.complete(Unit)
+                idle()
+                assertEquals(after, st(), "the older result changes nothing")
+            } else {
+                first.complete(Unit)
+                eventually { jobs() == 1 }
+                assertHeld("the older result came, the third is open")
+                third.complete(Unit)
+                eventually { st().openUpload == null }
+            }
+            assertEquals(2, log.all().count { it.startsWith("sent ") }, "the second never left; both others reported: ${log.all()}")
+            pullOnce("the third landed (olderLast=$olderLast)")
+        }
+    }
+
+    /** r2 test 14, first case: an auth window cuts the post and resets nothing, so the change is still not uploaded. */
+    @Test
+    fun aWindowThatCutsAnUploadKeepsTheMark() = real {
+        toServerApplied(AddonEntry(A))
+        ports.postImpl = { _, _ -> awaitCancellation() }
+        owner.edit(append(B))
+        eventually { log.all().contains("post start 3") }
+        val before = st()
+        IdentityImmediate.serialChanging()
+        IdentityRuntime.authSerial = { 2 }
+        IdentityImmediate.chainEnded()
+        eventually { log.all().contains("post cancelled 3") }
+        idle()
+        owner.serve() // the Open emission
+        assertEquals(before, st(), "no reset")
+        assertHeld("after the window")
+    }
+
+    /** r2 test 14, the other cases: a switch, the same profile picked again and a sign-out each end the mark. */
+    @Test
+    fun aSwitchAndASignOutEndTheMark() = real {
+        for (target in listOf(2, 1)) {
+            freshOwner()
+            val ops = installDriverFakes(log, deadlineMs = 100)
+            ports.ctx.slotOf = { ops.active }
+            ops.onApply = { owner.reset() }
+            toServerApplied(AddonEntry(A))
+            ports.postImpl = { _, _ -> awaitCancellation() }
+            owner.edit(append(B))
+            eventually { log.all().contains("post start 1") }
+            val generation = st().generation
+            assertIs<TransitionResult.Done>(
+                IdentityBarrier.selectProfile(SelectRequest(target, AccountToken(accountA, 1), SelectOrigin.PickerTap, ops.row(target))),
+            )
+            eventually { st().hydration == Hydration.ServerApplied && st().generation > generation }
+            eventually { log.all().contains("post cancelled 1") }
+            assertEquals(target, st().key?.id?.slot)
+            assertNull(st().openUpload, "slot 1 -> $target")
+            idle()
+            pullOnce("slot 1 -> $target")
+        }
+        owner.edit(append(C))
+        assertHeld("before the sign-out")
+        IdentityImmediate.accountWipe { owner.reset() }
+        IdentityImmediate.publishAuth(AuthState.Unauthenticated) {}
+        IdentityImmediate.chainEnded()
+        assertNull(st().openUpload, "the sign-out")
+        owner.serve() // the Open emission
+        assertEquals(AccountKey.None, st().key?.id?.account)
+        val fetches = ports.fetches
+        assertNull(owner.beginPull(), "signed out: no pull")
+        assertEquals(fetches, ports.fetches)
+    }
+
+    /** r2 test 22: a new session of the same account keeps the key and the mark; the next delivered edit ends it. */
+    @Test
+    fun aNewSessionOfTheSameAccountKeepsTheMark() = real {
+        toServerApplied(AddonEntry(A))
+        ports.postImpl = { _, _ -> PushOutcome.Failed(PushFailure.Rejected(401)) }
+        owner.edit(append(B))
+        idle()
+        val before = st()
+        IdentityImmediate.serialChanging()
+        IdentityRuntime.authSerial = { 2 }
+        IdentityImmediate.chainEnded()
+        assertEquals(2L, IdentityGate.currentToken()?.authSerial)
+        owner.serve()
+        assertEquals(before, st())
+        assertHeld("the new session")
+        ports.postImpl = { _, _ -> PushOutcome.Delivered(200) }
+        owner.edit(append(C))
+        eventually { st().openUpload == null }
+        pullOnce("delivered under the new session")
+    }
+
+    /** r2 test 15: SyncManager's ordered pull goes on at once while held, and joins the opening's pull. */
+    @Test
+    fun aFullSyncNeitherWaitsOnAHeldPullNorFetchesTwice() = real {
+        toServerApplied(AddonEntry(A))
+        val post = CompletableDeferred<Unit>()
+        ports.postImpl = { _, _ -> post.await(); PushOutcome.Delivered(200) }
+        owner.edit(append(B))
+        assertNull(owner.beginPull(requestedSlot = 3), "held: nothing to wait for")
+        post.complete(Unit)
+        eventually { st().openUpload == null }
+        val fetch = CompletableDeferred<Unit>()
+        ports.fetchImpl = { fetch.await(); PullData.Rows(listOf(AddonEntry(A), AddonEntry(B))) }
+        val fetches = ports.fetches
+        val opening = assertNotNull(owner.beginPull())
+        assertSame(opening, owner.beginPull(requestedSlot = 3))
+        assertFalse(opening.isCompleted)
+        fetch.complete(Unit)
+        withTimeout(2_000) { opening.join() }
+        assertEquals(fetches + 1, ports.fetches)
+    }
+
+    /** r2 test 24: an edit while a pull is out; a second pull joins the first. With none out there is no job. */
+    @Test
+    fun aHeldPullStillJoinsAnOlderOne() = real {
+        toServerApplied(AddonEntry(A))
+        idle()
+        val fetch = CompletableDeferred<Unit>()
+        ports.fetchImpl = { fetch.await(); PullData.Rows(listOf(AddonEntry(A))) }
+        ports.postImpl = { _, _ -> awaitCancellation() }
+        val first = assertNotNull(owner.beginPull())
+        owner.edit(append(B))
+        assertSame(first, owner.beginPull())
+        fetch.complete(Unit)
+        withTimeout(2_000) { first.join() }
+        assertEquals(listOf(AddonEntry(A), AddonEntry(B)), st().list)
+        assertHeld("the first pull ended")
+    }
+
+    /** r2 test 23: the pull is reserved, the edit comes before its request goes out; the older answer is dropped. */
+    @Test
+    fun anEditBetweenTheReservationAndTheRequestStays() = real {
+        toServerApplied(AddonEntry(A))
+        idle()
+        ports.postImpl = { _, _ -> awaitCancellation() }
+        val fetches = ports.fetches
+        val paused = PausedDispatcher()
+        val original = ports.scope
+        ports.scope = CoroutineScope(SupervisorJob() + paused).also(extraScopes::add)
+        val pull = assertNotNull(owner.beginPull())
+        ports.scope = original
+        assertEquals(ListResult.Applied, owner.edit(append(B)))
+        assertEquals(fetches, ports.fetches, "the request has not gone out")
+        paused.release()
+        withTimeout(2_000) { pull.join() }
+        eventually { jobs() == 1 } // the retry has run; the upload is still open
+        assertEquals(fetches + 1, ports.fetches, "the request went out, its retry is held")
+        assertEquals(listOf(AddonEntry(A), AddonEntry(B)), st().list)
+        assertEquals(listOf(AddonEntry(A), AddonEntry(B)), ports.stored(3))
+        assertHeld("the retry")
+    }
+
+    /** r2 test 16 (6S-B, H6): after a failed first pull the opening takes the account's rows, or starts the first-list upload. */
+    @Test
+    fun openingAfterAFailedFirstPull() = real {
+        for (answer in listOf(PullData.Rows(listOf(AddonEntry(C))), PullData.Empty)) {
+            freshOwner()
+            ports.store(3, AddonEntry(A))
+            ports.fetchImpl = { PullData.Failed }
+            owner.serve()
+            eventually { st().lastPull == PullOutcome.Failed }
+            assertEquals(ListResult.Applied, owner.edit(append(B)))
+            assertNull(st().openUpload, "an edit in Local is not uploaded")
+            ports.fetchImpl = { answer }
+            pullOnce("the opening: $answer")
+            if (answer is PullData.Rows) {
+                assertEquals(listOf(AddonEntry(C)), st().list, "the account's list replaces the edit")
+                assertEquals(listOf(AddonEntry(C)), ports.stored(3))
+                assertEquals(0, jobs(), "nothing to upload")
+            } else {
+                eventually { st().hydration == Hydration.ServerApplied }
+                assertEquals(listOf("sent 3 [$A=true, $B=true]"), log.all().filter { it.startsWith("sent ") })
+            }
+        }
+    }
+
+    /** r2 test 21 (6S-B): an edit during a first-list upload that fails gives way to the account's rows. */
+    @Test
+    fun anEditDuringAFailedFirstListUploadGivesWay() = real {
+        ports.store(3, AddonEntry(A))
+        ports.fetchImpl = { PullData.Empty }
+        val post = CompletableDeferred<Unit>()
+        ports.postImpl = { _, _ -> post.await(); PushOutcome.Failed(PushFailure.TimedOut) }
+        owner.serve()
+        eventually { log.all().contains("post start 3") }
+        assertEquals(ListResult.Applied, owner.edit(append(B)))
+        assertNull(owner.beginPull(), "no pull during the first-list upload")
+        post.complete(Unit)
+        eventually { st().hydration == Hydration.Local }
+        assertNull(st().openUpload)
+        ports.fetchImpl = { PullData.Rows(listOf(AddonEntry(C))) }
+        pullOnce("back in Local")
+        assertEquals(listOf(AddonEntry(C)), st().list)
+        assertEquals(listOf(AddonEntry(C)), ports.stored(3))
+    }
+
+    /** r2 test 17: a sharing secondary pulls list 1 and never sets the mark; a guest never pulls; an empty answer wipes nothing. */
+    @Test
+    fun openingForASecondaryAGuestAndAnEmptyAccountList() = real {
+        ports.ctx.sharing = true
+        toServerApplied(AddonEntry(A))
+        assertEquals(ListResult.ReadOnly, owner.edit(append(B)))
+        assertNull(st().openUpload)
+        pullOnce("the secondary")
+        assertEquals("fetch 1", log.all().last { it.startsWith("fetch ") })
+
+        freshOwner()
+        openAs(AccountKey.Guest("g"), 3, 2)
+        ports.store(3, AddonEntry(A))
+        owner.serve()
+        owner.edit(append(B))
+        assertNull(st().openUpload)
+        assertNull(owner.beginPull())
+        assertEquals(0, ports.fetches, "the guest")
+
+        freshOwner()
+        openAs(accountA, 3, 3)
+        toServerApplied(AddonEntry(A))
+        val before = st()
+        ports.fetchImpl = { PullData.Empty }
+        pullOnce("the emptied account list")
+        assertEquals(listOf(AddonEntry(A)), st().list, "never a wipe")
+        assertEquals(before.revision, st().revision)
+        assertEquals(PullOutcome.Empty, st().lastPull)
+        idle()
+        assertTrue(log.all().none { it.startsWith("post start") }, "and no upload")
     }
 }

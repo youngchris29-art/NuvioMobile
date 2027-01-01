@@ -114,6 +114,14 @@ object AddonRepository {
     }
 
     /**
+     * Wave 6c: one pull when the Add-ons screen opens (tvOS). Not waited for; joins a pull that is
+     * out, and is held while an upload of this TV is not confirmed.
+     */
+    fun pullForOpenAddons() {
+        owner.beginPull()
+    }
+
+    /**
      * The router's post-commit hook (9.2.3), for a pulled or a local profile publication: Serve,
      * whose drift check resets when the account or the effective slot (sharing) changed. A row
      * change in the same slot is not a drift (decision AU: the list is per slot).

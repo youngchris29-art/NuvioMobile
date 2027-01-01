@@ -195,6 +195,7 @@ struct ContentView: View {
         deepLink = nil
         enteredIdentity = nil
         identity.isEntered = false
+        AddonsTabActivity.shared.isActive = false
     }
 
     /// Scope identity W2 (8.2, 5.10): run synchronously by the revoker before any drain, apply,
@@ -474,6 +475,7 @@ struct ContentView: View {
             case .active:
                 identity.returnedToForeground() // rule B: a Recovery retry on every return
                 guard auth.gate == .main, entered else { return }
+                AddonsTabActivity.shared.appBecameActive()
                 // No force: the 2-minute activity-pull freshness gate inside SyncManager decides.
                 SyncManager.shared.requestForegroundPull(
                     profileId: ProfileRepository.shared.activeProfileId,

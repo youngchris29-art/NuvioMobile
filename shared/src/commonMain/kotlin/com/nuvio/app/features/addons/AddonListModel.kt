@@ -71,14 +71,19 @@ internal data class ListState(
     val server: Reservation?,
     val owedInit: Boolean,
     val lastPull: PullOutcome?,
-    /** Next reservation id; advanced by every allocation (V2, B1, P4), survives R1, never reused. */
+    /** Next reservation id; advanced by every allocation (V2, B1, P4, E3, E2b, M2), survives R1, never reused. */
     val nextId: Long,
     /**
-     * Revision 27, the migration carry (H7): base's `pulledFromServer`. Set by P1, P3, P4, P5, P5b,
+     * Revision 27, the migration carry (H7): base's `pulledFromServer`. Set by P0, P1, P3, P4, P5, P5b,
      * M1, M2; cleared only by the [ListEvent.Reset] event (selection, account, wipe); KEPT by the drift
      * reset of step 4, so a sharing change never re-opens a migration base would not make.
      */
     val pullAppliedSinceSelection: Boolean,
+    /**
+     * Wave 6c: the id of the newest upload that is not confirmed yet. While it is set no pull is
+     * reserved, so a pull never undoes a change on its way up. Set by E3, E2b, M2; cleared by U1 and R1.
+     */
+    val openUpload: Long? = null,
 ) {
     companion object {
         /** The owner's state at process start: no key, nothing read, a bootstrap owed. */
@@ -100,8 +105,8 @@ internal data class ListState(
 /**
  * What an operation captured at its start, minus the identity token: the token is checked by the
  * gate before [AddonListModel.reduce] runs and arrives as the [ListAdmission]. [reservation] is the
- * pull reservation id (pull results), the `Migrating` id (migration results and dispatches), or
- * null (edits and ordinary dispatches).
+ * pull reservation id (pull results), the `Migrating` id (migration results and dispatches), the
+ * upload id (ordinary pushes, [ListState.openUpload]), or null (edits).
  */
 internal data class ListTicket(val key: ListKey, val reservation: Long? = null)
 
@@ -154,6 +159,8 @@ internal sealed interface ListEvent {
     data class PullResult(val ticket: ListTicket, val data: PullData) : ListEvent
     data class MigrationDone(val ticket: ListTicket, val outcome: MigrationOutcome) : ListEvent
     data class Edit(val ticket: ListTicket, val op: ListOp, val supersede: Boolean = false) : ListEvent
+    /** The server confirmed the ordinary push of [ticket]. No admission: a fact about one upload. */
+    data class UploadDelivered(val ticket: ListTicket) : ListEvent
     data class Dispatch(val ticket: ListTicket, val kind: DispatchKind) : ListEvent
     /** `AddonListOwner.read(token)` (9.2.6). */
     data object Read : ListEvent
@@ -210,7 +217,9 @@ internal enum class ListRow {
     /** Read: ready / not ready. */
     Q1, Q2,
     /** checkSettled: Ready / Changed. */
-    C1, C2;
+    C1, C2,
+    /** Wave 6c: a pull answer equal to the list; an upload's confirmation. */
+    P0, U1;
 
     companion object {
         val TableRows: List<ListRow> = entries.take(26)
@@ -243,6 +252,7 @@ internal data class ListStep(
 internal object AddonListRules {
     const val LOG_STALE = "[AddonOwner] stale ticket dropped"
     const val LOG_MIGRATION_FAILED = "[AddonOwner] migration push failed; back to Local"
+    const val LOG_PULL_HELD = "[AddonOwner] pull held: an upload is not confirmed"
 
     fun isReservable(h: Hydration): Boolean = h == Hydration.Local || h == Hydration.ServerApplied
 
@@ -259,6 +269,14 @@ internal object AddonListRules {
 
     /** Step 5 for Edit and Dispatch(Ordinary). */
     fun keyMatches(s: ListState, t: ListTicket): Boolean = s.key != null && t.key == s.key
+
+    /** U1: the confirmation belongs to the newest upload. */
+    fun uploadMatches(s: ListState, t: ListTicket): Boolean =
+        keyMatches(s, t) && s.openUpload != null && t.reservation == s.openUpload
+
+    /** P0: the answer is the list already shown. Only in `ServerApplied`: the first answer is always P1. */
+    fun answersSame(s: ListState, rows: PullData.Rows): Boolean =
+        s.hydration == Hydration.ServerApplied && rows.list == s.list
 
     /** Step 4. */
     fun drifts(s: ListState, cur: ListId): Boolean = s.key != null && cur != s.key.id
@@ -287,6 +305,13 @@ internal object AddonListModel {
             val (s, fx) = reset(state, keepCarry = false)
             return ListStep(s, fx, null, row(ListRow.R1))
         }
+        if (event is ListEvent.UploadDelivered) {
+            return if (R.uploadMatches(state, event.ticket)) {
+                ListStep(state.copy(openUpload = null), emptyList(), null, row(ListRow.U1))
+            } else {
+                stale(state, null)
+            }
+        }
         val adm = requireNotNull(admission) { "$event needs an admission" }
         if (adm is ListAdmission.Refused) return refused(state, event)
         adm as ListAdmission.Admitted
@@ -311,6 +336,7 @@ internal object AddonListModel {
             lastPull = null,
             owedInit = true,
             pullAppliedSinceSelection = keepCarry && s.pullAppliedSinceSelection,
+            openUpload = null,
         ) to listOf(
             ListEffect.DropPendingPushes(s.key),
             ListEffect.ClearBookAndHealth(s.generation),
@@ -343,7 +369,7 @@ internal object AddonListModel {
             is ListEvent.Dispatch -> ListStep(s, emptyList(), ListResult.Drop, refused)
             ListEvent.Read -> ListStep(s, emptyList(), ListResult.IdentityChanged, refused)
             is ListEvent.CheckSettled -> ListStep(s, emptyList(), ListResult.Settle(SettledCheck.IdentityChanged), refused)
-            ListEvent.Reset -> error("unreachable")
+            ListEvent.Reset, is ListEvent.UploadDelivered -> error("unreachable")
         }
     }
 
@@ -359,7 +385,7 @@ internal object AddonListModel {
         is ListEvent.Dispatch -> dispatch(s, adm.readOnly, event)
         ListEvent.Read -> read(s)
         is ListEvent.CheckSettled -> checkSettled(s, event)
-        ListEvent.Reset -> error("unreachable")
+        ListEvent.Reset, is ListEvent.UploadDelivered -> error("unreachable")
     }
 
     private fun serve(s: ListState, cur: ListId, stored: List<AddonEntry>): ListStep {
@@ -388,6 +414,7 @@ internal object AddonListModel {
         if (key == null || cur.account !is AccountKey.Account || !R.isReservable(s.hydration) || s.server != null) {
             return ListStep(s, emptyList(), null, row(ListRow.B2))
         }
+        if (s.openUpload != null) return ListStep(s, listOf(ListEffect.Log(R.LOG_PULL_HELD)), null, row(ListRow.B2))
         val next = s.copy(server = Reservation(s.nextId, s.revision), nextId = s.nextId + 1)
         return ListStep(next, listOf(ListEffect.FetchServer(ListTicket(key, s.nextId))), null, row(ListRow.B1))
     }
@@ -399,7 +426,12 @@ internal object AddonListModel {
         val c = s.copy(server = null)
         return when (val d = R.pullData(raw)) {
             is PullData.Rows ->
-                if (s.hydration == Hydration.Local || reserved.revisionAtStart == s.revision) {
+                if (R.answersSame(s, d)) {
+                    ListStep(
+                        c.copy(lastPull = PullOutcome.Applied, pullAppliedSinceSelection = true),
+                        listOf(ListEffect.StartRefreshes(key, s.list)), null, row(ListRow.P0),
+                    )
+                } else if (s.hydration == Hydration.Local || reserved.revisionAtStart == s.revision) {
                     ListStep(
                         c.copy(
                             list = d.list, hydration = Hydration.ServerApplied, revision = s.revision + 1,
@@ -446,7 +478,7 @@ internal object AddonListModel {
                 if (outcome.revisionSent == s.revision) {
                     ListStep(next, emptyList(), null, row(ListRow.M1))
                 } else {
-                    ListStep(next, listOf(ListEffect.Push(ListTicket(s.key!!), s.list)), null, row(ListRow.M2))
+                    upload(next, emptyList(), null, ListRow.M2)
                 }
             }
             MigrationOutcome.Failed, MigrationOutcome.Cancelled -> ListStep(
@@ -457,6 +489,15 @@ internal object AddonListModel {
         }
     }
 
+    /** E3, E2b, M2: push [next]'s list under a new upload id, which is now the unconfirmed one. */
+    private fun upload(next: ListState, before: List<ListEffect>, result: ListResult?, r: ListRow): ListStep {
+        val id = next.nextId
+        return ListStep(
+            next.copy(openUpload = id, nextId = id + 1),
+            before + ListEffect.Push(ListTicket(next.key!!, id), next.list), result, row(r),
+        )
+    }
+
     private fun edit(s: ListState, readOnly: Boolean, e: ListEvent.Edit): ListStep {
         if (!R.keyMatches(s, e.ticket)) return stale(s, ListResult.NotReady)
         if (readOnly) return ListStep(s, emptyList(), ListResult.ReadOnly, row(ListRow.E0))
@@ -465,7 +506,8 @@ internal object AddonListModel {
         val edited = e.op.apply(s.list)
         if (edited == s.list) {
             return if (e.supersede && s.hydration == Hydration.ServerApplied) {
-                ListStep(s, listOf(ListEffect.Push(ListTicket(key), s.list)), ListResult.Unchanged, row(ListRow.E2b))
+                // The revision stays, so an answer that is out must go stale by its reservation.
+                upload(s.copy(server = null), emptyList(), ListResult.Unchanged, ListRow.E2b)
             } else {
                 ListStep(s, emptyList(), ListResult.Unchanged, row(ListRow.E2a))
             }
@@ -473,7 +515,7 @@ internal object AddonListModel {
         val next = s.copy(list = edited, revision = s.revision + 1)
         val local = listOf(ListEffect.Persist(key.id.slot, edited), ListEffect.StartRefreshes(key, edited))
         return if (s.hydration == Hydration.ServerApplied) {
-            ListStep(next, local + ListEffect.Push(ListTicket(key), edited), ListResult.Applied, row(ListRow.E3))
+            upload(next, local, ListResult.Applied, ListRow.E3)
         } else {
             ListStep(next, local, ListResult.Applied, row(ListRow.E4))
         }
@@ -552,6 +594,7 @@ internal object AddonListTable {
     private fun pullOf(c: Ctx) = c.ev as? ListEvent.PullResult
     private fun migOf(c: Ctx) = c.ev as? ListEvent.MigrationDone
     private fun editOf(c: Ctx) = c.ev as? ListEvent.Edit
+    private fun uploadOf(c: Ctx) = c.ev as? ListEvent.UploadDelivered
     private fun dispOf(c: Ctx) = c.ev as? ListEvent.Dispatch
 
     private fun pullMatched(c: Ctx) = pullOf(c)?.let { R.pullMatches(c.s, it.ticket) } == true
@@ -561,15 +604,21 @@ internal object AddonListTable {
         if (it.kind == DispatchKind.Migration) R.migrationMatches(c.s, it.ticket) else R.keyMatches(c.s, it.ticket)
     } == true
     private fun pdata(c: Ctx) = R.pullData(pullOf(c)!!.data)
+    private fun rowsSame(c: Ctx) = (pdata(c) as? PullData.Rows)?.let { R.answersSame(c.s, it) } == true
+    private fun mayPull(c: Ctx) = c.s.key != null && c.cur.account is AccountKey.Account && R.isReservable(c.h) && c.s.server == null
     private fun editChanged(c: Ctx) = editOf(c)!!.op.apply(c.s.list) != c.s.list
     private fun mustPush(c: Ctx, next: ListState, before: List<ListEffect>, snapshot: List<AddonEntry>, r: ListRow, res: ListResult?) =
-        ListStep(next, before + ListEffect.Push(ListTicket(c.s.key!!), snapshot), res, d(r))
+        ListStep(
+            next.copy(openUpload = c.s.nextId, nextId = c.s.nextId + 1),
+            before + ListEffect.Push(ListTicket(c.s.key!!, c.s.nextId), snapshot), res, d(r),
+        )
 
     val resetLine = Line("R1", { it.ev == ListEvent.Reset }) { c ->
         ListStep(
             c.s.copy(
                 key = null, generation = c.s.generation + 1, hydration = Hydration.None, list = emptyList(),
                 revision = c.s.revision + 1, server = null, lastPull = null, owedInit = true, pullAppliedSinceSelection = false,
+                openUpload = null,
             ),
             listOf(ListEffect.DropPendingPushes(c.s.key), ListEffect.ClearBookAndHealth(c.s.generation), ListEffect.PostServe),
             null, d(ListRow.R1),
@@ -578,6 +627,14 @@ internal object AddonListTable {
 
     val lines: List<Line> = listOf(
         resetLine,
+
+        // ---- UploadDelivered (no admission) ----
+        Line("U1", { c -> uploadOf(c)?.let { R.uploadMatches(c.s, it.ticket) } == true }) { c ->
+            ListStep(c.s.copy(openUpload = null), emptyList(), null, d(ListRow.U1))
+        },
+        Line("S5.UploadDelivered", { c -> uploadOf(c)?.let { !R.uploadMatches(c.s, it.ticket) } == true }) { c ->
+            ListStep(c.s, staleLog, null, staleD)
+        },
 
         // ---- step 3 refusal (step 8 outcome) ----
         Line("V1", { c -> c.refused && c.ev is ListEvent.Serve }) { c ->
@@ -625,26 +682,29 @@ internal object AddonListTable {
         },
 
         // ---- BeginPull ----
-        Line("B1", { c ->
-            c.isAdm && c.ev == ListEvent.BeginPull && c.s.key != null &&
-                c.cur.account is AccountKey.Account && R.isReservable(c.h) && c.s.server == null
-        }) { c ->
+        Line("B1", { c -> c.isAdm && c.ev == ListEvent.BeginPull && mayPull(c) && c.s.openUpload == null }) { c ->
             ListStep(
                 c.s.copy(server = Reservation(c.s.nextId, c.s.revision), nextId = c.s.nextId + 1),
                 listOf(ListEffect.FetchServer(ListTicket(c.s.key!!, c.s.nextId))), null, d(ListRow.B1),
             )
         },
-        Line("B2", { c ->
-            c.isAdm && c.ev == ListEvent.BeginPull && !(c.s.key != null &&
-                c.cur.account is AccountKey.Account && R.isReservable(c.h) && c.s.server == null)
-        }) { c -> ListStep(c.s, emptyList(), null, d(ListRow.B2)) },
+        Line("B2", { c -> c.isAdm && c.ev == ListEvent.BeginPull && !mayPull(c) }) { c -> ListStep(c.s, emptyList(), null, d(ListRow.B2)) },
+        Line("B2.held", { c -> c.isAdm && c.ev == ListEvent.BeginPull && mayPull(c) && c.s.openUpload != null }) { c ->
+            ListStep(c.s, listOf(ListEffect.Log(R.LOG_PULL_HELD)), null, d(ListRow.B2))
+        },
 
         // ---- PullResult (every matched row clears the reservation) ----
         Line("S5.PullResult", { c -> c.isAdm && c.ev is ListEvent.PullResult && !pullMatched(c) }) { c ->
             ListStep(c.s, staleLog, null, staleD)
         },
+        Line("P0", { c -> c.isAdm && pullMatched(c) && rowsSame(c) }) { c ->
+            ListStep(
+                c.s.copy(server = null, lastPull = PullOutcome.Applied, pullAppliedSinceSelection = true),
+                listOf(ListEffect.StartRefreshes(c.s.key!!, c.s.list)), null, d(ListRow.P0),
+            )
+        },
         Line("P1", { c ->
-            c.isAdm && pullMatched(c) && pdata(c) is PullData.Rows &&
+            c.isAdm && pullMatched(c) && pdata(c) is PullData.Rows && !rowsSame(c) &&
                 (c.h == Hydration.Local || (c.h == Hydration.ServerApplied && c.s.server!!.revisionAtStart == c.s.revision))
         }) { c ->
             val e = (pdata(c) as PullData.Rows).list
@@ -657,7 +717,7 @@ internal object AddonListTable {
             )
         },
         Line("P2", { c ->
-            c.isAdm && pullMatched(c) && pdata(c) is PullData.Rows &&
+            c.isAdm && pullMatched(c) && pdata(c) is PullData.Rows && !rowsSame(c) &&
                 c.h == Hydration.ServerApplied && c.s.server!!.revisionAtStart != c.s.revision
         }) { c -> ListStep(c.s.copy(server = null), listOf(ListEffect.RetryPull), null, d(ListRow.P2)) },
         Line("P3", { c -> c.isAdm && pullMatched(c) && pdata(c) == PullData.Empty && c.s.list.isEmpty() }) { c ->
@@ -726,7 +786,7 @@ internal object AddonListTable {
         }) { c -> ListStep(c.s, emptyList(), ListResult.Unchanged, d(ListRow.E2a)) },
         Line("E2b", { c ->
             c.isAdm && editMatched(c) && !c.readOnly && !editChanged(c) && editOf(c)!!.supersede && c.h == Hydration.ServerApplied
-        }) { c -> mustPush(c, c.s, emptyList(), c.s.list, ListRow.E2b, ListResult.Unchanged) },
+        }) { c -> mustPush(c, c.s.copy(server = null), emptyList(), c.s.list, ListRow.E2b, ListResult.Unchanged) },
         Line("E3", { c -> c.isAdm && editMatched(c) && !c.readOnly && editChanged(c) && c.h == Hydration.ServerApplied }) { c ->
             val e = editOf(c)!!.op.apply(c.s.list)
             mustPush(
@@ -791,7 +851,7 @@ internal object AddonListTable {
 
     /** Every line whose guard holds, against the post-drift state (step 4 applied first). */
     fun matching(state: ListState, admission: ListAdmission?, event: ListEvent): Pair<Ctx, List<Line>> {
-        val noAdmission = event == ListEvent.Reset
+        val noAdmission = event == ListEvent.Reset || event is ListEvent.UploadDelivered
         val adm = if (noAdmission) null else admission
         val a = adm as? ListAdmission.Admitted
         val drifted = a != null && R.drifts(state, a.cur)
@@ -802,7 +862,7 @@ internal object AddonListTable {
 
     /** The table's step; requires exactly one line. */
     fun step(state: ListState, admission: ListAdmission?, event: ListEvent): ListStep {
-        val noAdmission = event == ListEvent.Reset
+        val noAdmission = event == ListEvent.Reset || event is ListEvent.UploadDelivered
         val a = (if (noAdmission) null else admission) as? ListAdmission.Admitted
         val drifted = a != null && R.drifts(state, a.cur)
         val (ctx, found) = matching(state, admission, event)

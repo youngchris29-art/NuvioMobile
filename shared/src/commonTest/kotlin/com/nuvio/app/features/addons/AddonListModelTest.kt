@@ -51,21 +51,23 @@ class AddonListModelTest {
     }
 
     private fun abstractStates(w: World): List<ListState> {
-        val out = ArrayList<ListState>(1152)
+        val out = ArrayList<ListState>(2304)
         for (key in listOf(null, w.k))
             for (h in listOf(Hydration.None, Hydration.Local, Hydration.ServerApplied, Hydration.Migrating(7)))
                 for (list in listOf(empty, listA, listB))
-                    for (server in listOf(null, Reservation(7, 10), Reservation(7, 9)))
-                        for (lastPull in listOf(null, PullOutcome.Applied, PullOutcome.Empty, PullOutcome.Failed))
-                            for (owed in listOf(false, true))
-                                for (carry in listOf(false, true))
-                                    out += ListState(key, 5, h, list, 10, server, owed, lastPull, 8, carry)
+                    for (open in listOf(null, 7L))
+                        // Next to an open upload the reservation is the older id (the walk checks that).
+                        for (server in (if (open == null) 7L else 6L).let { listOf(null, Reservation(it, 10), Reservation(it, 9)) })
+                            for (lastPull in listOf(null, PullOutcome.Applied, PullOutcome.Empty, PullOutcome.Failed))
+                                for (owed in listOf(false, true))
+                                    for (carry in listOf(false, true))
+                                        out += ListState(key, 5, h, list, 10, server, owed, lastPull, 8, carry, open)
         return out
     }
 
-    /** The 198 (admission, event) pairs of 9.2.4. */
+    /** The 198 (admission, event) pairs of 9.2.4, then wave 6c's 15: a push's own ticket, an upload's confirmation. */
     private fun abstractEvents(w: World): List<Pair<ListAdmission?, ListEvent>> {
-        val out = ArrayList<Pair<ListAdmission?, ListEvent>>(198)
+        val out = ArrayList<Pair<ListAdmission?, ListEvent>>(213)
         val refused = ListAdmission.Refused
         val atI = ListAdmission.Admitted(w.i, w.readOnly)
         val ticketKeys = listOf(w.k, ListKey(w.i, 4), ListKey(w.i2, 5))
@@ -98,6 +100,10 @@ class AddonListModelTest {
         for (adm in listOf(atI, refused)) for (key in ticketKeys) for (id in ids) {
             out += adm to ListEvent.Dispatch(ListTicket(key, id), DispatchKind.Migration)
         }
+        for (adm in listOf(atI, refused)) for (key in ticketKeys) {
+            out += adm to ListEvent.Dispatch(ListTicket(key, 7), DispatchKind.Ordinary(listA))
+        }
+        for (key in ticketKeys) for (id in ids + null) out += null to ListEvent.UploadDelivered(ListTicket(key, id))
         return out
     }
 
@@ -147,12 +153,13 @@ class AddonListModelTest {
                 (actual.decision.outcome as? ListOutcome.Row)?.let { rowsHit += it.row }
             }
         }
-        assertEquals(4_608, states)
-        assertEquals(198, events)
-        assertEquals(912_384L, pairs)
+        assertEquals(9_216, states)
+        assertEquals(213, events)
+        assertEquals(1_963_008L, pairs)
         assertEquals(26, ListRow.TableRows.size)
         assertEquals(Category.entries.toSet(), categories.keys, "every outcome category occurs")
         assertEquals(ListRow.TableRows.toSet(), rowsHit.intersect(ListRow.TableRows.toSet()), "all 26 rows are reached")
+        assertEquals(setOf(ListRow.P0, ListRow.U1), rowsHit - ListRow.TableRows.toSet(), "and wave 6c's two")
     }
 
     @Test
@@ -186,6 +193,7 @@ class AddonListModelTest {
             server = s.server?.let { Reservation(id(it.id), if (it.revisionAtStart == s.revision) 10 else 9) },
             hydration = (s.hydration as? Hydration.Migrating)?.let { Hydration.Migrating(id(it.id)) } ?: s.hydration,
             nextId = 8,
+            openUpload = s.openUpload?.let(::id),
         )
     }
 
@@ -216,7 +224,9 @@ class AddonListModelTest {
                 add(a to ListEvent.Edit(ListTicket(k), toA))
                 add(a to ListEvent.Edit(ListTicket(k), toB))
                 add(a to ListEvent.Dispatch(ListTicket(k), DispatchKind.Ordinary(s.list)))
+                add(a to ListEvent.Dispatch(ListTicket(k, s.nextId - 1), DispatchKind.Ordinary(s.list)))
             }
+            for (k in keys) for (i in ids + null) add(null to ListEvent.UploadDelivered(ListTicket(k, i)))
             admits.forEach { add(it to ListEvent.Read) }
             for (a in same) {
                 add(a to ListEvent.CheckSettled(g, s.revision))
@@ -227,8 +237,9 @@ class AddonListModelTest {
 
     // P5b (revision 27) moves Local → ServerApplied and sets lastPull, so it joins H1's and H5's lists.
     private val h1Rows = setOf(ListRow.R1, ListRow.V2, ListRow.P1, ListRow.P3, ListRow.P4, ListRow.P5b, ListRow.M1, ListRow.M2, ListRow.M3, ListRow.E3, ListRow.E4)
-    private val h5Rows = setOf(ListRow.R1, ListRow.P1, ListRow.P3, ListRow.P5, ListRow.P5b, ListRow.P6, ListRow.M1, ListRow.M2, ListRow.M3)
-    private val carrySetRows = setOf(ListRow.P1, ListRow.P3, ListRow.P4, ListRow.P5, ListRow.P5b, ListRow.M1, ListRow.M2)
+    private val h5Rows = setOf(ListRow.R1, ListRow.P0, ListRow.P1, ListRow.P3, ListRow.P5, ListRow.P5b, ListRow.P6, ListRow.M1, ListRow.M2, ListRow.M3)
+    private val carrySetRows = setOf(ListRow.P0, ListRow.P1, ListRow.P3, ListRow.P4, ListRow.P5, ListRow.P5b, ListRow.M1, ListRow.M2)
+    private val uploadRows = setOf(ListRow.E3, ListRow.E2b, ListRow.M2)
 
     /** Step 4's drift reset: R1 keeping the migration carry (H7). */
     private fun resetOf(s: ListState) =
@@ -314,8 +325,53 @@ class AddonListModelTest {
             assertEquals(ListEvent.Reset, ev, "H7: the carry cleared by something other than the Reset event: $ctx")
         }
         if (!base.pullAppliedSinceSelection && post.pullAppliedSinceSelection) {
-            assertTrue(row in carrySetRows, "H7: the carry set outside P1, P3, P4, P5, P5b, M1, M2: $ctx")
+            assertTrue(row in carrySetRows, "H7: the carry set outside P0, P1, P3, P4, P5, P5b, M1, M2: $ctx")
         }
+        checkGuard(pre, base, ev, row, d.drifted, st, ctx)
+    }
+
+    /** Wave 6c: the open upload (the guard) and the two rows that came with it. */
+    private fun checkGuard(pre: ListState, base: ListState, ev: ListEvent, row: ListRow?, drifted: Boolean, st: ListStep, ctx: String) {
+        val post = st.state
+        post.openUpload?.let { open ->
+            assertEquals(Hydration.ServerApplied, post.hydration, "guard: an open upload outside ServerApplied: $ctx")
+            // Newest of all ids, so also newer than a reservation next to it (the canonical form relies on it).
+            assertEquals(post.nextId - 1, open, "guard: the open upload is not the newest id: $ctx")
+            post.server?.let { assertTrue(it.id < open, "guard: a pull reserved after the open upload: $ctx") }
+        }
+        if (base.openUpload != null || post.openUpload != null) {
+            assertTrue(st.effects.none { it is ListEffect.FetchServer }, "guard: a fetch while an upload is open: $ctx")
+        }
+        // Each push opens its own id, and nothing else opens one.
+        val pushes = st.effects.filterIsInstance<ListEffect.Push>()
+        assertEquals(if (row in uploadRows) 1 else 0, pushes.size, "guard: a push outside E3, E2b, M2, or none there: $ctx")
+        if (pushes.isNotEmpty()) {
+            assertEquals(base.nextId, post.openUpload, "guard: a push did not open a new id: $ctx")
+            assertEquals(post.openUpload, pushes.single().ticket.reservation, "guard: the push carries another id: $ctx")
+        } else if (base.openUpload != post.openUpload) {
+            assertTrue(row == ListRow.U1 || row == ListRow.R1, "guard: the open upload changed outside E3, E2b, M2, U1, R1: $ctx")
+            assertNull(post.openUpload, "guard: an upload opened without a push: $ctx")
+        }
+        if (row == ListRow.R1 || drifted) assertNull(post.openUpload, "guard: a reset kept the open upload: $ctx")
+        if (row == ListRow.U1) {
+            val ticket = assertIs<ListEvent.UploadDelivered>(ev, "U1 from another event: $ctx").ticket
+            assertNotNull(pre.openUpload, "U1 with no open upload: $ctx")
+            assertEquals(pre.key, ticket.key, "U1 for another key: $ctx")
+            assertEquals(pre.openUpload, ticket.reservation, "U1 for another upload: $ctx")
+            assertEquals(pre.copy(openUpload = null), post, "U1 changed more than the open upload: $ctx")
+            assertTrue(st.effects.isEmpty(), "U1 launched work: $ctx")
+        }
+        if (row == ListRow.P0) {
+            assertEquals(Hydration.ServerApplied, base.hydration, "P0 outside ServerApplied: $ctx")
+            assertEquals(PullData.Rows(base.list), (ev as ListEvent.PullResult).data, "P0 for another list: $ctx")
+            assertEquals(
+                base.copy(server = null, lastPull = PullOutcome.Applied, pullAppliedSinceSelection = true), post,
+                "P0 changed more than the reservation, lastPull and the carry: $ctx",
+            )
+            assertEquals(listOf<ListEffect>(ListEffect.StartRefreshes(base.key!!, base.list)), st.effects, "P0's effects: $ctx")
+        }
+        // An answer asked for before a change never replaces it (E2b moves no revision, so H3 misses it).
+        if (row == ListRow.P1) assertNull(base.openUpload, "guard: a pull replaced a list whose upload is open: $ctx")
     }
 
     @Test
@@ -377,7 +433,7 @@ class AddonListModelTest {
         fun admission(): ListAdmission = if (admitted) ListAdmission.Admitted(cur, readOnly) else ListAdmission.Refused
 
         fun apply(ev: ListEvent, adm: ListAdmission? = admission()): ListStep {
-            val noAdm = ev == ListEvent.Reset
+            val noAdm = ev == ListEvent.Reset || ev is ListEvent.UploadDelivered
             val st = AddonListModel.reduce(state, if (noAdm) null else adm, ev)
             state = st.state
             log += st
@@ -427,6 +483,11 @@ class AddonListModelTest {
         }
 
         fun ticket() = ListTicket(state.key!!)
+
+        fun edit(op: ListOp, supersede: Boolean = false) = apply(ListEvent.Edit(ticket(), op, supersede))
+        fun beginPull() = apply(ListEvent.BeginPull)
+        /** The push job's last step, after the server took it. */
+        fun delivered(push: ListEffect.Push) = apply(ListEvent.UploadDelivered(push.ticket))
 
         /** Bootstrap to ServerApplied with [rows] on the server. */
         fun hydrated(rows: List<AddonEntry>): Sim {
@@ -895,6 +956,233 @@ class AddonListModelTest {
             ListResult.Settle(SettledCheck.Ready),
             sim.apply(ListEvent.CheckSettled(read.key.generation, read.revision)).result,
         )
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Wave 6c: a pull that meets an upload (r2 section 11; the numbers are its rows)
+    // -----------------------------------------------------------------------------------------
+
+    private val held = listOf<ListEffect>(ListEffect.Log(AddonListRules.LOG_PULL_HELD))
+
+    private fun assertHeld(sim: Sim, why: String) {
+        val before = sim.state
+        val st = sim.beginPull()
+        assertEquals(ListOutcome.Row(ListRow.B2), outcome(st), why)
+        assertEquals(held, st.effects, "$why: a log line and no fetch")
+        assertEquals(before, sim.state, why)
+    }
+
+    private fun assertFetches(sim: Sim, why: String): ListTicket {
+        val before = sim.fetches.size
+        assertEquals(ListOutcome.Row(ListRow.B1), outcome(sim.beginPull()), why)
+        assertEquals(before + 1, sim.fetches.size, why)
+        return sim.fetches.last()
+    }
+
+    /** r2 test 2. */
+    @Test
+    fun scenarioAPullAfterAnEditIsHeld() {
+        val sim = Sim(idA).hydrated(listA)
+        sim.edit(toB)
+        assertHeld(sim, "the edit's upload is open")
+        assertEquals(listB, sim.state.list)
+    }
+
+    /** r2 tests 3 and 4: the answer is older than the edit, whether or not the upload landed meanwhile. */
+    @Test
+    fun scenarioAnAnswerOlderThanTheEditIsDropped() {
+        for (landed in listOf(false, true)) {
+            val sim = Sim(idA).hydrated(listA)
+            val pull = assertFetches(sim, "nothing open")
+            sim.edit(toB)
+            if (landed) {
+                sim.flushPush(sim.pending.getValue(3))
+                sim.delivered(sim.pushesScheduled.last())
+            }
+            assertEquals(ListOutcome.Row(ListRow.P2), outcome(sim.completePull(pull, PullData.Rows(listA))))
+            assertEquals(listB, sim.state.list, "the edit stays (landed=$landed)")
+            assertEquals(listB, sim.storage[3])
+            assertEquals(1, sim.retries)
+            if (landed) assertFetches(sim, "the retry") else assertHeld(sim, "the retry")
+        }
+    }
+
+    /** r2 test 5: E2b moves no revision, so the answer must go stale by its reservation. */
+    @Test
+    fun scenarioAnAnswerOlderThanAnOrderSentAgainIsStale() {
+        val sim = Sim(idA).hydrated(listA)
+        val pull = assertFetches(sim, "nothing open")
+        val st = sim.edit(identity, supersede = true)
+        assertEquals(ListOutcome.Row(ListRow.E2b), outcome(st))
+        assertNull(sim.state.server, "the reservation ended")
+        assertHeld(sim, "the order sent again is open")
+        assertEquals(ListOutcome.Row(ListRow.U1), outcome(sim.delivered(sim.pushesScheduled.last())))
+        assertEquals(ListOutcome.Stale, outcome(sim.completePull(pull, PullData.Rows(listB))))
+        assertEquals(listA, sim.state.list)
+        assertFetches(sim, "delivered")
+    }
+
+    /** r2 test 6. */
+    @Test
+    fun scenarioOnlyTheNewestUploadsResultOpensThePull() {
+        val sim = Sim(idA).hydrated(listA)
+        sim.edit(toB)
+        sim.edit(ListOp { it + entryA })
+        val (first, second) = sim.pushesScheduled
+        assertEquals(ListOutcome.Stale, outcome(sim.delivered(first)))
+        assertHeld(sim, "the second upload is open")
+        assertEquals(ListOutcome.Row(ListRow.U1), outcome(sim.delivered(second)))
+        assertFetches(sim, "the second upload landed")
+    }
+
+    /** r2 test 7. */
+    @Test
+    fun scenarioAResultFromBeforeAResetChangesNothing() {
+        val sim = Sim(idA).hydrated(listA)
+        sim.edit(toB)
+        val old = sim.pushesScheduled.last()
+        sim.apply(ListEvent.Reset)
+        assertNull(sim.state.openUpload, "the reset ends the mark")
+        sim.serve()
+        val served = sim.state
+        assertEquals(ListOutcome.Stale, outcome(sim.delivered(old)))
+        assertEquals(served, sim.state)
+        // A new mark is not ended by the old result, nor by its own id under another key.
+        sim.completePull()
+        sim.edit(ListOp { it + AddonEntry("https://c.example/manifest.json") })
+        val open = assertNotNull(sim.state.openUpload)
+        val key = sim.state.key!!
+        val others = listOf(old.ticket, old.ticket.copy(reservation = open)) +
+            listOf(idNewRow, ListId(AccountKey.Account("b"), 3)).map { ListTicket(key.copy(id = it), open) }
+        for (t in others) assertEquals(ListOutcome.Stale, outcome(sim.apply(ListEvent.UploadDelivered(t))), "$t")
+        assertEquals(open, sim.state.openUpload)
+    }
+
+    /** r2 test 8: an equal answer leaves the list, its revision and the disk alone, and ends the reservation. */
+    @Test
+    fun scenarioAnEqualAnswerChangesNothingInServerApplied() {
+        // A list the first upload put there: lastPull is still Empty.
+        val sim = Sim(idA)
+        sim.storage[3] = listA
+        sim.serve()
+        sim.completePull()
+        val rev = assertNotNull(sim.dispatchMigration())
+        sim.apply(ListEvent.MigrationDone(sim.migrations.last(), MigrationOutcome.Ok(rev)))
+        assertEquals(PullOutcome.Empty, sim.state.lastPull)
+        val before = sim.state
+        val st = sim.completePull(assertFetches(sim, "nothing open"))
+        assertEquals(ListOutcome.Row(ListRow.P0), outcome(st))
+        assertEquals(listOf<ListEffect>(ListEffect.StartRefreshes(before.key!!, listA)), st.effects, "no Persist, no retry")
+        assertEquals(before.copy(lastPull = PullOutcome.Applied, nextId = before.nextId + 1), sim.state)
+        assertFetches(sim, "the reservation ended")
+    }
+
+    /** r2 test 8, an edit taken back: equal again, although the revision moved twice. */
+    @Test
+    fun scenarioAnEqualAnswerAfterAnEditTakenBack() {
+        val sim = Sim(idA).hydrated(listA)
+        val pull = assertFetches(sim, "nothing open")
+        sim.edit(toB)
+        sim.edit(toA)
+        val before = sim.state
+        assertEquals(ListOutcome.Row(ListRow.P0), outcome(sim.completePull(pull, PullData.Rows(listA))))
+        assertEquals(before.copy(server = null), sim.state, "the revision and the open upload stay")
+        assertEquals(0, sim.retries)
+        assertHeld(sim, "the last edit is still open")
+        sim.delivered(sim.pushesScheduled.last())
+        assertFetches(sim, "delivered")
+    }
+
+    /** r2 test 8, `Local`: the first answer always applies, or the list would never upload. */
+    @Test
+    fun scenarioAnEqualFirstAnswerStillApplies() {
+        val sim = Sim(idA)
+        sim.storage[3] = listA
+        sim.server[3] = listA
+        sim.serve()
+        val revision = sim.state.revision
+        assertEquals(ListOutcome.Row(ListRow.P1), outcome(sim.completePull()))
+        assertEquals(Hydration.ServerApplied, sim.state.hydration)
+        assertEquals(revision + 1, sim.state.revision)
+        assertFetches(sim, "nothing open")
+    }
+
+    /** P0 compares address, on/off, name and order: a difference in any one is a real change. */
+    @Test
+    fun scenarioAnAnswerThatDiffersInOneFieldApplies() {
+        val list = listOf(entryA, entryB)
+        val answers = listOf(
+            listOf(entryA.copy(enabled = false), entryB),
+            listOf(entryA.copy(userSetName = "Mine"), entryB),
+            list.reversed(),
+            listA,
+            list + AddonEntry("https://c.example/manifest.json"),
+        )
+        for (answer in answers) {
+            val sim = Sim(idA).hydrated(list)
+            assertEquals(ListOutcome.Row(ListRow.P1), outcome(sim.completePull(assertFetches(sim, "nothing open"), PullData.Rows(answer))))
+            assertEquals(answer, sim.state.list)
+            assertEquals(answer, sim.storage[3])
+        }
+    }
+
+    /** r2 test 9: the edit made during the first-list upload is an upload of its own. */
+    @Test
+    fun scenarioAnEditDuringTheFirstListUploadHoldsThePull() {
+        val sim = Sim(idA)
+        sim.storage[3] = listA
+        sim.serve()
+        sim.completePull()
+        val rev = assertNotNull(sim.dispatchMigration())
+        sim.edit(toB)
+        assertNull(sim.state.openUpload, "the first-list upload is not an ordinary one")
+        assertEquals(ListOutcome.Row(ListRow.M2), outcome(sim.apply(ListEvent.MigrationDone(sim.migrations.last(), MigrationOutcome.Ok(rev)))))
+        assertHeld(sim, "the edit is open")
+        sim.flushPush(sim.pending.getValue(3))
+        sim.delivered(sim.pushesScheduled.single())
+        assertFetches(sim, "delivered")
+        assertEquals(listB, sim.state.list)
+    }
+
+    /** r2 test 21 (an accepted loss, 6S-B): the first-list upload fails, so the account's rows win over the edit. */
+    @Test
+    fun scenarioAnEditDuringAFailedFirstListUploadGivesWayToTheAccountsRows() {
+        val sim = Sim(idA)
+        sim.storage[3] = listA
+        sim.serve()
+        sim.completePull()
+        sim.edit(ListOp { it + AddonEntry("https://c.example/manifest.json") })
+        assertEquals(ListOutcome.Row(ListRow.M3), outcome(sim.apply(ListEvent.MigrationDone(sim.migrations.last(), MigrationOutcome.Failed))))
+        assertNull(sim.state.openUpload)
+        val pull = assertFetches(sim, "nothing was uploaded")
+        assertEquals(ListOutcome.Row(ListRow.P1), outcome(sim.completePull(pull, PullData.Rows(listB))))
+        assertEquals(listB, sim.state.list)
+        assertEquals(listB, sim.storage[3])
+    }
+
+    /** r2 test 25: three quick edits; the older results come before or after the third's. */
+    @Test
+    fun scenarioTheThirdOfThreeQuickEditsEndsTheMark() {
+        for (olderLast in listOf(false, true)) {
+            val sim = Sim(idA).hydrated(listA)
+            sim.edit(toB)
+            sim.edit(toA)
+            sim.edit(toB)
+            val (first, second, third) = sim.pushesScheduled
+            val order = if (olderLast) listOf(third, second, first) else listOf(first, second, third)
+            for (push in order) {
+                val open = sim.state.openUpload
+                val st = sim.delivered(push)
+                if (push === third) {
+                    assertEquals(ListOutcome.Row(ListRow.U1), outcome(st))
+                    assertNull(sim.state.openUpload)
+                } else {
+                    assertEquals(ListOutcome.Stale, outcome(st))
+                    assertEquals(open, sim.state.openUpload, "olderLast=$olderLast")
+                }
+            }
+            assertFetches(sim, "the third landed (olderLast=$olderLast)")
+        }
     }
 
     // -----------------------------------------------------------------------------------------

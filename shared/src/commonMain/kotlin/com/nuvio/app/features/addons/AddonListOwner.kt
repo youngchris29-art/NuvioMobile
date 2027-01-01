@@ -242,6 +242,22 @@ internal class AddonListOwner(
         execute(fx)
     }
 
+    /** `UploadDelivered`: the server took this upload. No admission, `profileLock` only, like [reset]. */
+    private fun uploadDelivered(ticket: OwnerTicket) {
+        val upload = ticket.list ?: return
+        IdentityLocks.assertCommitNotHeld()
+        val fx = Deferred()
+        synchronized(profileLock) {
+            enterSection()
+            try {
+                applyStep(AddonListModel.reduce(state, null, ListEvent.UploadDelivered(upload)), null, fx, seeds = emptyMap())
+            } finally {
+                exitSection()
+            }
+        }
+        execute(fx)
+    }
+
     /** A ticket for an operation that suspends before its edit (an install's manifest fetch). */
     fun ticket(): OwnerTicket {
         val token = ports.currentToken()
@@ -668,7 +684,7 @@ internal class AddonListOwner(
                 log.i { "[AddonOwner] push dropped slot=$slot reason=dispatch" }
                 return
             }
-            ports.post(capture, slot, pushItems(send.list))
+            if (ports.post(capture, slot, pushItems(send.list)) is PushOutcome.Delivered) uploadDelivered(ticket)
         } catch (error: CancellationException) {
             log.i { "[AddonOwner] push cancelled slot=$slot" }
             throw error
