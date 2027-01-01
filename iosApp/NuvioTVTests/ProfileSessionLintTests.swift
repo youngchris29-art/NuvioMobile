@@ -221,12 +221,13 @@ final class ProfileSessionLintTests: XCTestCase {
         }
         let leave = try only("private func leaveProfile(")
         let next = try only("private func applyIdentity(")
-        let off = try only("AddonsTabActivity.shared.isActive = false")
+        let off = try only("\n        AddonsTabActivity.shared.isActive = false\n")
         XCTAssertTrue(leave.upperBound < off.lowerBound && off.upperBound < next.lowerBound, "inside leaveProfile")
         let active = try only("case .active:")
-        let call = try only("AddonsTabActivity.shared.appBecameActive()")
+        let call = try only("\n                AddonsTabActivity.shared.appBecameActive()\n")
         let entered = try XCTUnwrap(text.range(of: "guard auth.gate == .main, entered else { return }", range: active.upperBound..<text.endIndex))
-        XCTAssertLessThan(entered.upperBound, call.lowerBound)
+        let background = try XCTUnwrap(text.range(of: "case .background:", range: active.upperBound..<text.endIndex))
+        XCTAssertTrue(entered.upperBound <= call.lowerBound && call.upperBound < background.lowerBound, "inside .active, after the check")
     }
 
     func testOwnedEntriesAreSessionOwnedObjects() {

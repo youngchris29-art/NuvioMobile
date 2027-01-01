@@ -1281,6 +1281,7 @@ class AddonListOwnerWiringTest {
             assertIs<TransitionResult.Done>(
                 IdentityBarrier.selectProfile(SelectRequest(target, AccountToken(accountA, 1), SelectOrigin.PickerTap, ops.row(target))),
             )
+            owner.serve() // the Open emission: the reset's own Serve may have run while the switch was applied
             eventually { st().hydration == Hydration.ServerApplied && st().generation > generation }
             eventually { log.all().contains("post cancelled 1") }
             assertEquals(target, st().key?.id?.slot)
@@ -1369,7 +1370,9 @@ class AddonListOwnerWiringTest {
         val post = CompletableDeferred<Unit>()
         ports.fetchImpl = { fetch.await(); PullData.Rows(listOf(AddonEntry(C))) }
         ports.postImpl = { _, _ -> post.await(); PushOutcome.Delivered(200) }
+        val fetches = ports.fetches
         val older = assertNotNull(owner.beginPull())
+        eventually { ports.fetches == fetches + 1 }
         assertSame(older, owner.beginPull(requestedSlot = 3), "a full sync waits for it")
         assertEquals(ListResult.Unchanged, owner.edit(ListOp { it }, supersede = true))
         assertHeld("the order is on its way")
