@@ -87,8 +87,10 @@ internal class OwnerPersistQueue<K, P>(
     private val name: String,
     private val scope: CoroutineScope,
     private val writer: PersistWriter<K, P>,
-    /** Tests: the rename's own bound (Q13-Q14). */
+    /** The rename's own bound (Q13-Q14); the plugin queue's is shorter. */
     private val renameBoundMs: Long = CloseBound.RENAME_BOUND_MS,
+    /** Every [enqueue] is in a commit section, and its writer starts once the commit lock is released. */
+    private val startsAfterCommit: Boolean = false,
 ) : PersistQueueControl<K> {
     /**
      * A writer with no separate rename (test fakes): the whole [write] runs as the rename step, so
@@ -128,7 +130,7 @@ internal class OwnerPersistQueue<K, P>(
             IdentityLocks.lockTraceForTest?.invoke("queue")
             stepLocked(PersistEvent.Enqueue(request)) + stepLocked(PersistEvent.Pick)
         }
-        writes.forEach(::launchWrite)
+        if (startsAfterCommit) IdentityLocks.afterCommitUnlock { writes.forEach(::launchWrite) } else writes.forEach(::launchWrite)
     }
 
     override fun open(key: K, seq: Long, ref: ProfileRef) {

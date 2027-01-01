@@ -48,8 +48,9 @@ internal object StreamSearchEnvironment {
      * Review r10: everything outside the store a search is built from, read FIRST by every builder
      * (before the profile, the account, the add-ons or the plugins it then uses). The store reads it
      * again when the request arrives and runs the request privately when anything changed between.
+     * [loadPlugins] false: the store's own read, under its lock.
      */
-    fun stamp(): StreamSearchEnvironmentStamp = StreamSearchEnvironmentStamp(
+    fun stamp(loadPlugins: Boolean = true): StreamSearchEnvironmentStamp = StreamSearchEnvironmentStamp(
         // Review r10 findings: the profile transition first, so a selection that starts after this
         // read is seen at admission even when the id and the account it reads look unchanged.
         profileTransition = ActiveProfileProvider.transition.value,
@@ -58,7 +59,7 @@ internal object StreamSearchEnvironment {
         // Review r10 findings: an add-on's refresh flag and error flip on a refresh that changes nothing.
         addons = installedAddons().map { it.copy(isRefreshing = false, errorMessage = null) },
         // A repository's refresh flags, error and timestamp flip on a refresh that changes nothing.
-        plugins = StreamSearchRequests.pluginUiState().let { state ->
+        plugins = StreamSearchRequests.pluginUiState(loadPlugins).let { state ->
             state.copy(repositories = state.repositories.map { it.copy(isRefreshing = false, errorMessage = null, lastUpdated = 0L) })
         },
     )
@@ -116,10 +117,9 @@ internal object StreamSearchRequests {
     }
 
     /** The plugin settings a request reads (initialising the host first, as both repositories did). */
-    fun pluginUiState(): PluginsUiState =
+    fun pluginUiState(load: Boolean = true): PluginsUiState =
         if (FeaturePolicyProvider.policy.pluginsEnabled) {
-            PluginScraperHostProvider.host.initialize()
-            PluginScraperHostProvider.host.uiState.value
+            PluginScraperHostProvider.host.readUiState(load)
         } else {
             PluginsUiState(pluginsEnabled = false)
         }

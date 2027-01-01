@@ -295,7 +295,7 @@ internal class StreamSearchSessionStore(
     private val scope: CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.Default + uncaughtCoroutineLogger("StreamSearchSessions")),
     /** Review r10: the world now, compared with a request's stamp when it arrives. */
-    private val currentEnvironment: () -> StreamSearchEnvironmentStamp = { StreamSearchEnvironment.stamp() },
+    private val currentEnvironment: () -> StreamSearchEnvironmentStamp = { StreamSearchEnvironment.stamp(loadPlugins = false) },
 ) {
     private val log = Logger.withTag("StreamSearchSessions")
     // Every operation on the map is short and non-suspending, so a plain lock serves: [clear] and

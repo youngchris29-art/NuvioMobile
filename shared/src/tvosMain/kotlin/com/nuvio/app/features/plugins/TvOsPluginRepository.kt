@@ -94,8 +94,8 @@ internal class PluginPorts(
         }
         SessionBoundRpc.Default.post(capture, SessionRpc.PushPlugins, params, "slot=${list.profileId}")
     },
-    val peek: (slot: Int) -> PeekedPayload? = PluginStateFiles::peek,
-    val stage: (slot: Int, tag: String, payload: String) -> StagedPayload? = PluginStateFiles::stage,
+    val peek: (slot: Int) -> PeekedPayload? = PluginStorage::peekState,
+    val stage: (slot: Int, tag: String, payload: String) -> StagedPayload? = PluginStorage::stageState,
     /** One upload, from its edit to the server's answer. */
     val pushClockMs: Long = 120_000L,
 )

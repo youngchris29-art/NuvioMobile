@@ -24,6 +24,8 @@ object TvOsPluginScraperHost : PluginScraperHost {
 
     override fun initialize() = PluginRepository.initialize()
 
+    override fun readUiState(load: Boolean): PluginsUiState = PluginRepository.readUiState(load)
+
     override fun getEnabledScrapersForType(type: String): List<PluginScraper> =
         PluginRepository.getEnabledScrapersForType(type)
 

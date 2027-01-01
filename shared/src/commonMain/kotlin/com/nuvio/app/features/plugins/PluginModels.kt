@@ -155,6 +155,8 @@ sealed interface AddPluginRepositoryResult {
 
 @Serializable
 data class StoredPluginsState(
+    /** tvOS: whose list this is ([PluginReadRule.fileOwner]); null in files of earlier builds. Never logged. */
+    val owner: String? = null,
     val pluginsEnabled: Boolean = true,
     val groupStreamsByRepository: Boolean = false,
     val repositories: List<StoredPluginRepository> = emptyList(),

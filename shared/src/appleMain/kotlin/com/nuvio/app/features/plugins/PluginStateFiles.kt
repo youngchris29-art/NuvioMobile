@@ -1,6 +1,8 @@
 package com.nuvio.app.features.plugins
 
 import com.nuvio.app.core.storage.PayloadFileStore
+import com.nuvio.app.core.storage.PeekedPayload
+import com.nuvio.app.core.storage.StagedPayload
 
 /**
  * File-backed storage for per-profile plugin state. The payload embeds every scraper's JS
@@ -10,7 +12,7 @@ import com.nuvio.app.core.storage.PayloadFileStore
  *
  * One more [PayloadFileStore] subdirectory (`PluginState`, files `plugins_state_<profileId>.json`,
  * the same layout this object wrote on its own before 2026-10-29): the store resolves the
- * tvOS-safe root, drains the legacy `plugins_state_<profileId>` defaults value on first read,
+ * tvOS-safe root, drops the legacy `plugins_state_<profileId>` defaults value once a write landed,
  * and logs a failed write once per launch instead of dropping it on the floor.
  */
 internal object PluginStateFiles {
@@ -18,11 +20,16 @@ internal object PluginStateFiles {
 
     private fun key(profileId: Int) = "plugins_state_$profileId"
 
-    fun read(profileId: Int): String? = PayloadFileStore.load(subdirectory, key(profileId))
+    fun peek(profileId: Int): PeekedPayload? = PayloadFileStore.peek(subdirectory, key(profileId))
 
-    /** Returns false when the write did not land; the store has already logged why. */
-    fun write(profileId: Int, payload: String): Boolean =
-        PayloadFileStore.save(subdirectory, key(profileId), payload)
+    /** Null when the write did not land; the store has already logged why. The old files go after the rename. */
+    fun stage(profileId: Int, tag: String, payload: String): StagedPayload? =
+        PayloadFileStore.stage(subdirectory, key(profileId), tag, payload)?.let { staged ->
+            StagedPayload(
+                rename = { staged.rename().also { if (it) PayloadFileStore.removeOldFiles(subdirectory, key(profileId)) } },
+                discard = staged.discard,
+            )
+        }
 
     fun deleteAll() = PayloadFileStore.deleteAll(subdirectory)
 }

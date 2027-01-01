@@ -13,6 +13,13 @@ import kotlinx.coroutines.flow.StateFlow
 interface PluginScraperHost {
     val uiState: StateFlow<PluginsUiState>
     fun initialize()
+
+    /** [load] false: a caller that holds a lock wants a copy of what is in memory; tvOS then loads and starts nothing. */
+    fun readUiState(load: Boolean): PluginsUiState {
+        initialize()
+        return uiState.value
+    }
+
     fun getEnabledScrapersForType(type: String): List<PluginScraper>
     suspend fun executeScraper(
         scraper: PluginScraper,

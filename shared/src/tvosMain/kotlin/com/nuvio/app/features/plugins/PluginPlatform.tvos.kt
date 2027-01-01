@@ -1,17 +1,17 @@
 package com.nuvio.app.features.plugins
 
+import com.nuvio.app.core.storage.PeekedPayload
+import com.nuvio.app.core.storage.StagedPayload
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.timeIntervalSince1970
 
 internal object PluginStorage {
     // Plugin state lives in files (PluginStateFiles over PayloadFileStore): the payload embeds
-    // scraper JS and CFPreferences kills the app past ~4 MB of defaults. The store itself drains
-    // the legacy "plugins_state_<id>" defaults value on first read and drops the key on save.
-    fun loadState(profileId: Int): String? = PluginStateFiles.read(profileId)
+    // scraper JS and CFPreferences kills the app past ~4 MB of defaults. Reading writes nothing;
+    // what earlier builds left goes once a write landed.
+    fun peekState(slot: Int): PeekedPayload? = PluginStateFiles.peek(slot)
 
-    fun saveState(profileId: Int, payload: String) {
-        PluginStateFiles.write(profileId, payload)
-    }
+    fun stageState(slot: Int, tag: String, payload: String): StagedPayload? = PluginStateFiles.stage(slot, tag, payload)
 
     fun loadScraperSettings(scraperId: String): String? =
         NSUserDefaults.standardUserDefaults.stringForKey("settings_${scraperId}")

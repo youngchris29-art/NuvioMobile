@@ -55,11 +55,18 @@ internal object PayloadFileStore {
     internal fun stage(subdirectory: String, key: String, tag: String, payload: String): StagedPayload? =
         files.stage(subdirectory, key, tag, payload)
 
+    fun peek(subdirectory: String, key: String): PeekedPayload? = files.peek(subdirectory, key)
+
+    fun removeOldFiles(subdirectory: String, key: String) = files.removeOldFiles(subdirectory, key)
+
     fun remove(subdirectory: String, key: String) = files.remove(subdirectory, key)
 
     /** Sign-out cleanup — drops the store's whole directory (called by TvOsAccountDataCleaner). */
     fun deleteAll(subdirectory: String) = files.deleteAll(subdirectory)
 }
+
+/** What [PayloadFiles.peek] found; [old]: in a place earlier builds wrote, not in the store's own file. */
+internal class PeekedPayload(val text: String, val old: Boolean)
 
 /** The file-system operations [PayloadFiles] needs; [ApplePayloadFileSystem] is the real one, tests pass a fake. */
 internal interface PayloadFileSystem {
@@ -141,6 +148,17 @@ internal class PayloadFiles(
             discard = { fileSystem.remove(staged) },
         )
     }
+
+    /** [load] without its migration: writes nothing, moves nothing and creates no directory. */
+    fun peek(subdirectory: String, key: String): PeekedPayload? {
+        fileSystem.baseDirectory?.let { fileSystem.read(filePath(it, subdirectory, key)) }?.let { return PeekedPayload(it, old = false) }
+        val old = fileSystem.legacyBaseDirectories.firstNotNullOfOrNull { fileSystem.read(filePath(it, subdirectory, key)) }
+        return (old ?: legacy.get(key))?.let { PeekedPayload(it, old = true) }
+    }
+
+    /** Only for a caller whose new file is in place: drops the copies under the legacy roots. */
+    fun removeOldFiles(subdirectory: String, key: String) =
+        fileSystem.legacyBaseDirectories.forEach { root -> fileSystem.remove(filePath(root, subdirectory, key)) }
 
     fun remove(subdirectory: String, key: String) {
         allRoots().forEach { root -> fileSystem.remove(filePath(root, subdirectory, key)) }
