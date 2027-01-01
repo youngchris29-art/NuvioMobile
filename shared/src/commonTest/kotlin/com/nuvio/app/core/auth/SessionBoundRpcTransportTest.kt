@@ -219,7 +219,7 @@ class SessionBoundRpcTransportTest {
     fun theRpcSetIsTheSpecsSet() {
         assertEquals(
             listOf(
-                "sync_push_addons", "sync_push_profile_settings_blob", "sync_push_home_catalog_settings",
+                "sync_push_addons", "sync_push_plugins", "sync_push_profile_settings_blob", "sync_push_home_catalog_settings",
                 "sync_push_provider_credentials", "sync_seed_provider_credentials",
             ),
             SessionRpc.entries.map { it.function },

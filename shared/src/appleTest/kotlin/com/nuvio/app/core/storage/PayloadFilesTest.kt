@@ -230,4 +230,48 @@ class PayloadFilesTest {
         store.deleteAll("Store")
         assertTrue(fs.files.isEmpty(), "deleteAll leaves nothing under any root: ${fs.files.keys}")
     }
+
+    // ---- peek and removeOldFiles: the plugin list's way of reading (it must write nothing)
+
+    @Test
+    fun aPeekFindsWhatALoadFindsAndTouchesNothing() {
+        val fs = FakeFileSystem(legacyBaseDirectories = listOf("/old"))
+        val legacy = FakeLegacyDefaults()
+        val store = files(fs, legacy)
+        assertNull(store.peek("Store", "k"))
+
+        legacy.values["k"] = "defaults"
+        assertEquals("defaults" to true, store.peek("Store", "k")!!.let { it.text to it.old })
+        fs.files["/old/Store/k.json"] = "old"
+        assertEquals("old" to true, store.peek("Store", "k")!!.let { it.text to it.old })
+        fs.files["/root/Store/k.json"] = "new"
+        assertEquals("new" to false, store.peek("Store", "k")!!.let { it.text to it.old })
+
+        assertEquals(setOf("/old/Store/k.json", "/root/Store/k.json"), fs.files.keys.toSet())
+        assertEquals("defaults", legacy.values["k"])
+        assertEquals(0, fs.createDirectoryCalls)
+    }
+
+    /** J8: migrate, edit, lose the current file: the old list does not return. */
+    @Test
+    fun anOldFileIsGoneOnceTheNewOneIsInPlace() {
+        val fs = FakeFileSystem(legacyBaseDirectories = listOf("/old"))
+        fs.files["/old/Store/k.json"] = "old"
+        val store = files(fs)
+        val staged = store.stage("Store", "k", "w1", store.peek("Store", "k")!!.text)!!
+        assertEquals("old", fs.files["/old/Store/k.json"], "until the rename")
+        assertTrue(staged.rename())
+        store.removeOldFiles("Store", "k")
+        fs.files.remove("/root/Store/k.json")
+        assertNull(store.peek("Store", "k"))
+    }
+
+    /** K4: a store that does not ask for it keeps its old file, as before. */
+    @Test
+    fun aStagedWriteAloneLeavesTheOldFile() {
+        val fs = FakeFileSystem(legacyBaseDirectories = listOf("/old"))
+        fs.files["/old/WatchProgress/k.json"] = "old"
+        assertTrue(files(fs).stage("WatchProgress", "k", "w1", "new")!!.rename())
+        assertEquals("old", fs.files["/old/WatchProgress/k.json"])
+    }
 }

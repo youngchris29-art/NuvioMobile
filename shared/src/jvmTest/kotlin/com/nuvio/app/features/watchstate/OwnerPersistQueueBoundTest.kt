@@ -171,4 +171,28 @@ class OwnerPersistQueueBoundTest {
         assertTrue(outs().none { it is PersistOutput.Abandoned || it is PersistOutput.Discard || it is PersistOutput.RenamePastBound })
         assertTrue(writeStarted("b1"))
     }
+
+    /** The plugin queue: an enqueue inside a commit section starts its writer once the lock is free. */
+    @Test
+    fun aQueueThatStartsAfterTheCommitNeverStagesUnderItsLock() {
+        val depths = Collections.synchronizedList(mutableListOf<Int>())
+        fun queue(startsAfterCommit: Boolean) = OwnerPersistQueue<Int, String>(
+            "t48",
+            scope,
+            PersistWriter { _, _ ->
+                depths += IdentityLocks.commitDepth
+                null
+            },
+            startsAfterCommit = startsAfterCommit,
+        )
+        listOf(true, false).forEach { after ->
+            val queue = queue(after)
+            IdentityLocks.withCommit {
+                queue.enqueue(PersistRequest(1, a, 1, "a1", refA))
+                assertEquals(!after, depths.isNotEmpty())
+            }
+            assertEquals(listOf(if (after) 0 else 1), depths.toList())
+            depths.clear()
+        }
+    }
 }

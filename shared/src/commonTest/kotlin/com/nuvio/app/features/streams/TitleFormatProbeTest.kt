@@ -11,10 +11,15 @@ import com.nuvio.app.features.streams.TitleFormatBadge.DTS_X
 import com.nuvio.app.features.streams.TitleFormatBadge.UHD_4K
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -91,6 +96,7 @@ class TitleFormatProbeTest {
         var settings = DebridSettings()
         var addons: List<ManagedAddon> = emptyList()
         var plugins: List<String> = emptyList()
+        var onPluginRead: () -> Unit = {}
     }
 
     private fun TestScope.rig(vararg addonIds: String): Rig {
@@ -104,7 +110,7 @@ class TitleFormatProbeTest {
             settings = { rig.settings },
             installedAddons = { rig.addons },
             pickerState = picker,
-            pluginScrapers = { rig.plugins },
+            pluginScrapers = { rig.onPluginRead(); rig.plugins },
         )
         rig = Rig(fetcher, engine, picker)
         rig.addons = addonIds.map { addon(it) }
@@ -937,6 +943,31 @@ class TitleFormatProbeTest {
         rig.picker.value = pickerState(token(true), stream("picker", "Movie.2024.1080p.WEB-DL-GRP"))
         runCurrent()
 
+        assertEquals(listOf(UHD_4K, DOLBY_VISION), rig.badges())
+    }
+
+    /** A key reads the plugins, which can load their file: never under the engine's lock. */
+    @Test
+    fun theFoldReadsThePluginsOutsideItsLock() = runTest {
+        val rig = rig("a1")
+        rig.engine.start(movie)
+        settle()
+        var folding = false
+        var askedWhileFolding = 0
+        rig.onPluginRead = {
+            if (folding) {
+                folding = false
+                askedWhileFolding++
+                // Another thread can use the engine meanwhile; it could not if this one held the lock.
+                val free = CompletableDeferred<Unit>()
+                CoroutineScope(Dispatchers.Default).launch { rig.engine.cancel(movie); free.complete(Unit) }
+                runBlocking { withTimeout(5_000) { free.await() } }
+            }
+        }
+        folding = true
+        rig.picker.value = pickerState(token(manual = true), stream("picker", fourKDv))
+        runCurrent()
+        assertEquals(1, askedWhileFolding)
         assertEquals(listOf(UHD_4K, DOLBY_VISION), rig.badges())
     }
 }
