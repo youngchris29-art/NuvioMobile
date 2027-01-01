@@ -211,6 +211,24 @@ final class ProfileSessionLintTests: XCTestCase {
         XCTAssertNotNil(text.range(of: "if TopShelfOwner.clearsOnAccountChange(from: oldKey, sessionActive: session != nil) { topShelf.clearForSignOut() }"))
     }
 
+    /// Leaving the profile cancels the fetch an opening of Add-ons is waiting to make, and the app
+    /// becoming active reaches the tab only after the entered-profile check.
+    func testTheAddonsTabFetchIsWired() throws {
+        let text = try String(contentsOf: Self.sourceRoot.appendingPathComponent("ContentView.swift"), encoding: .utf8)
+        func only(_ s: String) throws -> Range<String.Index> {
+            XCTAssertEqual(text.components(separatedBy: s).count - 1, 1, s)
+            return try XCTUnwrap(text.range(of: s))
+        }
+        let leave = try only("private func leaveProfile(")
+        let next = try only("private func applyIdentity(")
+        let off = try only("AddonsTabActivity.shared.isActive = false")
+        XCTAssertTrue(leave.upperBound < off.lowerBound && off.upperBound < next.lowerBound, "inside leaveProfile")
+        let active = try only("case .active:")
+        let call = try only("AddonsTabActivity.shared.appBecameActive()")
+        let entered = try XCTUnwrap(text.range(of: "guard auth.gate == .main, entered else { return }", range: active.upperBound..<text.endIndex))
+        XCTAssertLessThan(entered.upperBound, call.lowerBound)
+    }
+
     func testOwnedEntriesAreSessionOwnedObjects() {
         // The owned singletons and ContentView models conform to `SessionOwned` (compile-time).
         let owned: [SessionOwned.Type] = [WatchedBadgeIndex.self, AddonHealthStore.self, AppThemeModel.self,

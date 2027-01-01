@@ -1360,6 +1360,29 @@ class AddonListOwnerWiringTest {
         assertHeld("the first pull ended")
     }
 
+    /** Review 6A2: a restored order sent again ends the reservation; who waits for that fetch is still released. */
+    @Test
+    fun anOrderSentAgainReleasesWhoWaitsForTheOlderPull() = real {
+        toServerApplied(AddonEntry(A), AddonEntry(B))
+        idle()
+        val fetch = CompletableDeferred<Unit>()
+        val post = CompletableDeferred<Unit>()
+        ports.fetchImpl = { fetch.await(); PullData.Rows(listOf(AddonEntry(C))) }
+        ports.postImpl = { _, _ -> post.await(); PushOutcome.Delivered(200) }
+        val older = assertNotNull(owner.beginPull())
+        assertSame(older, owner.beginPull(requestedSlot = 3), "a full sync waits for it")
+        assertEquals(ListResult.Unchanged, owner.edit(ListOp { it }, supersede = true))
+        assertHeld("the order is on its way")
+        assertFalse(older.isCompleted)
+        fetch.complete(Unit)
+        withTimeout(2_000) { older.join() }
+        assertEquals(listOf(AddonEntry(A), AddonEntry(B)), st().list, "the older answer is dropped")
+        post.complete(Unit)
+        eventually { st().openUpload == null }
+        ports.fetchImpl = { PullData.Rows(listOf(AddonEntry(A), AddonEntry(B))) }
+        pullOnce("a pull of its own")
+    }
+
     /** r2 test 23: the pull is reserved, the edit comes before its request goes out; the older answer is dropped. */
     @Test
     fun anEditBetweenTheReservationAndTheRequestStays() = real {
