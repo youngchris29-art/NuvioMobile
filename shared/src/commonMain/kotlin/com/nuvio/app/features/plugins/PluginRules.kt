@@ -236,11 +236,11 @@ internal object PluginReadRule {
         if (activeSlot == slot && !rowId.isNullOrBlank() && usesPrimary) 1 else slot
 
     /**
-     * The list that is live now. While a switch is applied, the row is written before the gate's [slot]: [loadedSlot]
-     * is the old profile's list until the plugin step, and the new one's after it. [byRow] is [effectiveSlot]'s answer.
+     * The list that is live now. While the gate admits nothing, the row can be ahead of its [slot] (a switch being applied,
+     * one that failed): [loadedSlot] is the old list until the plugin step, then the new one. [byRow]: [effectiveSlot].
      */
     fun liveSlot(phase: IdentityPhase, slot: Int, activeSlot: Int?, byRow: Int, loadedSlot: Int?): Int =
-        if (phase is IdentityPhase.Applying && activeSlot != slot) loadedSlot ?: byRow else byRow
+        if (phase !is IdentityPhase.Open && phase !is IdentityPhase.Draining && activeSlot != slot) loadedSlot ?: byRow else byRow
 
     /** All guests share one owner, because every guest start makes a new id. Nobody signed in: null. */
     fun fileOwner(account: AccountKey): String? = when (account) {

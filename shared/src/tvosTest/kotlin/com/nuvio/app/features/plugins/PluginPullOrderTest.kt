@@ -1,8 +1,10 @@
 package com.nuvio.app.features.plugins
 
 import com.nuvio.app.core.identity.IdentityBarrier
+import com.nuvio.app.core.identity.IdentityImmediate
 import com.nuvio.app.core.identity.IdentityPhase
 import com.nuvio.app.core.identity.IdentityRuntime
+import com.nuvio.app.core.identity.TransitionResult
 import com.nuvio.app.features.plugins.PluginRig.Companion.X
 import com.nuvio.app.features.plugins.PluginRig.Companion.Y
 import com.nuvio.app.features.plugins.PluginRig.Companion.Z
@@ -14,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 /** Sequences 5, 6, 7, 22, 25, 32 and 37: which pull counts, and that one applies in the end. */
 class PluginPullOrderTest {
@@ -395,6 +398,64 @@ class PluginPullOrderTest {
             assertEquals(expected, rig.reads, "shares=$shares after=$after")
             assertEquals(if (shares) listOf(X, Y) else if (after) listOf(Z, Y) else listOf(Z), rig.urls)
         }
+    }
+
+    // ---- The same gap, longer: after a switch that failed, and while an account window is open
+
+    /** 2 and 3 share list 1, and 2 is open; another device has added Y. Then [body], and one pull is still owed. */
+    private fun oneListFor2And3(body: suspend CoroutineScope.(PluginRig) -> Unit) = withX { rig ->
+        rig.sharing = setOf(2, 3)
+        rig.switchTo(2)
+        PluginRepository.initialize()
+        rig.server[rig.a to 1] = listOf(X, Y)
+        body(rig)
+        assertEquals(emptyList(), rig.reads)
+        assertIs<IdentityPhase.Open>(IdentityRuntime.snapshot().phase)
+        PluginRepository.initialize()
+        rig.eventually("the pull that was owed") { rig.urls == listOf(X, Y) }
+        rig.settle()
+        assertEquals(listOf(ServerRead(rig.a, 1)), rig.reads)
+    }
+
+    /** A step after the repository's throws: the row is 3's, the gate still has 2, and nothing is admitted. */
+    private suspend fun PluginRig.failedSwitch(slot: Int) {
+        afterHook = { error("a later step") }
+        assertIs<TransitionResult.Failed>(IdentityBarrier.selectProfile(slot))
+        afterHook = {}
+        assertIs<IdentityPhase.Recovery>(IdentityRuntime.snapshot().phase)
+    }
+
+    /** 2's full sync is still running and reaches its plugin step; then 2 is picked again. */
+    @Test
+    fun aPluginStepReachedAfterAFailedSwitchIsMadeUpOnce() = oneListFor2And3 { rig ->
+        rig.failedSwitch(3)
+        PluginRepository.pullFromServer(2)
+        rig.switchTo(2)
+    }
+
+    @Test
+    fun aPluginStepReachedWhileTheNextSwitchDrainsIsMadeUpOnce() = oneListFor2And3 { rig ->
+        rig.failedSwitch(3)
+        IdentityBarrier.debugHoldMs = { 2_000 }
+        val retry = async { rig.switchTo(2) }
+        rig.eventually("the drain") { IdentityRuntime.snapshot().phase is IdentityPhase.Closed }
+        PluginRepository.pullFromServer(2)
+        assertIs<IdentityPhase.Closed>(IdentityRuntime.snapshot().phase)
+        retry.await()
+    }
+
+    /** The sign-in is renewed during the switch: the switch has ended, but the gate takes its slot only with the window. */
+    @Test
+    fun aPluginStepReachedWhileAWindowOutlivesTheSwitchIsMadeUpOnce() = oneListFor2And3 { rig ->
+        val switch = async {
+            rig.switchTo(3, afterTheStep = true) {
+                withContext(Dispatchers.Default) { IdentityImmediate.serialChanging(); rig.serial++ }
+            }
+        }
+        rig.eventually("the switch has ended") { IdentityRuntime.snapshot().run { phase is IdentityPhase.Closed && drained == null } }
+        PluginRepository.pullFromServer(2)
+        IdentityImmediate.chainEnded()
+        switch.await()
     }
 
     /** The pull's own load is refused before anything was asked: that pull is still owed. */

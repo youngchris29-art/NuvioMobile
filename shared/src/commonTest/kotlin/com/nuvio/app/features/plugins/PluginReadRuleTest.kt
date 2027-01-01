@@ -56,13 +56,14 @@ class PluginReadRuleTest {
         }
     }
 
-    /** Only while a switch is applied, and only if the row is not the gate's, is the loaded list the live one. */
+    /** Only while the gate admits nothing, and only if the row is not the gate's, is the loaded list the live one. */
     @Test
     fun theLiveListWhileTheRowIsAheadOfTheGate() {
+        val admitNothing = setOf(IdentityPhase.Closed(epoch), IdentityPhase.Applying(epoch), IdentityPhase.Recovery(epoch))
         var loadedOnes = 0
         for (phase in phases) for (slot in 1..3) for (active in listOf(null, 1, 2, 3)) for (primary in listOf(true, false)) for (loaded in listOf(null, 1, 2, 3)) {
             val byRow = PluginReadRule.effectiveSlot(slot, active, "row", primary)
-            val ahead = phase == IdentityPhase.Applying(epoch) && active != slot && loaded != null
+            val ahead = phase in admitNothing && active != slot && loaded != null
             if (ahead) loadedOnes += 1
             assertEquals(
                 if (ahead) loaded else byRow,
@@ -70,7 +71,7 @@ class PluginReadRuleTest {
                 "phase=$phase slot=$slot active=$active primary=$primary loaded=$loaded",
             )
         }
-        assertEquals(3 * 3 * 2 * 3, loadedOnes)
+        assertEquals(3 * 3 * 3 * 2 * 3, loadedOnes)
     }
 
     @Test
