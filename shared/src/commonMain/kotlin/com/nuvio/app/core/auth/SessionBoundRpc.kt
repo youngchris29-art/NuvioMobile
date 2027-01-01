@@ -47,6 +47,7 @@ import kotlinx.serialization.json.put
  */
 internal enum class SessionRpc(val function: String, internal val logTag: String) {
     PushAddons("sync_push_addons", "AddonOwner"),
+    PushPlugins("sync_push_plugins", "PluginSync"),
     PushProfileSettingsBlob("sync_push_profile_settings_blob", "SettingsSync"),
     PushHomeCatalogSettings("sync_push_home_catalog_settings", "SettingsSync"),
     PushProviderCredentials("sync_push_provider_credentials", "SettingsSync"),

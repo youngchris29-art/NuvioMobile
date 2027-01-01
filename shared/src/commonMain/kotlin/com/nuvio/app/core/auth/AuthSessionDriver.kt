@@ -219,6 +219,9 @@ internal class AuthSessionDriver(
             step(AuthEvent.SessionErrorReported(ticket, kind)).cleared
         }
 
+    /** 6b: reduces a renewal the library made, so the next session-bound capture sees the new token. */
+    suspend fun feedLiveStatus() = lane.withLock { reconcile() }
+
     inner class Lane internal constructor() {
         internal var openReset: ResetKind? = null
             private set

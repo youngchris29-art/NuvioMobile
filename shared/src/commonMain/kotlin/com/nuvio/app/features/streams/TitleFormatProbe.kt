@@ -454,10 +454,15 @@ internal class TitleFormatProbeEngine(
 
     /** Folds the picker's presented, listable streams into every tracked request it is showing. */
     private fun fold(state: StreamsUiState) {
+        // Keys first, outside the lock: a key reads the plugins, which can load their file. An entry
+        // tracked after this was folded when it was tracked.
+        val keys = synchronized(lock) { tracked.values.filter { it.cacheKey != null }.map { it.request } }
+            .filter { request -> state.requestToken?.let(request::matchesPickerToken) == true }
+            .associate { it.key to currentCacheKey(it) }
         synchronized(lock) {
             // The picker closed or began a new load: its next settled answer is a fresh one.
             if (state.requestToken == null || state.isAnyLoading) lastRecordedPickerLoad = null
-            tracked.values.forEach { foldInto(it, state, configChecked = false) }
+            tracked.values.forEach { foldInto(it, state, configChecked = it.cacheKey == null || it.cacheKey == keys[it.request.key]) }
         }
     }
 
@@ -466,16 +471,12 @@ internal class TitleFormatProbeEngine(
      * [entry] was tracked under the current configuration: a picker opened after an account, add-on
      * or filter change must not write into the old configuration's cache entry (the next [start]
      * re-tracks the request under the new key and folds the picker then). [configChecked]: the
-     * caller just computed [entry]'s key from the current configuration.
+     * caller just compared [entry]'s key with the current configuration, outside [lock].
      */
     private fun foldInto(entry: Tracked, state: StreamsUiState, configChecked: Boolean) {
         val token = state.requestToken ?: return
         if (!entry.request.matchesPickerToken(token)) return
-        if (!configChecked && entry.cacheKey != null &&
-            entry.cacheKey != currentCacheKey(entry.request)
-        ) {
-            return
-        }
+        if (!configChecked) return
         // An interrupted search is a partial answer: a source that was never heard from may have more.
         val outcome = state.groups.searchOutcome(state.isAnyLoading)
         val settled = outcome != StreamSearchOutcome.Loading && !outcome.isUnfinished

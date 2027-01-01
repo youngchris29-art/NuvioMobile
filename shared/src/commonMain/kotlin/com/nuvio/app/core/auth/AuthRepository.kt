@@ -106,6 +106,8 @@ object AuthRepository {
         )
     }
 
+    internal suspend fun feedLiveStatus() = driver.feedLiveStatus()
+
     /** Taken BEFORE a request whose failure may be reported with [reportSessionError]. */
     internal fun sessionTicket(): AuthTicket = driver.currentTicket()
 

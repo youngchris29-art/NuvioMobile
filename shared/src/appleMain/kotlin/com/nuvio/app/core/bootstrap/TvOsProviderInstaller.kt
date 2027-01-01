@@ -29,6 +29,7 @@ import com.nuvio.app.core.poster.CustomPosterUrlRepository
 import com.nuvio.app.core.profile.ActiveProfileIdProvider
 import com.nuvio.app.core.profile.ActiveProfileProvider
 import com.nuvio.app.core.sync.ProfileSettingsSync
+import com.nuvio.app.core.sync.SyncManager
 import com.nuvio.app.core.sync.SyncPlatformProvider
 import com.nuvio.app.core.sync.TV_SYNC_PLATFORM
 import com.nuvio.app.core.sync.TVOS_SYNC_PLATFORM
@@ -343,6 +344,8 @@ private object TvOsAccountDataCleaner : com.nuvio.app.core.account.AccountDataCl
         // account through most of this wipe — left running, the clears below can trigger an
         // automatic old-account refresh that races the wipe. Re-armed at the very end.
         WatchProgressSourceCoordinator.clearLocalState()
+        // After the line above, so the old sync's end finds nothing paused and replays nothing.
+        SyncManager.cancelAccountSync()
 
         // 0) tvOS-only extras installed from tvosMain (plugins today).
         TvOsExtraLifecycleHooks.onClearLocalState()
