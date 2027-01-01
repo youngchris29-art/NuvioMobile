@@ -152,7 +152,9 @@ object PluginRepository {
     private fun live(stamp: WorkStamp? = null): Live {
         val model = IdentityRuntime.snapshot()
         val slot = model.scope.slot
-        return Live(stamp, model.phase, slot, PluginPullKey(model.scope.account, IdentityRuntime.authSerial(), effectiveSlot(slot)))
+        val row = ProfileRepository.state.value.activeProfile?.profileIndex
+        val list = PluginReadRule.liveSlot(model.phase, slot, row, effectiveSlot(slot), loadedSlot)
+        return Live(stamp, model.phase, slot, PluginPullKey(model.scope.account, IdentityRuntime.authSerial(), list))
     }
 
     private fun effectiveSlot(slot: Int): Int {

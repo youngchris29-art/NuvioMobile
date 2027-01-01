@@ -56,6 +56,23 @@ class PluginReadRuleTest {
         }
     }
 
+    /** Only while a switch is applied, and only if the row is not the gate's, is the loaded list the live one. */
+    @Test
+    fun theLiveListWhileTheRowIsAheadOfTheGate() {
+        var loadedOnes = 0
+        for (phase in phases) for (slot in 1..3) for (active in listOf(null, 1, 2, 3)) for (primary in listOf(true, false)) for (loaded in listOf(null, 1, 2, 3)) {
+            val byRow = PluginReadRule.effectiveSlot(slot, active, "row", primary)
+            val ahead = phase == IdentityPhase.Applying(epoch) && active != slot && loaded != null
+            if (ahead) loadedOnes += 1
+            assertEquals(
+                if (ahead) loaded else byRow,
+                PluginReadRule.liveSlot(phase, slot, active, byRow, loaded),
+                "phase=$phase slot=$slot active=$active primary=$primary loaded=$loaded",
+            )
+        }
+        assertEquals(3 * 3 * 2 * 3, loadedOnes)
+    }
+
     @Test
     fun aFileBelongsToItsOwner() {
         val a = PluginReadRule.fileOwner(AccountKey.Account("a"))

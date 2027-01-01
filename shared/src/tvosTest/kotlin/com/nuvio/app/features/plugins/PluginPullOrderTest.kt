@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
 
 /** Sequences 5, 6, 7, 22, 25, 32 and 37: which pull counts, and that one applies in the end. */
 class PluginPullOrderTest {
@@ -280,6 +281,120 @@ class PluginPullOrderTest {
         rig.settle()
         assertEquals(1, rig.reads.size, "the claim was not released")
         assertEquals(listOf(X), rig.urls)
+    }
+
+    // ---- The instant of a switch: the row is the new profile's, the gate's slot still the old one's
+
+    /** Runs [inTheInstant] between the row and the repository's step, or right after that step. */
+    private suspend fun PluginRig.switchTo(slot: Int, afterTheStep: Boolean = false, inTheInstant: suspend () -> Unit) {
+        val run = {
+            assertIs<IdentityPhase.Applying>(IdentityRuntime.snapshot().phase)
+            runBlocking { inTheInstant() }
+        }
+        if (afterTheStep) afterHook = run else beforeHook = run
+        switchTo(slot)
+        beforeHook = {}
+        afterHook = {}
+    }
+
+    /** A pull of profile [from], answered in the instant of the switch to [to]; then what is read there. */
+    private fun answerInTheInstant(
+        from: Int,
+        to: Int,
+        sharing: Set<Int>,
+        change: Set<Int> = sharing,
+        then: suspend (PluginRig) -> Unit,
+    ) = withX { rig ->
+        rig.files[3] = rig.file(Z)
+        rig.server[rig.a to 3] = listOf(Z)
+        rig.sharing = sharing
+        rig.switchTo(from)
+        PluginRepository.initialize()
+        assertEquals(listOf(X), rig.urls)
+        rig.server[rig.a to 1] = listOf(X, Z)
+        val answer = rig.hold(rig.readAnswerHolds)
+        val pull = async(Dispatchers.Default) { PluginRepository.pullFromServer(from) }
+        answer.reached()
+        rig.switchTo(to) {
+            if (change != sharing) rig.sharing = change
+            answer.release()
+            pull.await()
+        }
+        rig.settle()
+        assertEquals(listOf(ServerRead(rig.a, 1)), rig.reads, "$from to $to")
+        then(rig)
+    }
+
+    private suspend fun oneMorePullOfList1(rig: PluginRig) {
+        PluginRepository.initialize()
+        rig.eventually("the pull that was owed") { rig.urls == listOf(X, Z) }
+        rig.settle()
+        assertEquals(List(2) { ServerRead(rig.a, 1) }, rig.reads)
+    }
+
+    /** 1 to 2 was right before the rule too: 1's own slot is the shared list. */
+    @Test
+    fun anAnswerInTheInstantOfASwitchWithinOneListIsMadeAgainOnce() =
+        listOf(2 to 1, 2 to 3, 1 to 2).forEach { (from, to) ->
+            answerInTheInstant(from, to, sharing = setOf(2, 3)) { oneMorePullOfList1(it) }
+        }
+
+    @Test
+    fun anAnswerInTheInstantOfASwitchToAnotherListIsNotOwed() = listOf(true, false).forEach { readThere ->
+        answerInTheInstant(from = 2, to = 3, sharing = setOf(2)) { rig ->
+            if (readThere) {
+                PluginRepository.initialize()
+                rig.settle()
+                assertEquals(listOf(Z), rig.urls)
+            }
+            rig.switchTo(2)
+            PluginRepository.initialize()
+            rig.settle()
+            assertEquals(listOf(X), rig.urls)
+            assertEquals(1, rig.reads.size)
+        }
+    }
+
+    @Test
+    fun sharingTurnedOnInTheInstantKeepsWhatIsOwed() =
+        answerInTheInstant(from = 2, to = 3, sharing = setOf(2), change = setOf(2, 3)) { oneMorePullOfList1(it) }
+
+    @Test
+    fun sharingTurnedOffInTheInstantDropsWhatIsOwed() =
+        answerInTheInstant(from = 2, to = 3, sharing = setOf(2, 3), change = setOf(2)) { rig ->
+            PluginRepository.initialize()
+            rig.settle()
+            assertEquals(listOf(Z), rig.urls)
+            rig.switchTo(2)
+            PluginRepository.initialize()
+            rig.settle()
+            assertEquals(1, rig.reads.size)
+        }
+
+    /** The old profile's full sync reaches its plugin step in the instant: a pull for the list that is live then. */
+    @Test
+    fun aPluginStepReachedInTheInstantOfASwitchOwesTheLiveList() {
+        // To profile 3, with the shared list or its own; before and after the repository's step.
+        for (shares in listOf(true, false)) for (after in listOf(true, false)) withX { rig ->
+            rig.files[3] = rig.file(Z)
+            rig.server[rig.a to 3] = listOf(Z, Y)
+            rig.server[rig.a to 1] = listOf(X, Y)
+            rig.sharing = if (shares) setOf(2, 3) else setOf(2)
+            rig.switchTo(2)
+            PluginRepository.initialize()
+            rig.switchTo(3, afterTheStep = after) { PluginRepository.pullFromServer(2) }
+            assertEquals(emptyList(), rig.reads)
+            PluginRepository.initialize()
+            val expected = when {
+                shares -> listOf(ServerRead(rig.a, 1))
+                after -> listOf(ServerRead(rig.a, 3))
+                else -> emptyList()
+            }
+            rig.eventually("the pull, shares=$shares after=$after") { rig.reads.size >= expected.size }
+            rig.settle()
+            assertEquals(expected, rig.reads, "shares=$shares after=$after")
+            assertEquals(if (shares) listOf(X, Y) else if (after) listOf(Z, Y) else listOf(Z), rig.urls)
+        }
     }
 
     /** The pull's own load is refused before anything was asked: that pull is still owed. */
