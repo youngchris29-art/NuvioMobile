@@ -318,7 +318,7 @@ object PluginRepository {
     /** [urls] null and not [refused]: it failed or was cancelled. Whatever the gate says, the claim is released. */
     private fun pullEnded(pull: PluginPull, stamp: WorkStamp, urls: List<String>? = null, refused: Boolean = false) {
         if (!refused && section(stamp, "pull") { settle(it, pull, urls, admitted = true) } != null) return
-        IdentityLocks.withCommit { settle(live(), pull, urls.orEmpty(), admitted = false) }
+        IdentityLocks.withCommit { settle(live(), pull, if (refused) emptyList() else urls, admitted = false) }
     }
 
     private fun settle(live: Live, pull: PluginPull, urls: List<String>?, admitted: Boolean) {

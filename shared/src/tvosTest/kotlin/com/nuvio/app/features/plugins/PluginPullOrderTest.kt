@@ -10,7 +10,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 
 /** Sequences 5, 6, 7, 22, 25, 32 and 37: which pull counts, and that one applies in the end. */
 class PluginPullOrderTest {
@@ -249,6 +251,54 @@ class PluginPullOrderTest {
         rig.eventually("the pull that was owed") { rig.urls == listOf(X, Z) }
         rig.settle()
         assertEquals(2, rig.reads.size)
+    }
+
+    @Test
+    fun aFailedPullAfterASwitchWasCalledOffIsNotMadeAgain() = noAnswerAfterACalledOffSwitch(cancelled = false)
+
+    @Test
+    fun aCancelledPullAfterASwitchWasCalledOffIsNotMadeAgain() = noAnswerAfterACalledOffSwitch(cancelled = true)
+
+    /** No answer came, so nothing was refused: not retried, and the claim is free. */
+    private fun noAnswerAfterACalledOffSwitch(cancelled: Boolean) = withX { rig ->
+        val answer = rig.hold(rig.readAnswerHolds)
+        val pull = async { PluginRepository.pullFromServer(1) }
+        answer.reached()
+        rig.calledOffSwitch()
+        rig.readFailure = { IllegalStateException("offline") }
+        if (cancelled) pull.cancelAndJoin() else answer.release()
+        pull.join()
+        rig.settle()
+        rig.readFailure = { null }
+        PluginRepository.initialize()
+        PluginRepository.setGroupStreamsByRepository(true)
+        rig.settle()
+        assertEquals(1, rig.reads.size, "the pull was made again")
+        // The same profile picked again turns a claim that was left behind into a debt.
+        rig.switchTo(1)
+        PluginRepository.initialize()
+        rig.settle()
+        assertEquals(1, rig.reads.size, "the claim was not released")
+        assertEquals(listOf(X), rig.urls)
+    }
+
+    /** The pull's own load is refused before anything was asked: that pull is still owed. */
+    @Test
+    fun aPullWhoseLoadEndsAfterASwitchWasCalledOffIsMadeAgainOnce() = pluginTest { rig ->
+        rig.files[1] = rig.file(X)
+        rig.server[rig.a to 1] = listOf(X, Z)
+        val file = rig.hold(rig.peekHolds)
+        val pull = async(Dispatchers.Default) { PluginRepository.pullFromServer(1) }
+        file.reached()
+        rig.calledOffSwitch()
+        file.release()
+        pull.await()
+        rig.settle()
+        assertEquals(emptyList(), rig.reads)
+        PluginRepository.initialize()
+        rig.eventually("the pull that was owed") { rig.urls == listOf(X, Z) }
+        rig.settle()
+        assertEquals(1, rig.reads.size)
     }
 
     /** Stated point 13 as it is. */
