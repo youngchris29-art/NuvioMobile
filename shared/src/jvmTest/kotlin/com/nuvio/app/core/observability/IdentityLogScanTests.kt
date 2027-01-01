@@ -47,6 +47,7 @@ class IdentityHoldersAreCoveredTest {
         "LoadReservation.kt:InstallView", "LoadReservation.kt:Reservation", "NextUpBinding.kt:NextUpBinding",
         "OwnerTxn.kt:OwnerTxn", "PlaybackOwner.kt:PlaybackOwner", "PersistQueue.kt:Close", "PersistQueue.kt:CloseTimeout", "PersistQueue.kt:Open",
         "PersistQueue.kt:PersistRequest", "PersistQueue.kt:ReadThrough", "PersistQueue.kt:Reopen",
+        "PluginRules.kt:PluginPullKey", "PluginRules.kt:PluginPush",
         "ProfileRef.kt:Held", "ProfileRef.kt:ListedRow", "ProfileRef.kt:Loaded", "ProfileRef.kt:Profile",
         "RowsForDisplay.kt:DisplayedIdentity", "TraktAuthRepository.kt:FlowOwner", "TraktRequestLimits.kt:Key",
         "WatchStateOwner.kt:LoadTicket",

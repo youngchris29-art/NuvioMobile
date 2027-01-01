@@ -126,11 +126,14 @@ class LogStatementPinTest {
         assertEquals(1, declarations, "the queue class is declared once")
         assertEquals(mentions - declarations, names.size, "an OwnerPersistQueue mention is not a validated construction")
         assertEquals(
-            setOf("WatchProgressRepository.kt" to "\"progress\"", "WatchedRepository.kt" to "\"watched\""),
+            setOf(
+                "WatchProgressRepository.kt" to "\"progress\"", "WatchedRepository.kt" to "\"watched\"",
+                "TvOsPluginRepository.kt" to "\"plugins\"",
+            ),
             names.toSet(),
             "the persist queue constructions",
         )
-        assertEquals(2, names.size)
+        assertEquals(3, names.size)
     }
 
     /** A whole-word mention of [name] that is not wrapped in backticks (a doc reference). */
