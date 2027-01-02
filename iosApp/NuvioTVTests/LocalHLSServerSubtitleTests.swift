@@ -373,6 +373,80 @@ final class LocalHLSServerSubtitleTests: XCTestCase {
         // Reaching here without a crash is the assertion.
         XCTAssertEqual(fetch.fetchCount, 1)
     }
+
+    // MARK: - GitHub issue 46: no track is announced as forced
+
+    private func embedded(_ sink: Int, _ name: String, _ language: String?, forced: Bool = false) -> SubtitleRendition {
+        SubtitleRendition(index: sink, name: name, language: language, source: .embedded(sink: sink), forced: forced)
+    }
+
+    private func flags(_ tracks: [SubtitleRendition], _ plan: NativeSubtitleAnnouncement.Plan, taken: Bool = false) -> [SubtitleRenditionFlags] {
+        NativeSubtitleAnnouncement.flags(for: tracks.map { ($0.language, $0.forced) }, plan: plan, defaultTaken: taken, matches: { $0 == $1 })
+    }
+
+    private let everyPlan: [NativeSubtitleAnnouncement.Plan] = [
+        .init(subtitlesOff: true), .init(targets: ["en"]),
+        .init(targets: ["en"], leaveToPlayer: true), .init(targets: ["en"], forcedOnly: true),
+    ]
+
+    private func field(_ key: String, _ line: String) -> String? {
+        line.components(separatedBy: ",").first { $0.hasPrefix(key + "=") }.map { String($0.dropFirst(key.count + 1)).replacingOccurrences(of: "\"", with: "") }
+    }
+
+    /// Slot 0 of each rendition: the delay slots repeat the line under a suffixed name.
+    private func firstSlotLines(_ s: LocalHLSServer) throws -> [String] {
+        mediaLines(try XCTUnwrap(s.renderedMasterPlaylist()), type: "SUBTITLES")
+            .filter { !(field("NAME", $0) ?? "").contains(LocalHLSServer.slotNameSuffix) }
+    }
+
+    func testAForcedTrackIsAnOrdinaryOneAndComesLast() throws {
+        // Two tracks of one language, the forced one first in the file.
+        let tracks = [embedded(0, "English (Forced)", "en", forced: true), embedded(1, "English", "en"), embedded(2, "French", "fr")]
+        for plan in everyPlan {
+            let wanted = flags(tracks, plan)
+            let s = try server()
+            s.setSubtitles(tracks, flags: wanted)
+            XCTAssertFalse(try XCTUnwrap(s.renderedMasterPlaylist()).contains("FORCED=YES"))
+            let lines = try firstSlotLines(s)
+            XCTAssertEqual(lines.map { field("NAME", $0) }, ["English", "French", "English (Forced)"])
+            XCTAssertEqual(lines.map { field("URI", $0) }, ["esub-1.m3u8", "esub-2.m3u8", "esub-0.m3u8"])
+            for (line, i) in zip(lines, [1, 2, 0]) {
+                XCTAssertEqual(field("DEFAULT", line), wanted[i].isDefault ? "YES" : "NO")
+                XCTAssertEqual(field("AUTOSELECT", line), wanted[i].autoselect ? "YES" : "NO")
+            }
+        }
+    }
+
+    func testLateFilesKeepOneDefaultAndTheForcedTrackLast() throws {
+        let first = [embedded(0, "English (Forced)", "en", forced: true), embedded(1, "English", "en")]
+        let late = SubtitleRendition(index: 2, name: "English 2", language: "en", source: .remote(URL(string: "https://subs.example.com/b.srt")!))
+        for plan in everyPlan {
+            let served = flags(first, plan)
+            let s = try server()
+            s.setSubtitles(first + [late], flags: served + flags([late], plan, taken: served.contains(where: \.isDefault)))
+            let master = try XCTUnwrap(s.renderedMasterPlaylist())
+            XCTAssertFalse(master.contains("FORCED=YES"))
+            let lines = try firstSlotLines(s)
+            XCTAssertEqual(lines.map { field("URI", $0) }, ["esub-1.m3u8", "sub-2.m3u8", "esub-0.m3u8"])
+            XCTAssertEqual(lines.filter { $0.contains("DEFAULT=YES") }.count, plan.subtitlesOff || plan.leaveToPlayer ? 0 : 1)
+            // A forced track may start by itself only when the app starts it.
+            XCTAssertEqual(field("AUTOSELECT", try XCTUnwrap(lines.last)), plan.forcedOnly ? "YES" : "NO")
+        }
+    }
+
+    /// Without a forced track the lines are the ones written before issue 46; only the forced-only plan differs.
+    func testLinesWithoutAForcedTrack() throws {
+        let tracks = [embedded(0, "English", "en"), embedded(1, "French", "fr")]
+        func lines(_ english: String, _ french: String) -> [String] {
+            ["#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English\",\(english),FORCED=NO,LANGUAGE=\"en\",URI=\"esub-0.m3u8\"",
+             "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"French\",\(french),FORCED=NO,LANGUAGE=\"fr\",URI=\"esub-1.m3u8\""]
+        }
+        let none = "DEFAULT=NO,AUTOSELECT=NO", may = "DEFAULT=NO,AUTOSELECT=YES", start = "DEFAULT=YES,AUTOSELECT=YES"
+        for (plan, wanted) in zip(everyPlan, [lines(none, none), lines(start, none), lines(may, may), lines(none, none)]) {
+            let master = try map().masterPlaylist(signaling: sig, bandwidth: 1, subtitles: tracks, subtitleFlags: flags(tracks, plan))
+            XCTAssertEqual(mediaLines(master, type: "SUBTITLES"), wanted)
+        }
+    }
 }
 
 /// S5: a scripted subtitle fetch. Scripted results answer in order (asynchronously, as URLSession

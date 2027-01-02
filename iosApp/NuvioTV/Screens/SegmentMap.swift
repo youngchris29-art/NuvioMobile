@@ -245,14 +245,15 @@ nonisolated struct SegmentMap: Sendable {
         // rendition is auto-selectable, so captions never switch on by themselves; a preferred
         // language ⇒ matches are AUTOSELECT and the first match is DEFAULT). Legacy: AUTOSELECT only.
         if !subtitles.isEmpty {
-            for (i, sub) in subtitles.enumerated() {
+            // Never FORCED=YES: tvOS draws such a track under Off (issue 46, `NativeSubtitleAnnouncement`).
+            for i in NativeSubtitleAnnouncement.lineOrder(forced: subtitles.map(\.forced)) {
+                let sub = subtitles[i]
                 let flags = i < subtitleFlags.count ? subtitleFlags[i] : .legacy
                 var media = "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"\(sub.name.replacingOccurrences(of: "\"", with: ""))\""
-                // AUTOSELECT/DEFAULT come from the coordinator's language plan (which already keeps
-                // forced renditions auto-selectable unless subtitles are off); SDH tracks carry the
+                // AUTOSELECT/DEFAULT come from the coordinator's language plan; SDH tracks carry the
                 // accessibility characteristics tvOS lists them under.
                 let autoselect = flags.autoselect || flags.isDefault
-                media += ",DEFAULT=\(flags.isDefault ? "YES" : "NO"),AUTOSELECT=\(autoselect ? "YES" : "NO"),FORCED=\(sub.forced ? "YES" : "NO")"
+                media += ",DEFAULT=\(flags.isDefault ? "YES" : "NO"),AUTOSELECT=\(autoselect ? "YES" : "NO"),FORCED=NO"
                 if sub.hearingImpaired {
                     media += ",CHARACTERISTICS=\"public.accessibility.transcribes-spoken-dialog,public.accessibility.describes-music-and-sound\""
                 }

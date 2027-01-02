@@ -530,47 +530,22 @@ final class NativePlaybackCoordinator: ObservableObject {
             player.setMediaSelectionCriteria(nil, forMediaCharacteristic: .legible)
         } else {
             player.setMediaSelectionCriteria(
-                AVPlayerMediaSelectionCriteria(
-                    preferredLanguages: plan.subtitleTargets,
-                    preferredMediaCharacteristics: plan.forcedOnly ? [.containsOnlyForcedSubtitles] : nil),
+                // Never `.containsOnlyForcedSubtitles`: no track is announced as forced (issue 46).
+                AVPlayerMediaSelectionCriteria(preferredLanguages: plan.subtitleTargets, preferredMediaCharacteristics: nil),
                 forMediaCharacteristic: .legible)
         }
     }
 
-    /// AUTOSELECT/DEFAULT decision for one subtitle rendition (master playlist flags).
-    /// - subtitles off → nothing auto-selectable, so neither the system's accessibility prefs nor
-    ///   AVPlayer's defaults can switch captions on;
-    /// - otherwise renditions in a preferred language are AUTOSELECT=YES and the first match is
-    ///   DEFAULT=YES (mpv parity: preferred subtitles start on), the rest AUTOSELECT=NO.
+    /// AUTOSELECT/DEFAULT per subtitle rendition (master playlist flags): `NativeSubtitleAnnouncement`.
+    /// `seeded`: late renditions (B17) never take DEFAULT when an existing one already has it.
     private func subtitleFlags(for renditions: [SubtitleRendition], defaultTaken seeded: Bool = false) -> [SubtitleRenditionFlags] {
         let plan = languagePlan
-        // No DEFAULT when forced-only (addon subs carry no forced flag) or when the shared plan
-        // deferred to player defaults; matches stay AUTOSELECT so the system may still pick them.
-        // `seeded`: late renditions (B17) never take DEFAULT when an existing one already has it.
-        var defaultTaken = plan.leaveToPlayer || seeded
-        return renditions.map { rendition in
-            // FORCED renditions are always auto-selectable: HLS requires AUTOSELECT=YES with
-            // FORCED=YES (an invalid master is an admission failure), and forced tracks — foreign
-            // dialogue / signs — are meant to show per the player's own rules even when the viewer
-            // has no subtitle language preference (standard forced-subtitle behaviour). Never DEFAULT
-            // outside a forced-only plan.
-            guard !plan.subtitlesOff else { return SubtitleRenditionFlags(autoselect: rendition.forced, isDefault: false) }
-            // Deferred to player defaults: every rendition stays auto-selectable, none is DEFAULT.
-            guard !plan.leaveToPlayer else { return .legacy }
-            let matches = plan.subtitleTargets.contains { target in
-                PlayerLanguagePreferencesKt.languageMatchesPreference(trackLanguage: rendition.language ?? "", targetLanguage: target)
-            }
-            // Forced-only plan: only a FORCED rendition in the target language may start on
-            // (embedded tracks carry the flag; addon files never do). Normal plan: only FULL
-            // renditions — a forced (signs/foreign-dialogue-only) track must not win DEFAULT just
-            // because it's listed first.
-            let eligible = plan.forcedOnly ? rendition.forced : !rendition.forced
-            let isDefault = matches && eligible && !defaultTaken
-            if isDefault { defaultTaken = true }
-            // Forced renditions stay auto-selectable (the player applies them per its own rules)
-            // whenever subtitles aren't off outright.
-            return SubtitleRenditionFlags(autoselect: matches || rendition.forced, isDefault: isDefault)
-        }
+        return NativeSubtitleAnnouncement.flags(
+            for: renditions.map { ($0.language, $0.forced) },
+            plan: .init(targets: plan.subtitleTargets, subtitlesOff: plan.subtitlesOff,
+                        leaveToPlayer: plan.leaveToPlayer, forcedOnly: plan.forcedOnly),
+            defaultTaken: seeded,
+            matches: { PlayerLanguagePreferencesKt.languageMatchesPreference(trackLanguage: $0, targetLanguage: $1) })
     }
 
     /// True once the repo has completed the fetch for THIS content (deduplicated prefetches
@@ -1173,7 +1148,7 @@ final class NativePlaybackCoordinator: ObservableObject {
                                                               served: currentSubtitleRenditions, fresh: subtitleRenditions)
         embeddedSubtitleCount = subtitleRenditions.filter(\.isEmbedded).count
         subtitleRenditionsByName = Dictionary(subtitleRenditions.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
-        print("[NativePlayer] subtitle renditions: \(subtitleRenditions.count) (\(embeddedRenditions.count) embedded)"
+        print("[NativePlayer] subtitle renditions: \(subtitleRenditions.count) (\(embeddedRenditions.count) embedded, \(subtitleRenditions.filter(\.forced).count) forced)"
               + (subtitleRenditions.isEmpty ? "" : " — \(subtitleRenditions.prefix(6).map(\.name).joined(separator: ", "))\(subtitleRenditions.count > 6 ? ", …" : "")"))
         // A device that already fell back to the reduced master form keeps it across an
         // audio-switch rebuild (same video stream — the full form would just fail again).
